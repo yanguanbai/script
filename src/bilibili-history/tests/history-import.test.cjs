@@ -238,8 +238,26 @@ async function verifyDevModeBackupRing() {
   records.delete('bvh_dev_mode_v1');
   console.log('Dev mode backup ring cases passed');
 }
+// 归档后的“热层延迟删除”台账：只认记录键与合法时间，空台账要把键整条删掉。
+function verifyColdHoldBookkeeping() {
+  assert.equal(Object.keys(ColdArchiveStore.readHold()).length, 0, '没台账时读到空对象');
+  ColdArchiveStore.writeHold({
+    BVHOLD0001: { at: 1000, coldId: 'cold_a' },
+    'bvh_not_a_record': { at: 1000, coldId: 'cold_a' },
+    BVHOLD0002: { at: 0, coldId: 'cold_a' },
+    BVHOLD0003: { at: 2000 }
+  });
+  const hold = ColdArchiveStore.readHold();
+  assert.deepEqual(Object.keys(hold), ['BVHOLD0001', 'BVHOLD0003'], '非记录键和非法时间被丢弃');
+  assert.equal(hold.BVHOLD0003.coldId, '', '缺 coldId 时归为空串');
+  ColdArchiveStore.writeHold({});
+  assert.equal(records.has('bvh_cold_hold_v1'), false, '空台账不占 GM 键');
+  console.log('Cold hold ledger cases passed');
+}
+
 await verifySeasonAggregate();
 await verifyDevModeBackupRing();
+verifyColdHoldBookkeeping();
 const ts = 1760000000000;
 const rec = (title, collectionKey, partNumber, watchCount = 1, when = ts) => ({
   title, collectionTitle: '共同合集', collectionKey, authorName: '同一作者',
@@ -431,14 +449,24 @@ async function verifyColdDatabaseManagement() {
   records.set(archiveKey, { title: '待归档热层记录', watchCount: 1, lastTs: 1700000000000, lastProgress: '25%',
     snapshots: [{ ts: 1700000000000, pos: 25, progress: '25%', source: 'player' }] });
   const archived = await ColdArchiveStore.archiveOldRecords({ ageDays: 30, targetId: discovered.id });
-  assert.ok(archived.archived >= 1, 'an unavailable legacy DB does not block archiving hot records');
+  assert.ok(archived.held >= 1, 'an unavailable legacy DB does not block archiving hot records');
   assert.deepEqual(Array.from(archived.unavailableDatabases).sort(), [invalid.name, stale.name].sort(),
     'missing and structurally invalid databases are both reported as unavailable');
-  assert.equal(records.has(archiveKey), false, 'the hot source is removed after the target DB readback succeeds');
+  assert.equal(records.has(archiveKey), true, 'the hot copy is kept until the hold window ends');
+  assert.equal(ColdArchiveStore.readHold()[archiveKey]?.coldId, discovered.id, 'the hold ledger records the target DB');
   const archivedRow = await ColdArchiveStore.getRecord(discovered.id, archiveKey);
   assert.equal(archivedRow?.data.title, '待归档热层记录');
   assert.equal(archivedRow.data.watchCount, 2, 'archiving over a same-key cold row merges the larger watch count');
   assert.equal(archivedRow.data.snapshots.length, 2, 'archiving over a same-key cold row preserves both snapshots');
+  // 保留期结束后重新归档一次再删热层：宽限期内新增的观看必须先进冷库。
+  records.set(archiveKey, { title: '保留期里又看了一次', watchCount: 3, lastTs: 1700005000000, lastProgress: '60%',
+    snapshots: [{ ts: 1700005000000, pos: 60, progress: '60%', source: 'player' }] });
+  const released = await ColdArchiveStore.releaseHeldRecords({ retainDays: 0, targetId: discovered.id });
+  assert.ok(released.released >= 1, '到期后热层副本被删除');
+  assert.equal(records.has(archiveKey), false, 'the hot source is removed once the hold window ends');
+  assert.equal(ColdArchiveStore.readHold()[archiveKey], undefined, '释放后从台账移除');
+  const releasedRow = await ColdArchiveStore.getRecord(discovered.id, archiveKey);
+  assert.equal(releasedRow.data.watchCount, 3, '宽限期里的新观看已先写进冷库再删热层');
   await assert.rejects(() => StorageApi.buildFullBackupPayload(), /数据库已丢失|冷库结构缺失|冷库无法打开/,
     'a missing non-empty cold DB still aborts the entire backup');
   console.log('Actual userscript cold database discovery and empty cleanup cases passed');
