@@ -160,6 +160,16 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
   - `autoArchive`：自动归档失败（E4002），热层数据此时会保留。
 - 同步的返回值 `summary` 带 `failures[]` 与 `skip.{noChange,timeParse,writeFailed}` 三个拆分计数：历史页 alert 列前 10 条明细，设置页静默入口列前 3 条，两者都指向“运行日志”取完整清单。
 
+### 归档不立刻删热层（5.13.0 起）
+
+- 归档写完全部候选、回读校验通过后，不再 `deleteRaw`，而是写台账 `GM[COLD_HOLD_KEY] = 'bvh_cold_hold_v1'`，形如 `{ [key]: { at, coldId } }`；`readHold / writeHold` 会丢掉非记录键与非法时间，空台账直接把 GM 键删掉。
+- 释放：`ColdArchiveStore.releaseHeldRecords({ retainDays, targetId })` 只处理 `now - at >= retainDays` 的键，逐条按 `coldId` 找库（库没了退回默认目标库），把热层当前值 `_putRecords(merge, preferIncomingTitle)` 再写一次，`getRecord` 回读与写入结果逐字节比对一致才 `deleteRaw(..., {hotOnly:true})`。任何一步失败就留着，记 `E4002`（`where=releaseHold`）。
+- 候选过滤：已在台账里的键不再参与归档，否则每轮归档都会重置 `at`，永远到不了期。
+- 触发：`_archiveOldRecords` 开头先释放一次（归档时顺带清）；打开 history 页时若台账非空且本次不会跑归档，单独在 `StorageOperations.run(keys, ...)` 里再释放一次，与自动归档周期解耦。
+- 配置：`CONFIG.COLD_HOT_RETAIN_DAY`（默认 45，存 `COLD_ARCHIVE_SETTINGS_KEY` 的 `hotRetainDays`）。保存时 `max(归档年龄, 输入值)`，所以不会出现“保留期比归档年龄短”。
+
+---
+
 ### 开发者模式（5.12.0 起）
 
 设置页第九组，排在“运行日志”之后。它不改任何业务逻辑，只决定右键菜单里有没有“写回原始数据”。

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.12.0
+// @version      5.13.0
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,10 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.13.0：归档不再立刻删热层副本。设置页冷库组新增“热层保留天数”（默认 45，不能小于归档年龄）。
+//         归档时把记录写进冷库并登记台账 bvh_cold_hold_v1，热层留着；过保留期后按当时的热层内容
+//         再归档一次、回读校验通过才删，宽限期里新增的观看因此不会丢。台账处理与归档周期解耦，
+//         不开自动归档也会在打开 history 页时清到期项；每条按当初归档的库校验，库没了退回默认库。
 // 5.12.0：设置页新增第九组“开发者模式”（红色风险标注 + 三步确认开启）。
 //         开启后，历史页与冷库搜索结果里右键记录会多出“☠ 开发者：写回原始数据”：
 //         把这条记录的本地 JSON 摊开，改完保存即整条覆盖（不合并、不做业务校验）；
@@ -230,6 +234,8 @@
     const COLD_DIRECTORY_KEY = 'bvh_cold_database_directory_v1';
     const COLD_ARCHIVE_SETTINGS_KEY = 'bvh_cold_archive_settings_v1';
     const COLD_ARCHIVE_RUN_KEY = 'bvh_cold_archive_last_run_v1';
+    // 已归档但还没到“热层延迟删除”期限的记录：{ [key]: { at, coldId } }。到期后重新归档一次再删热层。
+    const COLD_HOLD_KEY = 'bvh_cold_hold_v1';
     const COLD_PRIMARY_MODE_KEY = 'bvh_cold_primary_mode_v1';
     const COLD_PRIMARY_DB_KEY = 'bvh_cold_primary_database_v1';
     // 启用主存前记下原来的归档年龄 / 归档目标，供“退出主存模式”原样恢复。
@@ -292,6 +298,7 @@
         COLD_ARCHIVE_INTERVAL_DAY: 7,
         COLD_ARCHIVE_TARGET_ID: '',
         COLD_ARCHIVE_ENABLED: false,
+        COLD_HOT_RETAIN_DAY: 45,
         COLD_SEARCH_AUTO: false,
         COLD_PRIMARY_MODE: false,
         CONTINUOUS_DEDUP_MODE: 'both', // time：只看时间；progress：只看进度差；both：两项同时满足
@@ -3979,17 +3986,70 @@
                 return { read: incoming.size, inserted: result.inserted, merged: result.existingKeys.length, keys: [...incoming.keys()] };
             });
         },
-        async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null } = {}) {
+        readHold() {
+            const raw = GM_getValue(COLD_HOLD_KEY, null);
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+            const hold = {};
+            for (const [key, entry] of Object.entries(raw)) {
+                const at = Number(entry?.at);
+                if (!RecordKey.isRecordKey(key) || !Number.isFinite(at) || at <= 0) continue;
+                hold[key] = { at, coldId: typeof entry.coldId === 'string' ? entry.coldId : '' };
+            }
+            return hold;
+        },
+        writeHold(hold) {
+            const entries = Object.entries(hold || {});
+            if (!entries.length) { GM_deleteValue(COLD_HOLD_KEY); return; }
+            GM_setValue(COLD_HOLD_KEY, Object.fromEntries(entries));
+        },
+        // 归档后热层的延迟删除：到期时把热层当前值再归档一次（宽限期内可能又看了同一条），
+        // 回读校验通过才删热层，避免把宽限期里新增的观看丢掉。
+        async releaseHeldRecords({ retainDays = CONFIG.COLD_HOT_RETAIN_DAY, targetId = null } = {}) {
+            const days = Math.max(0, Number(retainDays) || 0);
+            const fallbackMeta = this.getMeta(targetId || CONFIG.COLD_ARCHIVE_TARGET_ID);
+            const hold = this.readHold();
+            const now = Date.now();
+            const due = Object.keys(hold).filter(key => now - hold[key].at >= days * 86400000);
+            let released = 0;
+            let kept = 0;
+            for (const key of due) {
+                // 每条按它当初归档进的那个库校验；库没了就退回默认目标库。
+                const meta = this.getMeta(hold[key].coldId) || fallbackMeta;
+                if (!meta) { kept++; continue; }
+                const raw = GM_getValue(key, null);
+                if (raw === null || raw === undefined) { delete hold[key]; continue; }
+                const data = RecordNormalizer.normalize(raw);
+                if (!data) { delete hold[key]; continue; }
+                try {
+                    const item = { key, data, lastTs: this._recordTimestampRange(data).maxTs };
+                    const writeResult = await this._putRecords(meta.id, [item], { mergeExisting: true, preferIncomingTitle: true });
+                    const expected = writeResult.writtenRecords.get(key);
+                    const row = await this.getRecord(meta.id, key);
+                    if (!row || !expected || JSON.stringify(row.data) !== JSON.stringify(expected.data)) throw new Error('冷库回读校验失败，热层记录已保留');
+                    if (RecordStore.deleteRaw(key, JSON.stringify(raw), { hotOnly: true })) { released++; delete hold[key]; } else { kept++; }
+                } catch (error) {
+                    kept++;
+                    reportError('E4002', `热层延迟删除失败：${key}｜${error?.message || String(error)}`, { where: 'releaseHold', silent: true });
+                }
+            }
+            this.writeHold(hold);
+            return { released, kept };
+        },
+        async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null, retainDays = CONFIG.COLD_HOT_RETAIN_DAY } = {}) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
             await Promise.all([...StorageRouter._pendingWrites.values()]);
             const keys = GM_listValues().filter(RecordKey.isRecordKey);
-            return StorageOperations.run(keys, () => this._archiveOldRecords({ ageDays, targetId, keys }));
+            return StorageOperations.run(keys, () => this._archiveOldRecords({ ageDays, targetId, keys, retainDays }));
         },
-        async _archiveOldRecords({ ageDays, targetId, keys }) {
+        async _archiveOldRecords({ ageDays, targetId, keys, retainDays }) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
             await ColdArchiveApi.ensureDefault();
             const id = targetId || CONFIG.COLD_ARCHIVE_TARGET_ID;
             if (!this.getMeta(id)) throw new Error('归档目标冷库不存在');
+            // 先处理到期的延迟删除，再判断有没有新的待归档记录。
+            const released = await this.releaseHeldRecords({ targetId: id, retainDays });
+            // 已在等延迟删除的键不要再归档一遍，否则每次归档都会把到期时间往后推，永远等不到删除。
+            const hold = this.readHold();
             const cutoff = Date.now() - Math.max(1, Number(ageDays) || CONFIG.COLD_ARCHIVE_AGE_DAY) * 86400000;
             const directory = this._directory();
             const keysInOtherDatabases = new Set();
@@ -4012,12 +4072,12 @@
                 const data = RecordNormalizer.normalize(raw);
                 if (!data) return null;
                 const range = this._recordTimestampRange(data);
-                return range.maxTs > 0 && range.maxTs < cutoff && !keysInOtherDatabases.has(key)
+                return range.maxTs > 0 && range.maxTs < cutoff && !keysInOtherDatabases.has(key) && !hold[key]
                     ? { key, data, lastTs: range.maxTs, original: JSON.stringify(raw) } : null;
             }).filter(Boolean);
             if (!candidates.length) {
                 GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-                return { archived: 0, targetId: id, unavailableDatabases };
+                return { archived: 0, held: 0, released, targetId: id, unavailableDatabases };
             }
             const writeResult = await this._putRecords(id, candidates, { mergeExisting: true, preferIncomingTitle: true });
             const expectedByKey = writeResult.writtenRecords;
@@ -4048,12 +4108,16 @@
                 }
             } finally { db.close(); }
             // 写入期间若热层有新观看，不能删除这些比冷库副本更新的记录。
-            let archived = 0;
+            // 5.13.0 起热层不再即时删除：先登记“已归档、待延迟删除”，到期后再核验一次再删。
+            const now = Date.now();
+            let held = 0;
             candidates.forEach(record => {
-                if (RecordStore.deleteRaw(record.key, record.original, { hotOnly: true })) archived++;
+                hold[record.key] = { at: now, coldId: id };
+                held++;
             });
+            this.writeHold(hold);
             GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-            return { archived, targetId: id, unavailableDatabases };
+            return { archived: 0, held, released, targetId: id, unavailableDatabases };
         },
     };
 
@@ -4828,14 +4892,20 @@
             this._ensurePromise = wrapped;
             return wrapped;
         },
-        async archiveNow(ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY) {
+        async archiveNow(ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, retainDays = CONFIG.COLD_HOT_RETAIN_DAY) {
             if (!(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
             const meta = await this.ensureDefault();
-            const result = await ColdArchiveStore.archiveOldRecords({ ageDays, targetId: meta.id });
+            const result = await ColdArchiveStore.archiveOldRecords({ ageDays, targetId: meta.id, retainDays });
             const skipped = result.unavailableDatabases?.length
                 ? `\n另有 ${result.unavailableDatabases.length} 个失联冷库已跳过（${reportError('E3003', '冷库无法打开，本次归档跳过，源记录仍在热层', { where: 'archiveNow', silent: true })}）；完整导出仍会提示处理。`
                 : '';
-            alert(`归档完成：${result.archived} 条记录已移入冷库。${skipped}`);
+            const releasedNote = result.released?.released
+                ? `其中 ${result.released.released} 条热层副本已过保留期并删除`
+                : '';
+            const keptNote = result.released?.kept
+                ? `\n另有 ${result.released.kept} 条热层副本还没到保留期或校验未通过，暂时保留。`
+                : '';
+            alert(`归档完成：${result.held} 条记录已写入冷库，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}`);
             refreshOpenHistoryLists(true);
             HistoryListRenderer._scheduleStorageLabelUpdate();
             return result;
@@ -12722,6 +12792,8 @@
             if (Number.isFinite(interval)) CONFIG.COLD_ARCHIVE_INTERVAL_DAY = Math.max(1, Math.min(90, Math.floor(interval)));
             CONFIG.COLD_ARCHIVE_ENABLED = cold.enabled === true;
             CONFIG.COLD_SEARCH_AUTO = cold.searchAuto === true;
+            const hotRetain = Number(cold.hotRetainDays);
+            if (Number.isFinite(hotRetain)) CONFIG.COLD_HOT_RETAIN_DAY = Math.max(0, Math.min(365, Math.floor(hotRetain)));
         }
         if (CONFIG.COLD_PRIMARY_MODE) CONFIG.COLD_ARCHIVE_AGE_DAY = 0;
         else if (CONFIG.COLD_ARCHIVE_AGE_DAY === 0) CONFIG.COLD_ARCHIVE_AGE_DAY = 30;
@@ -12832,7 +12904,7 @@
                         : '当前不在 DB 主存模式，无需退出。';
                 }
             });
-            for (const id of ['bvh-setting-cold-age', 'bvh-setting-cold-interval']) {
+            for (const id of ['bvh-setting-cold-age', 'bvh-setting-cold-interval', 'bvh-setting-hot-retain']) {
                 const input = overlay.querySelector(`#${id}`);
                 if (!input) continue;
                 input.disabled = primary || busy;
@@ -13109,9 +13181,10 @@
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-cold"><h4>冷库与存储</h4>
                             <p class="bvh-setting-note bvh-primary-note" data-primary-note hidden></p>
-                            <p class="bvh-setting-note">这一组管理 IndexedDB 冷库。归档会把超过“归档年龄”的记录从油猴热层搬进冷库，热层不再保留副本；归档年龄设为 0 会启用 DB 主存模式（全部记录只写数据库、更快也更省油猴存储）。该模式可以用下面的“退出主存模式”回到油猴存储：当前库整份转为归档，热层从零开始记录。导出与导入在下一组，这里只负责归档与库本身。</p>
+                            <p class="bvh-setting-note">这一组管理 IndexedDB 冷库。归档会把超过“归档年龄”的记录从油猴热层搬进冷库，热层副本再按“热层保留天数”延迟删除：宽限期内两边都在，到期时先按当时的热层内容重新归档一次、回读校验通过才删，所以这段时间里新增的观看不会丢。归档年龄设为 0 会启用 DB 主存模式（全部记录只写数据库、更快也更省油猴存储）。该模式可以用下面的“退出主存模式”回到油猴存储：当前库整份转为归档，热层从零开始记录。导出与导入在下一组，这里只负责归档与库本身。</p>
                             <label class="bvh-setting-row"><span>归档年龄 <b id="bvh-setting-cold-age-value"></b><small title="大于 0 天时，旧记录从 GM 迁入 IndexedDB。设为 0 会启用 DB 主存模式（全部记录只写数据库），开始前会连续确认三步；之后可用“退出主存模式”回到油猴存储。建议值：30 天。">ⓘ</small></span><input id="bvh-setting-cold-age" type="range" min="0" max="180" step="1"></label>
                             <label class="bvh-setting-row"><span>自动归档周期 <b id="bvh-setting-cold-interval-value"></b><small title="history 页面按周期检查并归档达到年龄的记录；检查周期从上次成功检查后计算。建议值：7 天。年龄设为 0 后不再归档。">ⓘ</small></span><input id="bvh-setting-cold-interval" type="range" min="1" max="90" step="1"></label>
+                            <label class="bvh-setting-row"><span>热层保留天数 <b id="bvh-setting-hot-retain-value"></b><small title="归档成功后热层副本再保留多少天。到期时会按当时的热层内容重新归档一次、回读校验通过才删除，保留期内的新观看因此不会丢。设为 0 等于归档后立刻删除。建议值：45 天，通常要比归档年龄长。">ⓘ</small></span><input id="bvh-setting-hot-retain" type="range" min="0" max="365" step="1"></label>
                             <label class="bvh-setting-row"><span>自动归档 <small title="开启后按上方周期在打开 history 页面时执行；年龄为 0 的 DB 主存模式不需归档。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cold-auto><span class="bvh-toggle-track" aria-hidden="true"></span></label>
                             <label class="bvh-setting-row"><span>无结果自动查冷库 <small title="开启后，只有搜索词未命中油猴热层记录时才扫描 IndexedDB。会增加这类搜索的等待时间；本地记录较少时建议开启。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cold-search-auto><span class="bvh-toggle-track" aria-hidden="true"></span></label>
                             <div class="bvh-cold-management">
@@ -13317,6 +13390,8 @@
                 CONFIG.COLD_ARCHIVE_INTERVAL_DAY = Math.max(1, Math.min(90, get('bvh-setting-cold-interval')));
                 CONFIG.COLD_ARCHIVE_ENABLED = overlay.querySelector('[data-cold-auto]')?.checked === true;
                 CONFIG.COLD_SEARCH_AUTO = overlay.querySelector('[data-cold-search-auto]')?.checked === true;
+                // 延迟删除必须晚于归档年龄，否则等于回到“归档即删”。
+                CONFIG.COLD_HOT_RETAIN_DAY = Math.max(CONFIG.COLD_ARCHIVE_AGE_DAY, Math.max(0, Math.min(365, Math.round(get('bvh-setting-hot-retain')))));
                 CONFIG.UI_FONT_SIZE = Number(overlay.querySelector('#bvh-setting-font-size').value);
                 const themeState = readColorThemeState();
                 const drafts = overlay._bvhThemeDrafts || themeState.themes;
@@ -13342,6 +13417,7 @@
                     intervalDays: CONFIG.COLD_ARCHIVE_INTERVAL_DAY,
                     enabled: CONFIG.COLD_ARCHIVE_ENABLED,
                     searchAuto: CONFIG.COLD_SEARCH_AUTO,
+                    hotRetainDays: CONFIG.COLD_HOT_RETAIN_DAY,
                     updatedAt: now
                 });
                 if (HistoryViewIndex._index) HistoryViewIndex._rebuild(HistoryViewIndex._index.itemsByKey, true);
@@ -13379,6 +13455,7 @@
             'bvh-setting-retention': CONFIG.SHORT_WATCH_EXPIRE_DAY,
             'bvh-setting-cold-age': CONFIG.COLD_ARCHIVE_AGE_DAY,
             'bvh-setting-cold-interval': CONFIG.COLD_ARCHIVE_INTERVAL_DAY,
+            'bvh-setting-hot-retain': CONFIG.COLD_HOT_RETAIN_DAY,
             'bvh-setting-font-size': CONFIG.UI_FONT_SIZE,
             'bvh-setting-hp-actions-height': readHpActionsHeight()
         };
@@ -13611,6 +13688,8 @@
             if (coldEnabledControl) coldEnabledControl.disabled = true;
             const coldIntervalControl = overlay.querySelector('#bvh-setting-cold-interval');
             if (coldIntervalControl) coldIntervalControl.disabled = true;
+            const hotRetainControl = overlay.querySelector('#bvh-setting-hot-retain');
+            if (hotRetainControl) hotRetainControl.disabled = true;
             const status = overlay.querySelector('[data-cold-status]');
             if (status) status.textContent = 'DB 主存模式已启用；新记录直接写入 IndexedDB，需要回到油猴存储请点“退出主存模式”。';
         }
@@ -13671,7 +13750,8 @@
         SettingsOperations.bind(overlay.querySelector('[data-cold-archive]'), 'click', () => SettingsOperations.run(overlay, 'archive', async () => {
             const ageDays = Number(overlay.querySelector('#bvh-setting-cold-age').value);
             if (!(ageDays > 0)) { alert('年龄为 0 时请点击“保存设置”，确认后再进入主存模式。'); return; }
-            try { await ColdArchiveApi.archiveNow(ageDays); }
+            const retainDays = Math.max(ageDays, Number(overlay.querySelector('#bvh-setting-hot-retain')?.value) || 0);
+            try { await ColdArchiveApi.archiveNow(ageDays, retainDays); }
             catch (error) { alert(`归档失败，热层记录已保留：${reportError('E4002', error.message, { where: 'archiveNow' })}`); }
             await refreshColdDatabaseInfo(true);
         }));
@@ -14415,7 +14495,7 @@
             const input = overlay.querySelector(`#${id}`);
             const output = overlay.querySelector(`#${id}-value`);
             const suffix = id.includes('gap') ? ' 分钟' : id.includes('progress') || id.includes('quota') ? '%'
-                : id.includes('expire') || id.includes('retention') || id.includes('cold-age') || id.includes('cold-interval') ? ' 天'
+                : id.includes('expire') || id.includes('retention') || id.includes('cold-age') || id.includes('cold-interval') || id.includes('hot-retain') ? ' 天'
                     : id.includes('short') ? ' 秒' : id.includes('height') ? ' px' : '';
             let control = input.closest('.bvh-setting-control');
             let liquid = control?.querySelector('.bvh-liquid-slider');
@@ -14434,6 +14514,7 @@
                 'bvh-setting-retention': [0, 1, 3, 7, 14, 30, 90, 180, 365],
                 'bvh-setting-cold-age': [0, 1, 3, 7, 14, 30, 60, 90, 180],
                 'bvh-setting-cold-interval': [1, 3, 7, 14, 30, 60, 90],
+                'bvh-setting-hot-retain': [0, 7, 14, 30, 45, 60, 90, 180, 365],
                 'bvh-setting-hp-actions-height': [24, 28, 34, 42, 50, 56]
             };
             const min = Number(input.min || 0);
@@ -14786,12 +14867,30 @@
                 const lastRun = Number(GM_getValue(COLD_ARCHIVE_RUN_KEY, 0)) || 0;
                 const intervalMs = Math.max(1, CONFIG.COLD_ARCHIVE_INTERVAL_DAY) * 86400000;
                 const archiveDue = !lastRun || Date.now() - lastRun >= intervalMs;
+                // 热层延迟删除与归档周期解耦：过了保留期就该清，不必等下一次归档。
+                // 只有在“本次归档会顺带处理”时才跳过这次独立释放，避免同一批记录被处理两遍。
+                const archiveWillRun = CONFIG.COLD_ARCHIVE_ENABLED && CONFIG.COLD_ARCHIVE_AGE_DAY > 0 && archiveDue;
+                const holdDue = !StorageRouter.isPrimaryMode() && Object.keys(ColdArchiveStore.readHold()).length > 0;
+                if (holdDue && !archiveWillRun) {
+                    setTimeout(async () => {
+                        try {
+                            const keys = Object.keys(ColdArchiveStore.readHold());
+                            const released = await StorageOperations.run(keys, () => ColdArchiveStore.releaseHeldRecords({}));
+                            if (released.released) {
+                                console.info(`${TAG} 热层延迟删除：${released.released} 条`);
+                                refreshOpenHistoryLists(true);
+                            }
+                        } catch (error) {
+                            reportError('E4002', String(error?.message || error), { where: 'releaseHold', silent: true });
+                        }
+                    }, 1500);
+                }
                 if (CONFIG.COLD_ARCHIVE_ENABLED && CONFIG.COLD_ARCHIVE_AGE_DAY > 0 && archiveDue) {
                     setTimeout(async () => {
                         try {
                             const meta = await ColdArchiveApi.ensureDefault();
                             const result = await ColdArchiveStore.archiveOldRecords({ ageDays: CONFIG.COLD_ARCHIVE_AGE_DAY, targetId: meta.id });
-                            console.info(`${TAG} 自动归档完成：${result.archived} 条；跳过失联库 ${result.unavailableDatabases?.length || 0} 个`);
+                            console.info(`${TAG} 自动归档完成：${result.held} 条待延迟删除；${result.released?.released || 0} 条热层副本已删除；跳过失联库 ${result.unavailableDatabases?.length || 0} 个`);
                         } catch (error) {
                             reportError('E4002', String(error?.message || error), { where: 'autoArchive', silent: true });
                             console.warn(`${TAG} 自动归档失败，热层数据保留：`, error);
