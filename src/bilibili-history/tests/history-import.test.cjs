@@ -167,6 +167,57 @@ assert.equal(HistoryListRenderer._shouldAutoSearchCold('', hotSearchFixture), fa
   'an empty query never starts an automatic full cold database scan');
 
  (async () => {
+// ss 整季卡片（官方历史只给 /bangumi/play/ssNNN，没有 ep 身份）必须写进整季聚合，
+// 不能占用第 1 集、也不能造出一条 bv=ss 的假分集。
+async function verifySeasonAggregate() {
+  const seasonKey = 'ss73077';
+  const seasonTs = 1764234000000;
+  records.set(seasonKey, {
+    type: 'collection',
+    key: seasonKey,
+    title: '测试番剧',
+    mediaType: '番剧',
+    collectionKey: `season:${seasonKey.slice(2)}`,
+    schemaVersion: 4,
+    parts: [{
+      bv: 'ep111111', epKey: 'ep111111', p: 1, seasonId: 73077, title: '第1话',
+      snapshots: [{ ts: seasonTs - 3600000, pos: 60, progress: '10%', watchTimeStr: '2026-11-27 15:00', source: 'official' }],
+      watchCount: 1
+    }]
+  });
+
+  const view = RecordStore.readSeasonAggregate(seasonKey);
+  assert.equal(view.snapshots.length, 1, '整季聚合读取会带上各分集已有快照');
+
+  const fresh = RecordStore.upsertSeasonAggregate(seasonKey, {
+    lastTs: seasonTs,
+    lastProgress: '18.72%',
+    watchCount: 1,
+    snapshots: [{ ts: seasonTs, pos: 100, progress: '18.72%', watchTimeStr: '2026-11-27 16:58', source: 'official' }]
+  });
+  assert.equal(fresh.changed, true, '整季卡片出现新观看时会写入整季聚合');
+  const saved = await RecordStore.setCommitted(fresh.key, fresh.container);
+  assert.equal(saved.legacyAggregate.snapshots.length, 1, '整季快照落在 legacyAggregate 上');
+  assert.equal(saved.parts.length, 1, '写入整季聚合不会新增分集');
+  assert.equal(saved.parts.some(part => String(part.bv || '').toLowerCase() === seasonKey), false,
+    '不存在 bv=ss 的假分集');
+  assert.equal(saved.parts[0].snapshots.length, 1, '第 1 集的分集快照没有被整季卡片污染');
+
+  const repeat = RecordStore.upsertSeasonAggregate(seasonKey, {
+    lastTs: seasonTs,
+    lastProgress: '18.72%',
+    watchCount: 1,
+    snapshots: [{ ts: seasonTs, pos: 100, progress: '18.72%', watchTimeStr: '2026-11-27 16:58', source: 'official' }]
+  });
+  assert.equal(repeat.changed, false, '完全相同的整季快照重复写入时判为无变化');
+
+  const missing = RecordStore.upsertSeasonAggregate('ss99999999', { snapshots: [] });
+  assert.equal(missing.changed, false, '本地没有季容器时整季卡片不新建空季');
+  assert.equal(missing.reason, 'missingSeason');
+  records.delete(seasonKey);
+  console.log('Season aggregate (ss card) cases passed');
+}
+await verifySeasonAggregate();
 const ts = 1760000000000;
 const rec = (title, collectionKey, partNumber, watchCount = 1, when = ts) => ({
   title, collectionTitle: '共同合集', collectionKey, authorName: '同一作者',
