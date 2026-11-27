@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'bilibili-history.user.js'), 'utf8');
 assert.match(source, /\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/);
-const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
+const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
 const records = new Map();
 const databases = new Map();
 let failWrites = false;
@@ -154,7 +154,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(script, ctx, { filename: 'Bilibili-history.user.js' });
-const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, ColdArchiveStore, ColdArchiveApi, StorageRouter } = ctx.bvhTest;
+const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
 
 const hotSearchFixture = { sortedKeys: ['BVHOT12345'], itemsByKey: {
   BVHOT12345: { key: 'BVHOT12345', title: '热层命中视频', authorName: '测试作者', snapshots: [], lastProgress: '0%', watchCount: 1 }
@@ -217,7 +217,29 @@ async function verifySeasonAggregate() {
   records.delete(seasonKey);
   console.log('Season aggregate (ss card) cases passed');
 }
+// 开发者模式的写回留档：只留最近 10 份，撤销取最后一份并从环里移除。
+async function verifyDevModeBackupRing() {
+  assert.equal(DevMode.isOn(), false, '开发者模式默认关闭');
+  DevMode.set(true);
+  assert.equal(DevMode.isOn(), true, '开启后可读到开启状态');
+  DevMode.set(false);
+  assert.equal(DevMode.isOn(), false, '可以关闭');
+
+  for (let i = 1; i <= 12; i++) {
+    DevMode.pushBackup({ key: `BVDEV${i}`, coldDatabaseIds: [], data: { title: `第${i}份`, lastTs: i } });
+  }
+  assert.equal(DevMode.backupCount(), 10, '留档只保留最近 10 份');
+  const last = DevMode.lastBackup();
+  assert.equal(last.key, 'BVDEV12', '最近一份是最后写回的那条');
+  const popped = DevMode.popBackup();
+  assert.equal(popped.key, 'BVDEV12', '撤销返回最近一份');
+  assert.equal(DevMode.backupCount(), 9, '撤销会把该份移出环');
+  records.delete('bvh_dev_edit_backup_v1');
+  records.delete('bvh_dev_mode_v1');
+  console.log('Dev mode backup ring cases passed');
+}
 await verifySeasonAggregate();
+await verifyDevModeBackupRing();
 const ts = 1760000000000;
 const rec = (title, collectionKey, partNumber, watchCount = 1, when = ts) => ({
   title, collectionTitle: '共同合集', collectionKey, authorName: '同一作者',
