@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.11.0
+// @version      5.11.1
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.11.1：失败也能查到“是哪几条、为什么”——同步官方历史的单条失败不再只是一个数字，
+//         每条失败都带键和原因写进设置页“运行日志”（E6002，最多逐条记 12 条，其余写汇总），
+//         历史页同步提示里直接列前 10 条明细；“跳过”拆成无变化 / 时间无法解析 / 写入未提交三类分别计数；
+//         设置页的静默同步入口也会把失败明细显示出来，不再只写“以历史页提示为准”。
+//         同批补齐同类漏洞：播放记录检查点写入失败（E6003，同键同因 60 秒去重）、
+//         番剧分集无法确定所属整季或遇到旧多分集容器（E1102）、ep 归并 ss 失败（E1102）、
+//         自动归档失败（E4002）都改为写入运行日志，不再只在控制台里一闪而过。
 // 5.11.0：历史页面板底部按钮条高度可在设置页调（面板尺寸组，24–56 px，默认 34 px，随手即存）——
 //         面板整体宽高仍直接拖边框，进设置的只有“外部拖不到、点不准”的内部尺寸；
 //         调整时面板半透明浮在最上层、点击穿透，停手 1.5 秒自动收起；
@@ -542,6 +549,8 @@
         E5003: '分集身份修复失败',
         // E6xxx 采集
         E6001: '同步官方历史失败',
+        E6002: '同步官方历史单条失败',
+        E6003: '播放记录写入失败',
     };
 
     const ErrorLog = {
@@ -2614,6 +2623,10 @@
                         && Array.isArray(oldEpisode.parts)
                         && oldEpisode.parts.length > 1;
                     if (unsafeLegacyCollection) {
+                        reportError('E1102', `${episodeKey}｜存在无法安全识别的旧多分集容器，本次未覆盖`, {
+                            where: 'bangumiUpsert',
+                            silent: true
+                        });
                         console.warn(`${TAG} [番剧分集写入] ${episodeKey} 存在无法安全识别的旧多分集容器，暂不覆盖或删除以避免丢数据。`);
                         return false;
                     }
@@ -2625,6 +2638,10 @@
                 // ep 只能作为 ss.parts[] 内的分集身份，绝不再写成独立顶层记录。
                 // 如果页面没有提供 seasonId，且本地也找不到该 ep 所属 ss，则停止本次写入；
                 // 旧 ep 键原样保留，等待后续有明确归属时迁移，避免丢失观看事实。
+                reportError('E1102', `${episodeKey}｜未能确定所属 ss 整季，已跳过写入`, {
+                    where: 'bangumiUpsert',
+                    silent: true
+                });
                 console.warn(`${TAG} [番剧分集写入] ${episodeKey} 未能确定所属 ss 整季，跳过写入以避免生成独立 ep 记录或错误归季。`);
                 return false;
             }
@@ -7948,8 +7965,26 @@
             let addCount = 0;
             let updateCount = 0;
             let skipCount = 0;
+            // 跳过按原因拆开计数：后面两类属于真问题，必须能和“本来就没变化”区分开。
+            let skipNoChange = 0;
+            let skipTimeParse = 0;
+            let skipWriteFailed = 0;
             let errorCount = 0;
             let bangumiTouched = false;
+            // 每条失败的明细（键 + 原因 + 阶段），既进运行日志也带回给调用方显示。
+            const failures = [];
+            // 一次同步可能有几十条同类失败；日志环只有 50 条，逐条写会把别的诊断记录挤掉，
+            // 所以只逐条记前 12 条，其余在结束时写一条汇总。
+            const SYNC_FAILURE_LOG_LIMIT = 12;
+            const recordSyncFailure = (key, reason, stage = '') => {
+                const text = String(reason || '未知原因');
+                failures.push({ key: String(key || ''), reason: text, stage: String(stage || '') });
+                if (failures.length > SYNC_FAILURE_LOG_LIMIT) return;
+                reportError('E6002', `${key || '未知键'}｜${text}${stage ? `｜${stage}` : ''}`, {
+                    where: 'syncOfficial',
+                    silent: true
+                });
+            };
             const nowTs = TimeTool.now();
 
             for (const data of cardDataList) {
@@ -7971,6 +8006,8 @@
                     const parsedOfficialTime = TimeTool.parseWatchTime(dateText, nowTs);
                     if (!parsedOfficialTime.valid || !parsedOfficialTime.ts) {
                         skipCount++;
+                        skipTimeParse++;
+                        recordSyncFailure(key, '观看时间无法解析', `原文="${dateText}"`);
                         console.warn(`${TAG} [写入] 时间解析失败跳过：${key} 原文="${dateText}"`);
                         continue;
                     }
@@ -8011,6 +8048,8 @@
                             : {});
                         if (writeSucceeded !== true) {
                             skipCount++;
+                            skipWriteFailed++;
+                            recordSyncFailure(key, '新增记录写入未提交（回读校验未通过）', `seasonId=${seasonId || 0}`);
                             console.warn(`${TAG} [写入] 新增记录未实际写入，已计入跳过：${key}，seasonId=${seasonId || 0}`);
                             continue;
                         }
@@ -8128,6 +8167,7 @@
 
                         if (!snapshotChanged && !metadataChanged && !isNewView) {
                             skipCount++;
+                            skipNoChange++;
                             continue;
                         }
 
@@ -8139,6 +8179,8 @@
                             : {});
                         if (writeSucceeded !== true) {
                             skipCount++;
+                            skipWriteFailed++;
+                            recordSyncFailure(key, '更新记录写入未提交（回读校验未通过）', `seasonId=${seasonId || 0}`);
                             console.warn(`${TAG} [写入] 更新记录未实际写入，已计入跳过：${key}，seasonId=${seasonId || 0}`);
                             continue;
                         }
@@ -8148,11 +8190,28 @@
                     }
                 } catch (e) {
                     errorCount++;
+                    recordSyncFailure(bvid, e?.message || String(e || '未知异常'), '写入异常');
                     console.error(`${TAG} [写入] 单条失败 ${bvid}：`, e);
                 }
             }
 
-            const summary = { scanned: cardDataList.length, added: addCount, updated: updateCount, skipped: skipCount, errors: errorCount };
+            const summary = {
+                scanned: cardDataList.length,
+                added: addCount,
+                updated: updateCount,
+                skipped: skipCount,
+                errors: errorCount,
+                // 跳过按原因拆开，失败带明细：调用方（历史页 alert / 设置页提示）都能直接显示，
+                // 完整清单另有 reportError 写进运行日志，事后可查。
+                skip: { noChange: skipNoChange, timeParse: skipTimeParse, writeFailed: skipWriteFailed },
+                failures
+            };
+            if (failures.length > SYNC_FAILURE_LOG_LIMIT) {
+                reportError('E6002', `本次同步共 ${failures.length} 条失败，这里只保留前 ${SYNC_FAILURE_LOG_LIMIT} 条明细；其余请在历史页同步提示里查看`, {
+                    where: 'syncOfficial',
+                    silent: true
+                });
+            }
             console.log(`${TAG} ===== 同步汇总 =====`, summary);
             console.log(`${TAG} 实际写入 GM：${addCount + updateCount} 条`);
 
@@ -8169,21 +8228,33 @@
                 const rangeText = minSyncTs && maxSyncTs
                 ? `${TimeTool.formatTimestamp(minSyncTs)} 至 ${TimeTool.formatTimestamp(maxSyncTs)}`
                 : '无法从本次历史卡片中解析';
+                // 失败与跳过都要能看到“是哪几条、为什么”，不能只有一个数字。
+                const detailLines = failures.slice(0, 10)
+                    .map(item => `${item.key}｜${item.reason}${item.stage ? `（${item.stage}）` : ''}`);
+                const detailText = detailLines.length
+                    ? `\n\n失败明细（前 ${detailLines.length} 条${failures.length > detailLines.length ? `，共 ${failures.length} 条` : ''}）：\n${detailLines.join('\n')}` +
+                        (failures.length > detailLines.length
+                            ? `\n另有 ${failures.length - detailLines.length} 条，完整清单见 设置 → 运行日志（可一键复制）`
+                            : '\n完整清单已写入 设置 → 运行日志')
+                    : '';
                 alert(
                     `同步完成\n\n` +
                     `扫描：${cardDataList.length} 条\n` +
                     `新增：${addCount} 条\n` +
                     `更新：${updateCount} 条\n` +
-                    `跳过：${skipCount} 条\n` +
+                    `跳过：${skipCount} 条（无变化 ${skipNoChange}，时间无法解析 ${skipTimeParse}，写入未提交 ${skipWriteFailed}）\n` +
                     `失败：${errorCount} 条\n\n` +
                     `本次内容时间范围：${rangeText}\n` +
-                    `索引更新时间：${TimeTool.formatTimestamp(TimeTool.now())}`
+                    `索引更新时间：${TimeTool.formatTimestamp(TimeTool.now())}` +
+                    detailText
                 );
             }
             if (bangumiTouched) {
                 try {
                     await StorageApi.mergeEpIntoSeason({ silent: true });
                 } catch (err) {
+                    // 归并失败会让番剧分集留在独立 ep 记录里（表现为“番剧没进合集”），必须可事后定位。
+                    reportError('E1102', String(err && err.message || err), { where: 'mergeEpIntoSeason', silent: true });
                     console.warn(`${TAG} 自动归并 ep 到 ss 失败：`, err);
                 }
             }
@@ -9337,6 +9408,22 @@
         let lastSavedCheckpoint = null;
         let isSavingCheckpoint = false;
         const pendingCheckpointSignatures = new Set();
+        // 检查点写入失败会在暂停/切换时反复出现；同键同因 60 秒内只记一条，
+        // 避免把只有 50 条的运行日志环刷满，把真正需要保留的失败挤掉。
+        const checkpointFailureReportedAt = new Map();
+        const reportCheckpointFailure = (key, reason) => {
+            const bucket = `${key}|${reason}`;
+            const now = Date.now();
+            const last = checkpointFailureReportedAt.get(bucket) || 0;
+            if (last && now - last < 60000) return;
+            checkpointFailureReportedAt.set(bucket, now);
+            if (checkpointFailureReportedAt.size > 200) {
+                for (const [bucketKey, seenAt] of checkpointFailureReportedAt) {
+                    if (now - seenAt > 300000) checkpointFailureReportedAt.delete(bucketKey);
+                }
+            }
+            reportError('E6003', `${key}｜${reason}`, { where: 'playbackCheckpoint', silent: true });
+        };
         let contextMetadataKey = '';
         let contextMetadataAt = 0;
         let contextCollectionInfo = null;
@@ -9434,6 +9521,8 @@
                     ...(context.isBangumi && collectionInfo?.episodeNumberVerified !== true ? { disallowLegacyPartFallback: true } : {})
                 });
                 if (writeSucceeded !== true) {
+                    // 写入被拒会让这次观看在面板上“看不见”，必须留在运行日志里。
+                    reportCheckpointFailure(key, `检查点未提交（触发=${reason}）`);
                     console.warn(`${TAG} [播放记录] 本次检查点未写入，保留重试机会：${key}`, {
                         episodeKey: context.episodeKey || '',
                         seasonId: Number(context.seasonId) || Number(collectionInfo?.seasonId) || 0,
@@ -9453,10 +9542,14 @@
                         }
                         if (completed) lastEndingSavedKey = key;
                     }
-                }).catch(error => console.warn(`${TAG} [播放记录] 检查点未完成落盘，保留重试机会：${key}`, error))
+                }).catch(error => {
+                    reportCheckpointFailure(key, `检查点落盘失败：${error?.message || String(error || '未知异常')}`);
+                    console.warn(`${TAG} [播放记录] 检查点未完成落盘，保留重试机会：${key}`, error);
+                })
                     .finally(() => pendingCheckpointSignatures.delete(signature));
                 return true;
             } catch (error) {
+                reportCheckpointFailure(String(context?.key || '未知键'), `保存检查点异常：${error?.message || String(error || '未知异常')}`);
                 console.warn(`${TAG} [播放记录] 保存检查点失败：`, error);
                 return false;
             } finally {
@@ -13335,7 +13428,16 @@
                 const result = await OfficialHistorySync.sync(true);
                 if (result && result.error) say(reportError('E6001', String(result.error), { where: 'syncFromSettings' }));
                 else if (result && result.skipped) say('上一次同步还没结束，本次已跳过。');
-                else say('同步已结束；本页卡片已刷新，条数与详情以历史页提示为准。');
+                else {
+                    // 静默模式下没有 alert，这里必须把失败明细带出来，否则等于什么都没有。
+                    const failures = Array.isArray(result?.failures) ? result.failures : [];
+                    if (failures.length) {
+                        const head = failures.slice(0, 3).map(item => `${item.key}｜${item.reason}`).join('；');
+                        say(`同步结束，但有 ${failures.length} 条失败：${head}${failures.length > 3 ? `…（另有 ${failures.length - 3} 条）` : ''}。完整清单见本页“运行日志”，可一键复制。`);
+                    } else {
+                        say('同步已结束；本页卡片已刷新，条数与详情以历史页提示为准。');
+                    }
+                }
                 refreshOpenHistoryLists(true);
             } catch (error) {
                 say(reportError('E6001', String(error && error.message || error), { where: 'syncFromSettings' }));
@@ -14064,6 +14166,7 @@
                             const result = await ColdArchiveStore.archiveOldRecords({ ageDays: CONFIG.COLD_ARCHIVE_AGE_DAY, targetId: meta.id });
                             console.info(`${TAG} 自动归档完成：${result.archived} 条；跳过失联库 ${result.unavailableDatabases?.length || 0} 个`);
                         } catch (error) {
+                            reportError('E4002', String(error?.message || error), { where: 'autoArchive', silent: true });
                             console.warn(`${TAG} 自动归档失败，热层数据保留：`, error);
                         }
                     }, 1500);
