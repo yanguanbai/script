@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.11.4
+// @version      5.12.0
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,10 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.12.0：设置页新增第九组“开发者模式”（红色风险标注 + 三步确认开启）。
+//         开启后，历史页与冷库搜索结果里右键记录会多出“☠ 开发者：写回原始数据”：
+//         把这条记录的本地 JSON 摊开，改完保存即整条覆盖（不合并、不做业务校验）；
+//         写回前自动留最近 10 份原值，设置页提供“撤销最近一次写回”。热层、冷库都生效。
 // 5.11.4：修番剧被写上无关 UP 主。播放页取作者的两个入口都会在番剧页乱抓：
 //         ① applyCollectionInfo 用全局 a[href*="space.bilibili.com/"] .name，番剧页右栏推荐、
 //            评论区头像全是这种链接，抓到谁就是谁，还会经整季容器固定下来；
@@ -239,6 +243,11 @@
     // 用来回答“这次同步到底更新了哪几条、为什么算更新”，不参与任何记录判定。
     const SYNC_UPDATES_TEMP_KEY = 'bvh_sync_updates_tmp_v1';
     const SYNC_UPDATES_TEMP_LIMIT = 50;
+    // 开发者模式开关：默认关闭。打开后右键记录会出现“写回原始数据”，属于直接改库的能力。
+    const DEV_MODE_KEY = 'bvh_dev_mode_v1';
+    // 写回前的原值留档（最近 10 次），只用于“撤销最近一次写回”。不进备份包，也不计入容量统计。
+    const DEV_EDIT_BACKUP_KEY = 'bvh_dev_edit_backup_v1';
+    const DEV_EDIT_BACKUP_LIMIT = 10;
 
     // 【模块 M02 · 常量层：统一运行参数】
     // 集中管理记录过期、最近快照数量与来源配额、存储容量、采集间隔、搜索防抖、
@@ -565,6 +574,7 @@
         E5001: '结构迁移未完成',
         E5002: '单集归并失败',
         E5003: '分集身份修复失败',
+        E5004: '开发者模式写回失败',
         // E6xxx 采集
         E6001: '同步官方历史失败',
         E6002: '同步官方历史单条失败',
@@ -574,7 +584,7 @@
     const ErrorLog = {
         MAX: 50,
         // 排除在存储占用统计之外的键：诊断数据不应影响容量判断。
-        EXCLUDED_FROM_SIZE: [ERROR_LOG_KEY, BACKUP_CONFIRM_KEY],
+        EXCLUDED_FROM_SIZE: [ERROR_LOG_KEY, BACKUP_CONFIRM_KEY, DEV_MODE_KEY, DEV_EDIT_BACKUP_KEY],
         read() {
             try {
                 const raw = GM_getValue(ERROR_LOG_KEY, []);
@@ -650,24 +660,43 @@
         clear() { try { sessionStorage.removeItem(SYNC_UPDATES_TEMP_KEY); } catch (_) { /* 忽略 */ } }
     };
 
-    // 最近一次同步的更新明细：写 sessionStorage，刷新即失效；每次同步整体覆盖，不做累积。
-    const SyncUpdateTrace = {
-        write(items, extra = {}) {
-            const list = Array.isArray(items) ? items.slice(-SYNC_UPDATES_TEMP_LIMIT) : [];
-            const payload = { at: Date.now(), total: list.length, items: list, ...extra };
-            try { window.sessionStorage.setItem(SYNC_UPDATES_TEMP_KEY, JSON.stringify(payload)); } catch (_) { /* 隐私模式会抛错，忽略 */ }
-            return payload;
+    // 开发者模式：默认关闭。开启需要设置页三步确认；开启后右键记录才能“写回原始数据”。
+    const DevMode = {
+        isOn() {
+            try { return GM_getValue(DEV_MODE_KEY, false) === true; } catch (_) { return false; }
         },
-        read() {
+        set(on) {
+            try { GM_setValue(DEV_MODE_KEY, on === true); } catch (_) { /* 忽略 */ }
+            return this.isOn();
+        },
+        // 写回前把原值压进环形留档，撤销时按这条还原；只留最近 DEV_EDIT_BACKUP_LIMIT 条。
+        pushBackup(entry) {
             try {
-                const raw = window.sessionStorage.getItem(SYNC_UPDATES_TEMP_KEY);
-                if (!raw) return null;
-                const parsed = JSON.parse(raw);
-                return parsed && Array.isArray(parsed.items) ? parsed : null;
+                const ring = Array.isArray(GM_getValue(DEV_EDIT_BACKUP_KEY, [])) ? GM_getValue(DEV_EDIT_BACKUP_KEY, []) : [];
+                ring.push({ at: TimeTool.now(), ...entry });
+                GM_setValue(DEV_EDIT_BACKUP_KEY, ring.slice(-DEV_EDIT_BACKUP_LIMIT));
+                return true;
+            } catch (_) { return false; }
+        },
+        lastBackup() {
+            try {
+                const ring = Array.isArray(GM_getValue(DEV_EDIT_BACKUP_KEY, [])) ? GM_getValue(DEV_EDIT_BACKUP_KEY, []) : [];
+                return ring.length ? ring[ring.length - 1] : null;
             } catch (_) { return null; }
         },
-        clear() {
-            try { window.sessionStorage.removeItem(SYNC_UPDATES_TEMP_KEY); } catch (_) { /* 同上 */ }
+        popBackup() {
+            try {
+                const ring = Array.isArray(GM_getValue(DEV_EDIT_BACKUP_KEY, [])) ? GM_getValue(DEV_EDIT_BACKUP_KEY, []) : [];
+                const last = ring.length ? ring[ring.length - 1] : null;
+                GM_setValue(DEV_EDIT_BACKUP_KEY, ring.slice(0, Math.max(0, ring.length - 1)));
+                return last;
+            } catch (_) { return null; }
+        },
+        backupCount() {
+            try {
+                const ring = GM_getValue(DEV_EDIT_BACKUP_KEY, []);
+                return Array.isArray(ring) ? ring.length : 0;
+            } catch (_) { return 0; }
         }
     };
 
@@ -6978,6 +7007,113 @@
                 label.textContent = `存储：已用 ${info.usedStr} / 剩余 ${info.freeStr}（上限 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}） / 总条数 ${info.recordCount}`;
             }, 300);
         },
+        // 开发者模式专用：把整条记录摊成 JSON，改完整条覆盖。只有 DevMode 打开时才会被右键菜单调用。
+        // 读写都走现有通道：热层用 RecordStore/StorageRouter，冷库用多库合并读 + updateMergedRecord 覆盖。
+        async _openDevEditDialog(containerKey, coldDatabaseIds = []) {
+            const key = String(containerKey || '');
+            if (!key) return;
+            const dbIds = [...new Set((Array.isArray(coldDatabaseIds) ? coldDatabaseIds : [coldDatabaseIds]).filter(Boolean))];
+            let data = null;
+            let sourceLabel = '热层';
+            try {
+                if (dbIds.length) {
+                    sourceLabel = `冷库 · ${dbIds.length} 个库合并读取`;
+                    for (const id of dbIds) {
+                        const row = await ColdArchiveStore.getRecord(id, key);
+                        if (row?.data) data = data ? StorageRouter._mergeRecords(key, data, row.data) : row.data;
+                    }
+                } else {
+                    data = StorageRouter.getValue(key, null);
+                    if (!data) {
+                        const episode = RecordKey.isEpisodeKey(key) ? RecordStore.readEpisodeExact(key) : null;
+                        data = episode?.container || null;
+                    }
+                }
+            } catch (error) {
+                alert(`读取本地记录失败：${error.message}`);
+                return;
+            }
+            if (!data) {
+                alert('这条记录已不存在。');
+                refreshOpenHistoryLists();
+                return;
+            }
+            const original = RecordNormalizer.normalize(data) || data;
+            const overlay = document.createElement('div');
+            overlay.id = 'bvh-dev-edit-dialog';
+            overlay.className = 'bvh-record-dialog-overlay';
+            overlay.innerHTML = `
+                <section class="bvh-record-dialog bvh-dev-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="bvh-dev-edit-title">
+                    <div class="bvh-record-dialog-title" id="bvh-dev-edit-title">☠ 开发者 · 写回原始数据</div>
+                    <div class="bvh-record-dialog-desc">${this._escapeHtml(key)}（${this._escapeHtml(sourceLabel)}）。保存会<b>整条覆盖</b>这份记录：不合并、不校验业务含义，仅检查能不能解析成 JSON 与结构类型是否被改掉。</div>
+                    <div class="bvh-dev-edit-note">⚠ 写回前会自动留一份原值（最近 10 份）；改坏了到 设置 → 开发者模式 → 撤销最近一次写回 还原。</div>
+                    <textarea class="bvh-dev-edit-json" spellcheck="false"></textarea>
+                    <div class="bvh-dev-edit-hint" aria-live="polite"></div>
+                    <div class="bvh-record-dialog-actions">
+                        <button type="button" class="bvh-record-dialog-btn" data-action="reset">恢复原值</button>
+                        <button type="button" class="bvh-record-dialog-btn" data-action="cancel">取消</button>
+                        <button type="button" class="bvh-record-dialog-btn is-danger" data-action="save">☠ 保存并覆盖</button>
+                    </div>
+                </section>`;
+            document.body.appendChild(overlay);
+            const textarea = overlay.querySelector('.bvh-dev-edit-json');
+            const hint = overlay.querySelector('.bvh-dev-edit-hint');
+            const renderText = value => { textarea.value = JSON.stringify(value, null, 2); };
+            renderText(original);
+            const closeDialog = () => {
+                overlay.remove();
+                document.removeEventListener('keydown', onEscape, true);
+            };
+            const onEscape = e => { if (e.key === 'Escape') closeDialog(); };
+            overlay.addEventListener('click', e => { if (e.target === overlay) closeDialog(); });
+            overlay.querySelector('[data-action="cancel"]').addEventListener('click', closeDialog);
+            overlay.querySelector('[data-action="reset"]').addEventListener('click', () => {
+                renderText(original);
+                hint.textContent = '已恢复为读取到的原值（尚未保存）。';
+            });
+            overlay.querySelector('[data-action="save"]').addEventListener('click', async () => {
+                let parsed;
+                try {
+                    parsed = JSON.parse(textarea.value);
+                } catch (error) {
+                    hint.textContent = `JSON 解析失败：${error.message}`;
+                    return;
+                }
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    hint.textContent = '顶层必须是一个 JSON 对象。';
+                    return;
+                }
+                if ((parsed.type === 'collection') !== (original.type === 'collection')) {
+                    hint.textContent = '结构类型不能改：合集容器与普通记录不能互相顶替。';
+                    return;
+                }
+                // 键就是这条记录的身份：写回时按打开窗口时的键落盘，所以强制对齐，避免改键后索引对不上。
+                parsed.key = key;
+                // 原值留档先落盘，写回失败也还能撤销。
+                DevMode.pushBackup({ key, coldDatabaseIds: dbIds.slice(), data: JSON.parse(JSON.stringify(original)) });
+                hint.textContent = '正在写回…';
+                try {
+                    if (dbIds.length) {
+                        await ColdArchiveStore.updateMergedRecord(dbIds, key, () => parsed);
+                    } else {
+                        const normalized = RecordNormalizer.normalize(parsed);
+                        if (!normalized) {
+                            hint.textContent = '这个对象不像一条观看记录（缺少可识别字段），已中止。';
+                            return;
+                        }
+                        await RecordStore.setCommitted(key, normalized);
+                    }
+                    closeDialog();
+                    refreshOpenHistoryLists(true);
+                } catch (error) {
+                    hint.textContent = `写回失败：${error.message}`;
+                    reportError('E5004', `开发者写回失败：${key}｜${error?.message || String(error)}`, { where: 'devEdit', silent: true });
+                }
+            });
+            document.addEventListener('keydown', onEscape, true);
+            requestAnimationFrame(() => textarea.focus());
+        },
+
         // 在查询结果上右键，使用与脚本其他面板一致的粉色玻璃拟态菜单。
         _bindRecordContextMenu(li, key, collectionContext = null, coldDatabaseId = '') {
             const coldDatabaseIds = [...new Set((Array.isArray(coldDatabaseId) ? coldDatabaseId : [coldDatabaseId]).filter(Boolean))];
@@ -6992,7 +7128,7 @@
                 menu.id = 'bvh-record-context-menu';
                 menu.className = 'bvh-record-context-menu';
                 menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - 210))}px`;
-                menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - 112))}px`;
+                menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - 170))}px`;
 
                 const title = document.createElement('div');
                 title.className = 'bvh-record-context-title';
@@ -7081,6 +7217,11 @@
                     document.addEventListener('keydown', dialogEscape, true);
                     requestAnimationFrame(() => { input.focus(); input.select(); });
                 });
+                if (DevMode.isOn()) {
+                    makeButton('☠ 开发者：写回原始数据', () => {
+                        this._openDevEditDialog(collectionContext?.containerKey || key, coldDatabaseIds);
+                    }, true);
+                }
                 makeButton('删除整条记录', () => {
                     if (!coldDatabaseIds.length) return StorageApi.deleteSingleRecord(key);
                     if (!confirm(`⚠ 确定删除这条归档记录？\n${key}\n\n删除后无法恢复。`)) return;
@@ -11331,6 +11472,26 @@
             .bvh-record-dialog-btn:hover { background: #fff0f5; transform: translateY(-1px); }
             .bvh-record-dialog-btn.is-primary { border-color: #fb7299; color: #fff; background: #fb7299; }
             .bvh-record-dialog-btn.is-primary:hover { background: #ed648c; }
+            /* [开发者模式] 写回对话框：红色警告 + 等宽 JSON 编辑区，明确“这是直接改库”。 */
+            .bvh-dev-edit-dialog { width: min(720px, calc(100vw - 32px)); border-color: #e0324b; box-shadow: 0 18px 48px rgba(200,29,51,.22); }
+            .bvh-dev-edit-dialog .bvh-record-dialog-title { color: #c81d33; }
+            .bvh-dev-edit-note {
+                margin: 0 0 10px; padding: 8px 11px; border-left: 4px solid #e0324b; border-radius: 0 8px 8px 0;
+                background: color-mix(in srgb, #e0324b 9%, transparent); color: #8f1026; font-size: 12px; font-weight: 700;
+            }
+            .bvh-dev-edit-json {
+                display: block; width: 100%; box-sizing: border-box; min-height: 300px; max-height: 52vh;
+                padding: 10px 12px; border: 1px solid #e8dce3; border-radius: 10px; outline: none; resize: vertical;
+                color: #30323a; background: rgba(255,255,255,.86); font-size: 12px; line-height: 1.55;
+                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; tab-size: 2;
+            }
+            .bvh-dev-edit-json:focus { border-color: #e0324b; box-shadow: 0 0 0 3px rgba(224,50,75,.14); }
+            .bvh-dev-edit-hint { min-height: 18px; margin-top: 8px; color: #c81d33; font-size: 12px; font-weight: 700; }
+            .bvh-record-dialog-btn.is-danger {
+                border-color: #b3122c; color: #fff; font-weight: 800;
+                background: linear-gradient(100deg, #d81b38, #ef5b6f); box-shadow: 0 5px 16px rgba(200,29,51,.28);
+            }
+            .bvh-record-dialog-btn.is-danger:hover { background: linear-gradient(100deg, #c4152f, #e04a5e); }
             @keyframes bvh-record-fade-in { from { opacity: 0; } to { opacity: 1; } }
             @keyframes bvh-record-dialog-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
@@ -11772,6 +11933,9 @@
             :root[data-bvh-theme="dark"] .bvh-record-dialog-btn { background:var(--bvh-theme-card) !important; color:var(--bvh-theme-settings-text) !important; border-color:var(--bvh-theme-border) !important; }
             :root[data-bvh-theme="dark"] #bvh-menu-panel #bvh-show-history,
             :root[data-bvh-theme="dark"] .bvh-record-dialog-btn.is-primary { background:var(--bvh-theme-accent) !important; color:var(--bvh-theme-accent-text) !important; border-color:var(--bvh-theme-accent) !important; }
+            :root[data-bvh-theme="dark"] .bvh-dev-edit-json { background:rgba(24,24,30,.92) !important; color:#e9e3ec !important; border-color:var(--bvh-theme-border) !important; }
+            :root[data-bvh-theme="dark"] .bvh-dev-edit-dialog .bvh-record-dialog-title { color:#ff8fa3 !important; }
+            :root[data-bvh-theme="dark"] .bvh-dev-edit-note { color:#ffb3bf !important; }
             .bvh-resize-handle { background:linear-gradient(135deg,transparent 0 42%,color-mix(in srgb,var(--bvh-theme-accent) 55%,transparent) 43% 49%,transparent 50% 61%,color-mix(in srgb,var(--bvh-theme-accent) 72%,transparent) 62% 68%,transparent 69%) !important; }
             :root[data-bvh-theme="dark"] #bvh-hp-drag-bar { color:var(--bvh-theme-header-text) !important; background:linear-gradient(120deg,var(--bvh-theme-header-start),var(--bvh-theme-header-end)) !important; }
             #bvh-hp-close-btn { background:color-mix(in srgb,var(--bvh-theme-header-text) 12%,transparent) !important; color:var(--bvh-theme-header-text) !important; }
@@ -12857,7 +13021,7 @@
                     <div class="bvh-settings-body">
                         <section class="bvh-settings-intro">
                             <div class="bvh-settings-intro-mark">✦</div>
-                            <div><strong>按你的观看习惯精细调整</strong><p>设置分八组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据导入导出、维护工具、运行日志。每组开头都写明这组管什么、改动会带来什么后果；滑轨上的节点是常用值，点击即可平滑移动，右侧数字框可直接输入精确值。</p></div>
+                            <div><strong>按你的观看习惯精细调整</strong><p>设置分九组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据导入导出、维护工具、运行日志、开发者模式。每组开头都写明这组管什么、改动会带来什么后果；滑轨上的节点是常用值，点击即可平滑移动，右侧数字框可直接输入精确值。</p></div>
                         </section>
                         <nav class="bvh-settings-nav" aria-label="设置分组导航">
                             <button type="button" data-nav="bvh-group-theme">界面配色</button>
@@ -12868,6 +13032,7 @@
                             <button type="button" data-nav="bvh-group-transfer">数据导入导出</button>
                             <button type="button" data-nav="bvh-group-maint">维护工具</button>
                             <button type="button" data-nav="bvh-group-log">运行日志</button>
+                            <button type="button" data-nav="bvh-group-dev">开发者模式</button>
                         </nav>
                         <div class="bvh-setting-group bvh-theme-settings" id="bvh-group-theme"><h4>界面配色</h4>
                             <label class="bvh-setting-row"><span>界面字号 <small title="调整设置窗口、历史列表、搜索规则卡和设置说明卡的主要文字字号。建议值：标准（16 px）。">ⓘ</small></span><select id="bvh-setting-font-size"><option value="14">较小（14px）</option><option value="16">标准（16px）</option><option value="18">较大（18px）</option><option value="20">特大（20px）</option></select></label>
@@ -13016,6 +13181,16 @@
                             </div>
                             <p class="bvh-setting-note" data-error-summary aria-live="polite">最近没有失败记录。</p>
                             <div class="bvh-error-list" data-error-list></div>
+                        </div>
+                        <div class="bvh-setting-group" id="bvh-group-dev"><h4>开发者模式</h4>
+                            <p class="bvh-setting-note bvh-danger-note">☠ 高风险 · 仅供调试。打开后，在历史页或冷库搜索结果里右键任一记录，菜单会多出“写回原始数据”：它把这条记录的本地 JSON 直接摊开给你改，<b>保存就整条覆盖</b>，不合并、不做业务校验、也不再弹二次确认。改坏的数据只能靠本组的“撤销最近一次写回”或你自己导出的备份找回。热层与冷库都生效。</p>
+                            <div class="bvh-cold-management">
+                                <button type="button" class="bvh-danger" data-dev="enable">☠ 开启开发者模式（三步确认）</button>
+                                <button type="button" data-dev="disable">关闭开发者模式</button>
+                                <button type="button" data-dev="undo">撤销最近一次写回</button>
+                            </div>
+                            <p class="bvh-setting-note">每次写回前会自动留一份原值，本机最多保留最近 10 份；撤销只还原最近那一次，且不区分热层/冷库。写回的数据仍会经过记录结构归一化，未识别的字段会被丢弃。</p>
+                            <p class="bvh-setting-note" data-dev-status aria-live="polite"></p>
                         </div>
                     </div>
                     <footer class="bvh-settings-footer"><button type="button" data-cancel>取消</button><button type="button" data-save>保存设置</button></footer>
@@ -14140,6 +14315,86 @@
         SettingsOperations.bind(overlay.querySelector('[data-error-clear]'), 'click', () => {
             ErrorLog.clear();
             renderErrorLog();
+        });
+
+        // ── 开发者模式：开关本身不改数据，只决定右键菜单里有没有“写回原始数据”。 ──
+        // 开启能力等于给了“直接改库”的手，所以同样走三步确认；关闭不改动任何记录，直接生效。
+        const devStatus = overlay.querySelector('[data-dev-status]');
+        const renderDevStatus = () => {
+            if (!devStatus) return;
+            const on = DevMode.isOn();
+            const backups = DevMode.backupCount();
+            devStatus.textContent = on
+                ? `当前：已开启（右键记录 → “☠ 开发者：写回原始数据”）。本机留档 ${backups} 份原值，可撤销最近一次。`
+                : `当前：已关闭，右键菜单不会出现写回入口。${backups ? `本机仍有 ${backups} 份历史留档，可撤销最近一次。` : ''}`;
+        };
+        renderDevStatus();
+        SettingsOperations.bind(overlay.querySelector('[data-dev="enable"]'), 'click', async () => {
+            if (overlay._bvhTask || overlay._bvhConfirming) return;
+            if (DevMode.isOn()) { renderDevStatus(); return; }
+            overlay._bvhConfirming = true;
+            let answer;
+            try {
+                answer = await openTripleConfirm(overlay, {
+                    title: '开启开发者模式',
+                    steps: [
+                        {
+                            heading: '这一步会给脚本“直接改库”的能力。',
+                            lines: [
+                                '开启后，历史页与冷库搜索结果里每条记录右键都会多出“☠ 开发者：写回原始数据”。',
+                                '它把本地这条记录的 JSON 原样摊开，你改完点保存就整条覆盖，不合并、不校验字段含义。',
+                            ],
+                            confirm: '我知道这只是调试入口'
+                        },
+                        {
+                            heading: '写回没有第二次确认，也没有业务兜底。',
+                            lines: [
+                                '!保存时只检查能不能解析成 JSON，不检查快照顺序、次数、合集归属是否合理。',
+                                '写坏的记录可能丢快照、刷次数、把分集塞错季，只能靠留档撤销或自己导出的备份找回。',
+                                '本机会自动留最近 10 份原值，撤销只还原最近那一次，10 次之后最早的一份会被挤掉。',
+                            ],
+                            confirm: '我接受写坏后可能找回不完整'
+                        },
+                        {
+                            heading: '确认开启？',
+                            lines: [
+                                '冷库记录同样可以被改写；冷库是多库合并读写，同一键可能被同时写进多个库。',
+                                '!建议先在设置页做一次“已确认备份”，再打开这个开关。',
+                            ],
+                            confirm: '☠ 开启开发者模式'
+                        }
+                    ]
+                });
+            } finally { overlay._bvhConfirming = false; }
+            if (!answer) { renderDevStatus(); return; }
+            DevMode.set(true);
+            renderDevStatus();
+        });
+        SettingsOperations.bind(overlay.querySelector('[data-dev="disable"]'), 'click', () => {
+            if (!DevMode.isOn()) { renderDevStatus(); return; }
+            DevMode.set(false);
+            renderDevStatus();
+            refreshOpenHistoryLists();
+        });
+        SettingsOperations.bind(overlay.querySelector('[data-dev="undo"]'), 'click', async () => {
+            const last = DevMode.lastBackup();
+            if (!last) { if (devStatus) devStatus.textContent = '没有可撤销的写回留档。'; return; }
+            const label = `${last.key}${Array.isArray(last.coldDatabaseIds) && last.coldDatabaseIds.length ? '（冷库）' : '（热层）'}`;
+            if (!confirm(`⚠ 撤销最近一次写回？\n\n将把 ${label} 恢复成写回前的样子。\n撤销只处理这一条，不影响其它记录。`)) return;
+            try {
+                if (Array.isArray(last.coldDatabaseIds) && last.coldDatabaseIds.length) {
+                    await ColdArchiveStore.updateMergedRecord(last.coldDatabaseIds, last.key, () => last.data);
+                } else {
+                    await RecordStore.setCommitted(last.key, RecordNormalizer.normalize(last.data) || last.data);
+                }
+                DevMode.popBackup();
+                renderDevStatus();
+                refreshOpenHistoryLists(true);
+                if (devStatus) devStatus.textContent = `已恢复 ${last.key} 的原值。`;
+            } catch (error) {
+                reportError('E5004', `撤销开发者写回失败：${last.key}｜${error?.message || String(error)}`, { where: 'devUndo', silent: true });
+                if (devStatus) devStatus.textContent = `撤销失败：${error?.message || String(error)}（已记入运行日志）`;
+            }
         });
 
         // ── 分组导航：点击直接滚到对应分组，解决设置页太长找不到入口 ──

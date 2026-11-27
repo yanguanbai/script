@@ -160,6 +160,21 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
   - `autoArchive`：自动归档失败（E4002），热层数据此时会保留。
 - 同步的返回值 `summary` 带 `failures[]` 与 `skip.{noChange,timeParse,writeFailed}` 三个拆分计数：历史页 alert 列前 10 条明细，设置页静默入口列前 3 条，两者都指向“运行日志”取完整清单。
 
+### 开发者模式（5.12.0 起）
+
+设置页第九组，排在“运行日志”之后。它不改任何业务逻辑，只决定右键菜单里有没有“写回原始数据”。
+
+- 开关：`GM[DEV_MODE_KEY]`（默认 false）。开启必须走 `openTripleConfirm` 三步（能力说明 → 无二次确认/无业务校验的风险 → 冷库同样生效 + 建议先备份）；关闭不走确认，也不动数据。
+- 留档：`GM[DEV_EDIT_BACKUP_KEY]` 环形数组，`DevMode.pushBackup / lastBackup / popBackup`，只留最近 `DEV_EDIT_BACKUP_LIMIT = 10` 份。两个键都进 `ErrorLog.EXCLUDED_FROM_SIZE`，不计容量、不进记录统计。
+- 入口：`_bindRecordContextMenu` 里 `DevMode.isOn()` 为真时追加“☠ 开发者：写回原始数据”，走 `_openDevEditDialog(containerKey, coldDatabaseIds)`。
+- 读：热层 `StorageRouter.getValue`（ep 键再退到 `readEpisodeExact().container`）；冷库用 `ColdArchiveStore.getRecord` 逐库读再 `StorageRouter._mergeRecords` 合并。
+- 写：热层 `RecordStore.setCommitted(key, normalized)`；冷库 `ColdArchiveStore.updateMergedRecord(dbIds, key, () => parsed)`（多库同时覆盖）。
+- 校验只有三条：能 `JSON.parse`、顶层是对象、`type === 'collection'` 不能翻转。**不做**业务校验（快照顺序、次数、归属都不管），这是故意的：它就是给调试用的。
+- 失败：`E5004`（`where=devEdit / devUndo`），进运行日志。
+- 撤销：设置页“撤销最近一次写回”按留档里的 `coldDatabaseIds` 决定走冷库还是热层写回，并 `popBackup`。
+
+---
+
 ### 作者名只从可信位置取（5.11.4 起）
 
 - 番剧/国创/电影/电视剧（`context.isBangumi === true`）**一律不取作者**：这类页面没有 UP 主，而 `space.bilibili.com` 链接在右栏推荐、评论区头像、追番列表里到处都是，全页选择器抓到谁就是谁。
