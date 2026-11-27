@@ -288,6 +288,29 @@ function verifyContainerTitleLock() {
     { type: 'collection', key: 'BV', title: 'B', parts: [] });
   assert.equal(merged.title, 'A', '合并时已有标题优先');
   assert.equal(merged.titleSource, 'collection', '合并时保留标题来源');
+
+  // 合并要按等级选标题，而不是“谁先有谁赢”：冷库低等级副本 + 热层真合集名，必须留下真合集名。
+  const lowTarget = mergeContainers(
+    { type: 'collection', key: 'BV', title: '某集的分集名', titleSource: 'video', updatedAt: 2000, parts: [] },
+    { type: 'collection', key: 'BV', title: '真合集名', titleSource: 'collection', updatedAt: 1000, parts: [] });
+  assert.equal(lowTarget.title, '真合集名', '合并时高等级标题胜过低等级，即使它出现在 incoming');
+  assert.equal(lowTarget.titleSource, 'collection');
+  const highTarget = mergeContainers(
+    { type: 'collection', key: 'BV', title: '真合集名', titleSource: 'collection', updatedAt: 1000, parts: [] },
+    { type: 'collection', key: 'BV', title: '某集的分集名', titleSource: 'video', updatedAt: 3000, parts: [] });
+  assert.equal(highTarget.title, '真合集名', '合并时低等级 incoming 不能盖掉高等级 target');
+  const legacyTarget = mergeContainers(
+    { type: 'collection', key: 'BV', title: '旧标题', updatedAt: 1000, parts: [] },
+    { type: 'collection', key: 'BV', title: '某集的分集名', titleSource: 'video', updatedAt: 3000, parts: [] });
+  assert.equal(legacyTarget.title, '旧标题', '合并时老数据标题也挡得住分集名');
+  const sameLevel = mergeContainers(
+    { type: 'collection', key: 'BV', title: '旧合集名', titleSource: 'collection', updatedAt: 1000, parts: [] },
+    { type: 'collection', key: 'BV', title: '新合集名', titleSource: 'collection', updatedAt: 2000, parts: [] });
+  assert.equal(sameLevel.title, '新合集名', '同级标题按 updatedAt 取更晚的那条');
+  const emptyOne = mergeContainers(
+    { type: 'collection', key: 'BV', title: '', parts: [] },
+    { type: 'collection', key: 'BV', title: '某集的分集名', titleSource: 'video', parts: [] });
+  assert.equal(emptyOne.title, '某集的分集名', '一边没标题时，低等级标题也能先填上');
   console.log('Container title lock cases passed');
 }
 
