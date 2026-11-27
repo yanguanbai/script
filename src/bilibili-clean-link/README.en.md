@@ -1,6 +1,6 @@
 # Bilibili Clean Links
 
-Version `3.3.0` · Author: Bart · [中文文档](README.md)
+Author: Bart · [中文文档](README.md)
 
 This userscript removes known tracking and sharing parameters from Bilibili URLs. It cleans the address bar, page anchors, navigation updates, and copied text without deleting every query parameter indiscriminately.
 

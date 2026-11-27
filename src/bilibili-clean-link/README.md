@@ -1,6 +1,6 @@
 # Bilibili 干净链接与分享净化
 
-当前版本：`3.3.0` · 作者：Bart · [English](README.en.md)
+作者：Bart · [English](README.en.md)
 
 这个脚本专门处理 Bilibili 链接中的追踪和分享来源参数，让地址栏、页面链接和复制出来的链接更干净。它只删除明确列入规则的参数，不会把所有查询参数一股脑删掉。
 
