@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.1
+// @version      5.15.2
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,16 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.2：同一 collectionKey 下多个容器的标题对齐（跨 BV 合集本来是一 BV 一个容器）。
+//         - 新增 resolveSiblingCollectionTitle：容器标题等于“它唯一分集的视频名”时算视频名型；
+//           同组里若存在标题不等于自身分集名的容器（说明是合集级名称），就用它统一视频名型容器。
+//           候选冲突、组内没有视频名型、只有一个容器时都不猜，保持原值。
+//         - 冷库通道 ColdArchiveStore.collectCollectionContainers：只读收集容器（每库一次，超时跳过）。
+//           热层通道 StorageApi.collectHotCollectionContainers：只读收集热层容器。
+//           两层容器合在一起按 collectionKey 分组后纠正，避免“同一合集一半在冷库一半在热层”永远凑不齐一组。
+//         - 写入按 official 级（能改低等级标题，但不冒充页面确认过的 collection 级）；热层有键走热层，
+//           否则按冷库键就地改。
+//         - 两者只在历史页打开时各跑一次（延迟 1.8s，siblingTitleSyncDone 防重复）。
 // 5.15.1：冷库纠错不再“只认热层没有的键”，并补上分集标题自检。
 //         - 冷库通道去掉 GM_getValue 跳过：热层写入删掉的是同键冷库副本，旧版 #legacy 容器键不受影响，
 //           现在候选键增加 `${bv}#legacy`，读不到就跳过，读得到就按真合集名改标题。
@@ -1733,6 +1743,65 @@
             changed = true;
         }
         return changed;
+    }
+
+    // 同 collectionKey 下的容器标题对齐（5.15.2 起）：跨 BV 合集会被拆成多个容器（每个 BV 一个），
+    // 靠 collectionKey 归组显示。若其中某个容器的标题其实是“它唯一分集的视频名”，而另一个容器的
+    // 标题不是自己分集的标题（说明那才是合集级名称），就用后者统一前者。
+    // 候选不止一个或同组没有“视频名型”容器时不猜，返回 null。
+    // 容器标题等于它唯一分集的标题，说明这个标题其实是视频名，不是合集名。
+    function isVideoLikeContainer(item) {
+        const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
+        const parts = Array.isArray(item?.parts) ? item.parts : [];
+        const titles = parts.map(part => clean(part?.title)).filter(Boolean);
+        if (titles.length !== 1) return false;
+        return titles[0] === clean(item?.title);
+    }
+
+    function resolveSiblingCollectionTitle(containers) {
+        const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
+        const items = (Array.isArray(containers) ? containers : [])
+            .filter(item => item && item.type === 'collection' && clean(item.title));
+        if (items.length < 2) return null;
+        const videoLike = items.filter(isVideoLikeContainer);
+        const nameLike = items.filter(item => !videoLike.includes(item));
+        if (!videoLike.length) return null;
+        // 候选名：来自“非视频名型”容器的标题，以及记录里旧字段 collectionTitle（有些老数据标题被视频名覆盖、
+        // 但 collectionTitle 仍留着合集名，normalize 只留 title 会把这条线索丢掉）。
+        const candidates = new Set();
+        for (const item of nameLike) candidates.add(clean(item.title));
+        for (const item of items) {
+            const alt = clean(item.altTitle);
+            if (alt) candidates.add(alt);
+        }
+        // 兜底：整组都是“视频名型”，但其中有容器的标题短、且不像视频名（如“完整版”“第X季”），
+        // 就把它当合集名候选。只认唯一一个，且必须与该容器自己的分集标题不同，避免拿视频名当合集名。
+        if (!candidates.size) {
+            for (const item of items) {
+                const title = clean(item.title);
+                const parts = Array.isArray(item.parts) ? item.parts : [];
+                const partTitles = parts.map(part => clean(part?.title)).filter(Boolean);
+                if (!title || title.length > 12) continue;
+                if (/[《》【】\[\]！!?？|~～]/.test(title)) continue;
+                if (partTitles.length === 1 && partTitles[0] === title) continue;
+                candidates.add(title);
+            }
+        }
+        if (candidates.size !== 1) return null;
+        return { title: [...candidates][0], targets: videoLike.map(item => String(item.key || '')) };
+    }
+
+    // 按 collectionKey 把容器分组；冷库和热层的容器放在一起分，才能凑出“同一合集被拆到两层”的情况。
+    function groupContainersByCollectionKey(containers) {
+        const groups = new Map();
+        for (const item of Array.isArray(containers) ? containers : []) {
+            const key = String(item?.collectionKey || '').trim();
+            if (!key) continue;
+            const bucket = groups.get(key) || [];
+            bucket.push(item);
+            groups.set(key, bucket);
+        }
+        return groups;
     }
 
     function mergeContainers(target, incoming) {
@@ -3963,7 +4032,7 @@
                 const current = StorageRouter._clone(value);
                 if (!current) return null;
                 if (current.type === 'collection') {
-                    const changedTitle = applyContainerTitle(current, title, 'collection');
+                    const changedTitle = applyContainerTitle(current, title, incoming.titleSource || 'collection');
                     let changed = changedTitle;
                     if (!current.collectionKey && incoming.collectionKey) { current.collectionKey = incoming.collectionKey; changed = true; }
                     if (!current.authorName && incoming.authorName) { current.authorName = incoming.authorName; changed = true; }
@@ -3989,6 +4058,72 @@
                 return next || latest;
             });
             return { changed: true, ids: entry.ids.slice() };
+        },
+        // 只读收集冷库里所有合集容器（不写盘）。分组与纠偏由 reconcileCollectionTitlesNow 统一做：
+        // 容器可能一半在冷库、一半在热层，必须在两层合并后按 collectionKey 才能凑成同一组。
+        async collectCollectionContainers(limitRows = 8000, onProgress, timeoutMs = 8000) {
+            if (!StorageRouter._isDatabaseOrigin()) return { containers: [], reason: 'origin', scanned: 0, databases: 0 };
+            const timeout = (promise) => {
+                let timer = 0;
+                const guard = new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error(`等待 ${timeoutMs}ms 无响应`)), timeoutMs);
+                });
+                return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
+            };
+            const containers = [];
+            const seen = new Set();
+            let scanned = 0;
+            const metaList = this.list().filter(meta => meta && !meta.unavailable);
+            onProgress?.({ phase: 'start', total: metaList.length, scanned: 0 });
+            if (!metaList.length) onProgress?.({ phase: 'empty', total: 0, scanned: 0 });
+            let dbIndex = 0;
+            for (const meta of metaList) {
+                dbIndex++;
+                onProgress?.({ phase: 'read', index: dbIndex, total: metaList.length, scanned });
+                let rows = [];
+                try {
+                    // 某个库的 IDB 请求不回调（被别的标签页占用/库已失效）时不能把整趟拖死，超时就跳过。
+                    rows = await timeout(this.readRecords(meta.id));
+                } catch (error) {
+                    console.warn(`${TAG} 冷库容器标题对齐：跳过不可读库 ${meta.id}`, error);
+                    continue;
+                }
+                for (const row of rows) {
+                    scanned++;
+                    if (scanned > limitRows) return { containers, reason: 'tooLarge', scanned, databases: metaList.length };
+                    // 每 300 条让出一次主线程：否则几千条归一化会把转圈动画冻住，看起来像卡死。
+                    if (scanned % 300 === 0) {
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                        onProgress?.({ phase: 'read', index: dbIndex, total: metaList.length, scanned });
+                    }
+                    const normalized = RecordNormalizer.normalize(row.data);
+                    if (!normalized || normalized.type !== 'collection') continue;
+                    const groupKey = String(normalized.collectionKey || '').trim();
+                    if (!groupKey) continue;
+                    // 老记录可能同时有 title（被视频名覆盖）与 collectionTitle（真合集名），把后者带出来做候选。
+                    const rawAlt = typeof row.data?.collectionTitle === 'string' ? row.data.collectionTitle.trim() : '';
+                    // 同一个键在多个库各有一份：只留一份，避免同容器被判成两条。
+                    const dedupe = `${groupKey}\u0000${row.key}`;
+                    if (seen.has(dedupe)) continue;
+                    seen.add(dedupe);
+                    containers.push({
+                        ...normalized,
+                        key: row.key,
+                        collectionKey: groupKey,
+                        ...(rawAlt && rawAlt !== String(normalized.title || '').trim() ? { altTitle: rawAlt } : {})
+                    });
+                }
+            }
+            return { containers, reason: '', scanned, databases: metaList.length };
+        },
+        // 冷库侧按键写回标题（跨层编排用；容器级的等级规则仍在 applyCollectionTitleToArchived 里）。
+        async applyTitleToArchivedContainer(key, title) {
+            try {
+                return await this.applyCollectionTitleToArchived(key, { title, titleSource: 'official' });
+            } catch (error) {
+                console.warn(`${TAG} 冷库容器标题对齐未完成，保留原值：${key}`, error);
+                return { changed: false };
+            }
         },
         async updateRecord(id, key, update) {
             const meta = this.getMeta(id);
@@ -5541,6 +5676,49 @@
             };
         },
 
+        // 热层只读收集合集容器：跨层分组时与冷库那一份合并后一起判定。
+        collectHotCollectionContainers() {
+            const containers = [];
+            const keys = new Set();
+            for (const key of GM_listValues()) {
+                if (!RecordKey.isRecordKey(key)) continue;
+                const raw = GM_getValue(key, null);
+                const rec = RecordNormalizer.normalize(raw);
+                if (!rec || rec.type !== 'collection') continue;
+                const groupKey = String(rec.collectionKey || '').trim();
+                if (!groupKey) continue;
+                const rawAlt = typeof raw?.collectionTitle === 'string' ? raw.collectionTitle.trim() : '';
+                containers.push({
+                    ...rec,
+                    key,
+                    collectionKey: groupKey,
+                    ...(rawAlt && rawAlt !== String(rec.title || '').trim() ? { altTitle: rawAlt } : {})
+                });
+                keys.add(key);
+            }
+            return { containers, keys, count: containers.length };
+        },
+        // 热层侧按键改标题（只在该键确实存在于热层时调用）。写前试算，没变化不写盘。
+        async applyTitleToHotContainer(key, title) {
+            const current = RecordNormalizer.normalize(GM_getValue(key, null));
+            if (!current || current.type !== 'collection') return false;
+            const probe = StorageRouter._clone(current);
+            const titleChanged = applyContainerTitle(probe, title, 'official');
+            const partsChanged = repairCollectionPartTitles(probe);
+            if (!titleChanged && !partsChanged) return false;
+            try {
+                await RecordStore.updateCommitted(key, latest => {
+                    if (!latest || latest.type !== 'collection') return latest;
+                    applyContainerTitle(latest, title, 'official');
+                    repairCollectionPartTitles(latest);
+                    return latest;
+                });
+                return true;
+            } catch (error) {
+                console.warn(`${TAG} 热层容器标题对齐未完成，保留原值：${key}`, error);
+                return false;
+            }
+        },
         // 生成待保存的备份：内容、文件名、体积都算好，但不写任何存储键。
         // 文件名单独抽出来，因为系统保存对话框必须在点击瞬间先拿到文件名。
         _backupFileName(scope = null) {
@@ -11541,6 +11719,9 @@
             .bvh-settings-spinner { width:36px; height:36px; border-radius:50%; border:3px solid color-mix(in srgb,var(--bvh-theme-accent,#fb7299) 22%,transparent); border-top-color:color-mix(in srgb,var(--bvh-theme-accent,#fb7299) 92%,transparent); animation:bvh-busy-spin .85s linear infinite; }
             .bvh-settings-busy p { margin:0; padding:0 24px; color:var(--bvh-theme-settings-text,#624b54); font-size:13px; line-height:1.7; text-align:center; }
             @keyframes bvh-busy-spin { to { transform:rotate(360deg); } }
+            .bvh-toast-host { position:fixed; left:0; right:0; bottom:28px; z-index:2147483000; display:flex; flex-direction:column; align-items:center; gap:8px; pointer-events:none; }
+            .bvh-toast { max-width:min(760px,86vw); padding:12px 18px; border-radius:12px; background:rgba(28,22,30,.96); color:#fff; font-size:13px; line-height:1.75; box-shadow:0 8px 24px rgba(0,0,0,.3); animation:bvh-toast-in .18s ease-out; }
+            @keyframes bvh-toast-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
             /* ── 设置页新增族：分组导航 / 备份闸门 / 日期范围 / 运行日志 ── */
             /* 这些元素只为“功能可见、可解释”服务，沿用同一套主题变量，不引入独立配色。 */
             .bvh-settings-nav { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 6px; }
@@ -13069,6 +13250,95 @@
     }
 
     // ── 油猴菜单：仅保留数据维护操作；普通参数统一由脚本内设置窗口管理 ──
+    // 容器标题对齐的共用入口：先冷库后热层（热层写入会删同键冷库副本），两边都跑完再刷新列表。
+    // onProgress 用于把“读到第几个库、扫了多少条”推给设置窗口的忙碌文案，长任务不至于只有转圈。
+    async function reconcileCollectionTitlesNow(onProgress) {
+        const cold = await ColdArchiveStore.collectCollectionContainers(8000, onProgress);
+        const hot = StorageApi.collectHotCollectionContainers();
+        // 超过上限时冷库那一份是残缺的，只用热层，避免拿半截分组做判断。
+        const all = cold.reason === 'tooLarge' ? hot.containers : [...cold.containers, ...hot.containers];
+        const groups = groupContainersByCollectionKey(all);
+        const multiGroups = [...groups.values()].filter(list => list.length > 1);
+        if (multiGroups.length) {
+            // 没命中时多半是分组拆散了：把多容器组的 key/标题/分集标题打到控制台，方便对照。
+            console.info(`${TAG} [容器标题对齐] 多容器组 ${multiGroups.length} 个：`,
+                multiGroups.slice(0, 15).map(list => list.map(c => `${c.key}|${c.title}|${(c.parts || []).map(p => p.title).join('/')}`).join(' || ')));
+        }
+        const probe = multiGroups.slice(0, 4).map(list => {
+            const heads = list.slice(0, 3).map(c => {
+                const parts = Array.isArray(c.parts) ? c.parts : [];
+                const alt = String(c.altTitle || '').trim();
+                return `「${String(c.title || '')}」${alt ? `(旧名「${alt}」)` : ''}/${parts.length === 1 ? `分集「${String(parts[0].title || '')}」` : `分集×${parts.length}`}`;
+            });
+            return `${list[0].collectionKey}×${list.length}：${heads.join('，')}${list.length > 3 ? '…' : ''}`;
+        });
+        // “视频名型”容器单独统计：它才是可被纠正的对象；0 个就说明规则根本没得判，
+        // 不能误以为“分组拆散”。
+        const videoLikeList = [];
+        for (const [groupKey, list] of groups) {
+            for (const c of list) {
+                if (!isVideoLikeContainer(c)) continue;
+                videoLikeList.push(`${groupKey}（组内 ${list.length} 条）「${String(c.title || '')}」`);
+            }
+        }
+        // 卡住的组：组内全是“视频名型”且没有任何合集名候选——这种不是分组问题，是本地真的没有合集名。
+        const stuckGroups = [...groups].filter(([, list]) => list.length > 1 && list.every(isVideoLikeContainer));
+        if (stuckGroups.length) {
+            console.info(`${TAG} [容器标题对齐] 全视频名型组 ${stuckGroups.length} 个（无合集名候选）：`,
+                stuckGroups.slice(0, 20).map(([key, list]) => `${key}×${list.length}：${list.map(c => c.title).join(' / ')}`));
+        }
+        onProgress?.({ phase: 'write', scanned: cold.scanned, total: cold.databases, groups: groups.size, multi: multiGroups.length });
+        let changedCold = 0, changedHot = 0;
+        for (const containers of groups.values()) {
+            const plan = resolveSiblingCollectionTitle(containers);
+            if (!plan) continue;
+            for (const key of plan.targets) {
+                if (!key) continue;
+                // 热层有这条键就走热层写入；否则按冷库键就地改（冷库写入会带回热层，等级规则在内部）。
+                if (hot.keys.has(key)) {
+                    if (await StorageApi.applyTitleToHotContainer(key, plan.title)) changedHot++;
+                } else {
+                    const result = await ColdArchiveStore.applyTitleToArchivedContainer(key, plan.title);
+                    if (result?.changed) changedCold++;
+                }
+            }
+        }
+        const total = changedCold + changedHot;
+        if (total) refreshOpenHistoryLists(true);
+        return {
+            cold: { changed: changedCold, scanned: cold.scanned, databases: cold.databases, reason: cold.reason },
+            hot: { changed: changedHot, containers: hot.count },
+            total,
+            groups: groups.size,
+            multiGroups: multiGroups.length,
+            probe,
+            videoLike: videoLikeList,
+            stuck: stuckGroups.slice(0, 4).map(([key, list]) => `${key}×${list.length}：${list.map(c => `「${String(c.title || '')}」`).join(' / ')}`)
+        };
+    }
+
+    // 忙碌遮罩的文案由 sync() 按任务键重置，任务进行中想报进度就直接改这段文字。
+    function setSettingsBusyText(text) {
+        const node = document.querySelector('[data-settings-busy-text]');
+        if (node && text) node.textContent = text;
+    }
+
+    // 轻量通知条：任务往往几百毫秒就结束，遮罩一闪而过看不清；结果用这条固定在页面底部显示几秒。
+    function showBvhToast(text, ms = 8000) {
+        if (!text || !document.body) return;
+        let host = document.querySelector('.bvh-toast-host');
+        if (!host) {
+            host = document.createElement('div');
+            host.className = 'bvh-toast-host';
+            document.body.appendChild(host);
+        }
+        const node = document.createElement('div');
+        node.className = 'bvh-toast';
+        node.textContent = text;
+        host.appendChild(node);
+        setTimeout(() => node.remove(), ms);
+    }
+
     // 【模块 M33 · 运维层：注册油猴菜单命令】
     // 油猴菜单只保留重置次数、归并分集和数据结构迁移等维护操作；可调参数由 openSettingsWindow 统一保存。
     function registerMenus() {
@@ -13081,6 +13351,17 @@
         GM_registerMenuCommand('整合本地分集数据并修复完整键', () => StorageApi.repairBangumiIdentityFromLocalData());
         // 5.3.0：手动触发"更新本地历史数据结构"——把旧扁平记录迁移到合集容器。
         GM_registerMenuCommand('更新本地数据结构（迁移到合集容器）', () => StorageApi.migrateToContainerStructure());
+        // 5.15.2：手动触发同一 collectionKey 下多容器标题对齐（跨 BV 合集每个 BV 一个容器）。
+        // 菜单触发不经过设置窗口，结果用底部通知条给出，避免“点完没反应”。
+        GM_registerMenuCommand('对齐同合集容器标题', async () => {
+            try {
+                const { cold, hot, total } = await reconcileCollectionTitlesNow();
+                if (total) showBvhToast(`已对齐 ${total} 个容器标题（冷库 ${cold.changed || 0} 个、热层 ${hot.changed || 0} 个）`);
+                else showBvhToast(`没有需要对齐的容器：扫描冷库 ${cold.databases || 0} 个（${cold.scanned || 0} 条）、热层 ${hot.containers || 0} 个容器。`);
+            } catch (error) {
+                showBvhToast(`对齐失败：${error?.message || error}`);
+            }
+        });
     }
 
     // ── 脚本内设置窗口：普通参数集中调整，不再依赖油猴菜单逐项输入 ──
@@ -13100,6 +13381,7 @@
         'delete-empty': '正在清理空白冷库…',
         archive: '正在把过期记录归档到冷库…',
         'reset-counts': '正在重置观看次数…',
+        'maint-reconcile-titles': '正在按 collectionKey 对齐容器标题…',
         'merge-ep': '正在归并单集到合集…',
         'repair-identity': '正在修复分集身份…',
         migrate: '正在迁移记录结构…',
@@ -13489,8 +13771,9 @@
                                 <button type="button" class="bvh-danger" data-maint="merge-ep">⚠ 归并单集到整季</button>
                                 <button type="button" data-maint="repair-identity">修复分集身份与完整键</button>
                                 <button type="button" class="bvh-danger" data-maint="migrate">⚠ 迁移到合集容器</button>
+                                <button type="button" data-maint="reconcile-titles">对齐同合集容器标题</button>
                             </div>
-                            <p class="bvh-setting-note">重置所有观看次数：把每条记录改回 1 次，快照与进度保留。<br>归并单集到整季：把散落的 ep 记录并进所属 ss 季，合并后单集键消失。<br>修复分集身份：按本地数据重新推断分集归属与完整键。<br>迁移到合集容器：把旧扁平记录迁成合集结构，未确认备份时会直接中止。</p>
+                            <p class="bvh-setting-note">重置所有观看次数：把每条记录改回 1 次，快照与进度保留。<br>归并单集到整季：把散落的 ep 记录并进所属 ss 季，合并后单集键消失。<br>修复分集身份：按本地数据重新推断分集归属与完整键。<br>迁移到合集容器：把旧扁平记录迁成合集结构，未确认备份时会直接中止。<br>对齐同合集容器标题：跨 BV 合集本来是一 BV 一个容器，这里按 collectionKey 分组，用“合集级名称”统一那些标题其实等于自身分集视频名的容器；只改标题，不动观看数据与快照，判定不确定时保持原值。</p>
                             <h5>清理</h5>
                             <div class="bvh-cold-management">
                                 <button type="button" class="bvh-danger" data-maint="clean-expire">⚠ 清理已备份过期记录</button>
@@ -14565,6 +14848,51 @@
                 const result = StorageApi.cleanShortWatchRecords();
                 return `短观看清理完成：删除 ${result.deletedRecords} 条记录、${result.deletedSnapshots} 个快照。`;
             },
+            'reconcile-titles': async () => {
+                // 冷库要整表读，慢的时候得有东西看：先让遮罩画上屏，再按库报进度。
+                // 整段包起来，失败也要落到状态行与底部通知，不能只闪一下遮罩就没下文。
+                try {
+                setSettingsBusyText('正在按 collectionKey 对齐容器标题… 先读冷库，记录多时需要几秒');
+                await SettingsOperations.paintBusyFrame(120);
+                const report = progress => {
+                    if (!progress) return;
+                    if (progress.phase === 'start') {
+                        setSettingsBusyText(progress.total
+                            ? `共 ${progress.total} 个冷库，开始读取…`
+                            : '没有可用的冷库，直接对齐热层…');
+                    } else if (progress.phase === 'read') {
+                        setSettingsBusyText(`正在读取冷库 ${progress.index}/${progress.total}（已扫 ${progress.scanned} 条）…`);
+                    } else if (progress.phase === 'write') {
+                        setSettingsBusyText(`已读完 ${progress.scanned || 0} 条，共 ${progress.groups || 0} 组（多容器组 ${progress.multi || 0} 个），正在改写标题…`);
+                    }
+                };
+                const { cold, hot, total, groups, multiGroups, probe, videoLike, stuck } = await reconcileCollectionTitlesNow(report);
+                let message;
+                if (cold.reason === 'tooLarge') {
+                    message = `冷库记录已超过 ${cold.scanned} 条上限，本次只处理热层：纠正 ${hot.changed || 0} 个容器。`;
+                } else if (!total) {
+                    message = `没有需要对齐的容器：扫描冷库 ${cold.databases || 0} 个（${cold.scanned || 0} 条）、热层 ${hot.containers || 0} 个容器，`;
+                    message += `按 collectionKey 分成 ${groups || 0} 组，其中多容器组 ${multiGroups || 0} 个；已跳过（未发现“标题等于自身分集视频名”的容器，或候选冲突）。`;
+                    message += ` 视频名型容器 ${videoLike?.length || 0} 个${videoLike?.length ? `：${videoLike.slice(0, 4).join('；')}` : ''}。`;
+                    if (stuck?.length) message += ` 全视频名型组（本地没有合集名）：${stuck.join('；')}。`;
+                    if (probe?.length) message += ` 多容器组样本：${probe.join('；')}`;
+                } else {
+                    message = `已对齐 ${total} 个容器标题（冷库 ${cold.changed || 0} 个、热层 ${hot.changed || 0} 个）；`;
+                    message += `扫描冷库 ${cold.databases || 0} 个（${cold.scanned || 0} 条）、热层 ${hot.containers || 0} 个容器，分成 ${groups || 0} 组（多容器组 ${multiGroups || 0} 个）。`;
+                }
+                // 任务常常几百毫秒就跑完，遮罩一闪而过什么都看不到：遮罩停半秒，同时弹一条底部通知留 8 秒。
+                setSettingsBusyText(message);
+                showBvhToast(message);
+                await SettingsOperations.paintBusyFrame(500);
+                return message;
+                } catch (error) {
+                    const message = `对齐失败：${error?.message || error}`;
+                    setSettingsBusyText(message);
+                    showBvhToast(message, 12000);
+                    await SettingsOperations.paintBusyFrame(300);
+                    return message;
+                }
+            },
             'delete-all': async () => {
                 const changed = StorageApi.deleteAllRecords({ confirmed: true });
                 return changed === false ? '已取消，没有删除任何记录。' : '已清空全部记录，页面即将刷新。';
@@ -15085,6 +15413,9 @@
         }
     }
 
+    // 容器标题对齐每个标签页只跑一次，避免反复读冷库。
+    let siblingTitleSyncDone = false;
+
     // ── 入口：注入样式 → 加载设置 → 注册菜单 → 归一化存量记录 → 启动各子系统 ──
     // 【模块 M37 · 入口层：脚本启动入口】
     // 在页面 DOM 可用后按顺序加载设置、注入样式、初始化存储/索引、执行必要的数据修复，
@@ -15118,6 +15449,18 @@
             if (window.indexedDB) {
                 try { await ColdArchiveStore.reconcileDirectory(); }
                 catch (error) { console.warn(`${TAG} 冷库目录校验失败：`, error); }
+                // 同 collectionKey 下有多个容器时对齐标题：跨 BV 合集每个 BV 一个容器，
+                // 有的容器标题被填成分集视频名，靠这一趟用合集级标题统一。每个标签页只跑一次。
+                if (!siblingTitleSyncDone) {
+                    siblingTitleSyncDone = true;
+                    setTimeout(async () => {
+                        try {
+                            await reconcileCollectionTitlesNow();
+                        } catch (error) {
+                            console.warn(`${TAG} 容器标题对齐未完成：`, error);
+                        }
+                    }, 1800);
+                }
                 const lastRun = Number(GM_getValue(COLD_ARCHIVE_RUN_KEY, 0)) || 0;
                 const intervalMs = Math.max(1, CONFIG.COLD_ARCHIVE_INTERVAL_DAY) * 86400000;
                 const archiveDue = !lastRun || Date.now() - lastRun >= intervalMs;

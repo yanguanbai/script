@@ -173,6 +173,19 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 - 写入点已全部改接：`_mergePartIntoContainer`（播放页/同步入口）、`_mergeEpisodeIntoSeason`（系列名）、扫描迁移的两处（`containerTitleFillOnly` 按 video 级）、番剧季名修复（official/collection）、两条“补空”逻辑（补空按 video / collection）。
 - 可信度来源：`collectPlaylistInfo` 返回 `collectionTitleVerified`（只有 headerLink 的 `title` 属性才为 true），`applyCollectionInfo` 把这个标记同时写到 `record.collectionTitleVerified` 与 `upsertRecord` 的 `containerTitleVerified`。
 
+### 同 collectionKey 下多容器标题对齐（5.15.2 起）
+
+跨 BV 合集在存储里是一个 BV 一个容器，靠 `collectionKey` 相等归组，因此“同一个合集”可能同时存在好几条容器记录，标题各不相同。典型脏数据：容器 A 的标题就是它唯一那一集的视频名（`part.title === container.title`），容器 B 的标题才是合集级名称（`part.title ≠ container.title`）。
+
+- 纯函数 `resolveSiblingCollectionTitle(containers)`：容器标题等于其**唯一**分集标题时算“视频名型”；同组里存在“非视频名型”容器时，若后者标题唯一，就用它作为目标名，targets 为视频名型容器的 key。另外记录里旧字段 `collectionTitle`（normalize 只保留 title 会丢掉）也作为候选名。只有一个容器、全是视频名型又没有候选、或候选冲突时返回 `null`（不猜）。
+- 分组必须先跨层合并（`groupContainersByCollectionKey`）：同一合集可能一条容器在冷库、另一条在热层，各自分组会永远凑不齐一对。
+- 冷库侧 `ColdArchiveStore.collectCollectionContainers(limitRows = 8000, onProgress, timeoutMs = 8000)`：只读收集，每库 `readRecords` 一次，读库带超时、每 300 条让出主线程；超过 `limitRows` 返回 `tooLarge`（此时只用热层判定，避免拿半截分组做判断）。
+- 热层侧 `StorageApi.collectHotCollectionContainers()`：只读遍历 `GM_listValues()`，返回容器数组与键集合。
+- 写入：target 的键在热层就走 `StorageApi.applyTitleToHotContainer(key, title)`（`_clone` 试算、`RecordStore.updateCommitted`、顺带分集标题自检）；否则走 `ColdArchiveStore.applyTitleToArchivedContainer(key, title)`（内部即 `applyCollectionTitleToArchived`，带等级锁与多库回读核验）。
+- 触发：共用入口 `reconcileCollectionTitlesNow()`。历史页打开、`reconcileDirectory` 之后延迟 1.8 秒自动跑一次，`siblingTitleSyncDone` 保证每个标签页只跑一次；设置 → 维护工具“对齐同合集容器标题”按钮与油猴菜单同名项可手动触发。
+- 排查：命中 0 时结果与页面底部通知会报“扫描库数 / 条数 / 组数 / 多容器组数”，多容器组的 key、标题与分集标题会打到控制台，用来确认是分组拆散还是规则不认。
+- 写入等级用 `official` 而不是 `collection`：这是本地推断出来的名字，能改掉 `video` 级标题，但不会把推断结果锁成页面确认过的最高级。
+
 ### 冷库记录也能纠错（5.15.0 起）
 
 上面的锁和合并规则只解决“别被覆盖”，但归档记录本身没有纠错路径：`repairKnownPlaylistPartTitles` 枚举的是 `GM_listValues()`，热层副本被释放之后，冷库那份就不在任何扫描视野里，错误标题会永久留着。
