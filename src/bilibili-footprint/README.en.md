@@ -1,6 +1,6 @@
 # Bilibili Browsing Footprint
 
-Version `10.3.1` · Author: Bart · [中文文档](README.md)
+Author: Bart · [中文文档](README.md)
 
 This userscript records videos that actually enter the viewport on Bilibili list pages. It is useful when you saw a video while scrolling but did not open it and want to find it again later.
 
