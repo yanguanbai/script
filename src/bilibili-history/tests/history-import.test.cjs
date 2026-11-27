@@ -255,7 +255,42 @@ function verifyColdHoldBookkeeping() {
   console.log('Cold hold ledger cases passed');
 }
 
-// 合集标题来源锁：分集/视频名永远压不过已有标题；官方/合集名可以改写；老数据（无标记）按 official 对待。
+// “只导出油猴存储”必须读热层原样：不能把冷库旧副本合并进来，冷库独有的键也不该出现。
+async function verifyHotOnlyBackup() {
+  const meta = coldMeta('hotbackup', 2);
+  databases.set(meta.name, mockDatabase(meta, [
+    { key: 'BVHOTBK0001', data: { title: '冷库旧标题', watchCount: 9, lastTs: 1760000000000, lastProgress: '20%',
+      snapshots: [{ ts: 1760000000000, pos: 20, progress: '20%', source: 'player' }] } },
+    { key: 'BVCOLDONLY01', data: { title: '只在冷库', watchCount: 1, lastTs: 1759000000000, lastProgress: '5%',
+      snapshots: [{ ts: 1759000000000, pos: 5, progress: '5%', source: 'player' }] } }
+  ]));
+  databases.set('unrelated-hotbackup', mockDatabase(coldMeta('unrelated-hotbackup')));
+  records.set('bvh_cold_database_directory_v1', [meta]);
+  records.set('BVHOTBK0001', { title: '热层最新标题', watchCount: 4, lastTs: 1760000900000, lastProgress: '50%',
+    snapshots: [{ ts: 1760000900000, pos: 50, progress: '50%', source: 'official' }] });
+
+  const hotOnly = await StorageApi.buildFullBackupPayload({ kind: 'gm' });
+  assert.equal(hotOnly.payload.records.BVCOLDONLY01, undefined, '只导出油猴存储时冷库独有的键不出现');
+  assert.ok(hotOnly.payload.records.BVHOTBK0001, '热层里的键要在导出里');
+  const hotRow = hotOnly.payload.records.BVHOTBK0001.data;
+  assert.equal(hotRow.watchCount, 4, '热层导出不能被冷库的更高观看次数合并（9 是冷库的）');
+  assert.equal(hotRow.snapshots.length, 1, '热层导出只带热层自己的快照，不与冷库快照合并');
+  assert.equal(hotRow.title, '热层最新标题', '热层导出保留热层当前标题');
+
+  const full = await StorageApi.buildFullBackupPayload(null);
+  assert.ok(full.payload.records.BVCOLDONLY01, '全量导出仍包含冷库独有的键');
+  assert.ok(full.payload.records.BVHOTBK0001, '全量导出仍包含热层同键记录');
+  assert.equal(full.payload.records.BVHOTBK0001.data.watchCount, 9, '全量导出同键取合并后的更高观看次数');
+  assert.equal(full.payload.records.BVHOTBK0001.data.snapshots.length, 2, '全量导出同键合并两侧快照');
+
+  records.delete('bvh_cold_database_directory_v1');
+  records.delete('BVHOTBK0001');
+  databases.delete(meta.name);
+  databases.delete('unrelated-hotbackup');
+  console.log('Hot-layer-only backup cases passed');
+}
+
+
 function verifyContainerTitleLock() {
   const empty = { title: '', titleSource: undefined };
   assert.equal(applyContainerTitle(empty, '  某个分集名  ', 'video'), true, '空标题可以被分集名先填上');
@@ -614,5 +649,6 @@ async function verifyIrreversiblePrimaryModeAndQueue() {
 }
 await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
+await verifyHotOnlyBackup();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });

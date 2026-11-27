@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.14.1
+// @version      5.14.2
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,10 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.14.2：“只导出油猴存储”这份 JSON 改成真读热层——新增 StorageRouter.readHotRecordsForBackup，
+//         只用 GM_listValues + 归一化取值，不再经过冷库合并。改前它只是按“该键是否还在油猴存储里”
+//         筛键，内容仍是冷库与热层合并后的值，想要热层原样对照/排障拿不到；现在 JSON 与“导出热层 CSV”
+//         口径一致。其余范围（全部/按类型/按日期）仍读合并后的全集；备份文件结构与导入侧不变。
 // 5.14.1：合并也按等级选标题（pickContainerTitle）：高等级胜低等级，同级按 updatedAt 取更晚的那条，
 //         都没有才沿用 target。改前 mergeContainers 是“谁先有谁赢”，冷库→热层、主存迁移、冷库导入
 //         都会把真合集名换成低等级的分集名。归档的 preferIncomingTitle 也改成按容器等级比较。
@@ -4634,6 +4638,19 @@
             }
             return merged;
         },
+        // 只读油猴热层，原样归一化、不与冷库合并：给“只导出油猴存储”用。
+        // 与 CSV 的“导出热层 CSV”同源，这样两种导出看到的是同一份热层数据。
+        async readHotRecordsForBackup() {
+            if (!this._isDatabaseOrigin()) throw new Error('请到 B 站历史页面导出完整备份');
+            await Promise.all([...this._pendingWrites.values()]);
+            const records = new Map();
+            for (const key of GMNative.listValues()) {
+                if (!RecordKey.isRecordKey(key)) continue;
+                const normalized = RecordNormalizer.normalize(GMNative.getValue(key, null));
+                if (normalized) records.set(key, normalized);
+            }
+            return records;
+        },
         async _migrateToPrimary(activate) {
             if (!this._isDatabaseOrigin()) throw new Error('请到 B 站历史页面启用主存模式');
             await ColdArchiveStore.reconcileDirectory();
@@ -5360,12 +5377,7 @@
                 return { min, max };
             };
             return (key, rec) => {
-                // kind='gm'：只导出仍存放在油猴存储里的记录，已归档进冷库的不算。
-                // 这样导出的备份不含冷库数据，清理时也就只会放行热层的那部分。
-                if (kind === 'gm') {
-                    const raw = GM_getValue(key, null);
-                    if (raw === null || raw === undefined) return false;
-                }
+                // kind='gm' 的数据源本身就只有热层（见 buildFullBackupPayload），这里不再按键筛。
                 if (kind !== 'all' && kind !== 'gm') {
                     const isBangumi = RecordKey.isBangumiKey(key) || RecordKey.isEpisodeKey(key) || Number(rec?.seasonId) > 0;
                     const isLive = RecordKey.isLiveKey(key);
@@ -5387,7 +5399,10 @@
 
         // 只构建备份内容，绝不持久化“已备份”标记。返回值结构与原有调用方保持兼容。
         async buildFullBackupPayload(scope = null) {
-            const allRecords = await StorageRouter.readAllRecordsForBackup();
+            // 只导出油猴存储时读热层原样，不经过冷库合并；其余范围仍是“冷库 + 热层”合并后的全集。
+            const allRecords = scope?.kind === 'gm'
+                ? await StorageRouter.readHotRecordsForBackup()
+                : await StorageRouter.readAllRecordsForBackup();
             const exportedAt = Date.now();
             const nowTs = TimeTool.now();
             const exportedMap = RecordStore._exportedMap();

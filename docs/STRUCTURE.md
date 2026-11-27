@@ -118,7 +118,7 @@
 scope = { kind: 'all' | 'video' | 'bangumi' | 'live' | 'collection' | 'gm', since, until }
 ```
 
-`kind='gm'` 只取仍在油猴存储里的记录（`GM_getValue(key)` 存在），冷库里的记录不导出、也不会因这份备份被放行为可清理。
+`kind='gm'` 从 5.14.2 起改走 `StorageRouter.readHotRecordsForBackup()`：只 `GM_listValues()` + 归一化取值，**不与冷库合并**，导出的就是热层原样。改之前它是在合并结果上按“`GM_getValue(key)` 是否存在”筛键，内容仍是冷库与热层合并后的值。其余 `kind` 与 `null`（全量）仍走 `readAllRecordsForBackup()` 的合并全集。冷库里的记录不会因这份备份被放行为可清理。
 
 CSV 有两条出口，共用 `_exportCSV(entries, label, fileSuffix)`：
 
