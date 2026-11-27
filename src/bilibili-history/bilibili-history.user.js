@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.13.0
+// @version      5.14.0
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.14.0：合集标题加来源锁。容器标题不再“有值就写”，统一走 applyContainerTitle + 来源等级：
+//         video（分集名/视频名/官方历史标题，只能填空）< official（官方季名/系列名）< collection
+//         （播放页合集框 title 属性、合集页扫描到的真合集名）。已有非空但没标记的老标题按 official 对待，
+//         所以手机看新分集再同步时分集标题再也盖不掉合集名；合集改名（同级 collection）仍可纠正。
+//         容器新增 titleSource 字段（normalize 白名单保留、mergeContainers 跟随所取标题的来源）。
 // 5.13.0：归档不再立刻删热层副本。设置页冷库组新增“热层保留天数”（默认 45，不能小于归档年龄）。
 //         归档时把记录写进冷库并登记台账 bvh_cold_hold_v1，热层留着；过保留期后按当时的热层内容
 //         再归档一次、回读校验通过才删，宽限期里新增的观看因此不会丢。台账处理与归档周期解耦，
@@ -1377,6 +1382,7 @@
                     : [],
                 parts,
                 ...(rec.legacyAggregate && typeof rec.legacyAggregate === 'object' ? { legacyAggregate: rec.legacyAggregate } : {}),
+                ...(CONTAINER_TITLE_SOURCES.includes(rec.titleSource) ? { titleSource: rec.titleSource } : {}),
                 schemaVersion: 4,
                 updatedAt: Number.isFinite(Number(rec.updatedAt)) && Number(rec.updatedAt) > 0 ? Number(rec.updatedAt) : 0
             };
@@ -1635,11 +1641,37 @@
         });
     }
 
+    // 合集标题的来源等级（5.14.0 起）：只有更可信的来源才能改写已有标题。
+    // video：分集名/视频名/官方历史标题，最低，只能填空；
+    // official：官方接口给出的季名/系列名；collection：播放页合集框 title 属性、合集页扫描到的真合集名。
+    const CONTAINER_TITLE_SOURCES = ['video', 'official', 'collection'];
+    const CONTAINER_TITLE_RANK = { video: 1, official: 2, collection: 3 };
+    // 已有非空标题但没有来源标记的老数据按 official 对待：分集标题压不过它，官方/合集名仍能纠正它。
+    const containerTitleRank = container => !String(container?.title || '').trim()
+        ? 0
+        : (CONTAINER_TITLE_RANK[container?.titleSource] || CONTAINER_TITLE_RANK.official);
+    function applyContainerTitle(container, title, source) {
+        const incoming = String(title || '').replace(/\s+/g, ' ').trim();
+        if (!container || !incoming) return false;
+        const level = CONTAINER_TITLE_RANK[source] || CONTAINER_TITLE_RANK.video;
+        if (level < containerTitleRank(container)) return false;
+        if (String(container.title || '').trim() === incoming && CONTAINER_TITLE_SOURCES.includes(source)) {
+            container.titleSource = source;
+            return false;
+        }
+        container.title = incoming;
+        container.titleSource = CONTAINER_TITLE_SOURCES.includes(source) ? source : 'video';
+        return true;
+    }
+
     function mergeContainers(target, incoming) {
+        const mergedTitle = target.title || incoming.title || '';
+        const mergedTitleSource = target.title ? target.titleSource : incoming.titleSource;
         const out = {
             type: 'collection',
             key: target.key || incoming.key || '',
-            title: target.title || incoming.title || '',
+            title: mergedTitle,
+            ...(CONTAINER_TITLE_SOURCES.includes(mergedTitleSource) ? { titleSource: mergedTitleSource } : {}),
             authorName: target.authorName || incoming.authorName || '',
             mediaType: target.mediaType && target.mediaType !== '视频' ? target.mediaType : (incoming.mediaType || '视频'),
             collectionKey: target.collectionKey || incoming.collectionKey || '',
@@ -2814,9 +2846,10 @@
                 };
             const seriesTitle = String(options.containerTitle || record.collectionTitle || '').trim();
             // 仅当明确拿到系列级 key 时，才把旧的“第 N 季”容器标题升级为系列标题。
-            // 不写入空字段，也不覆盖无法确认系列身份的旧记录。
+            // 不写入空字段，也不覆盖无法确认系列身份的旧记录；来源按是否真系列名分级。
             if (seriesTitle && (String(options.collectionKey || '').startsWith('series:') || !container.title || container.title === seasonKey)) {
-                container.title = seriesTitle;
+                applyContainerTitle(container, seriesTitle,
+                    options.containerTitleVerified === true || record.collectionTitleVerified === true ? 'collection' : 'video');
             }
             container.mediaType = /电视剧|番剧|电影|纪录片/.test(String(record.mediaType || container.mediaType || '番剧')) ? String(record.mediaType || container.mediaType) : '番剧';
             // 整季容器没有“UP 主”这一概念：番剧/国创/电影/电视剧都是版权内容。
@@ -2955,9 +2988,14 @@
                 ? existing
                 : { type: 'collection', key: containerKey, title: '', authorName: '', mediaType: '视频', parts: [], schemaVersion: 4 };
             const p = Math.max(1, Number(options.partNumber) || 1);
-            // 合集标题只接受明确采集到的合集名；record.title 是分集/视频标题，不能回退充当合集名。
-            if (options.containerTitle) container.title = String(options.containerTitle).trim();
-            else if (!container.title && record.collectionTitle) container.title = String(record.collectionTitle).trim();
+            // 合集标题走来源锁（applyContainerTitle）：只有采集到“真合集名”（播放页合集框 title 属性、
+            // 合集页扫描）才允许改写已有标题；分集名/视频名/官方历史标题只能在容器还没有标题时先填上。
+            if (options.containerTitle) {
+                applyContainerTitle(container, options.containerTitle,
+                    options.containerTitleVerified === true ? 'collection' : (options.containerTitleSource || 'video'));
+            } else if (!container.title && record.collectionTitle) {
+                applyContainerTitle(container, record.collectionTitle, record.collectionTitleVerified === true ? 'collection' : 'video');
+            }
             if (!container.authorName && record.authorName) container.authorName = String(record.authorName).trim();
             if (record.mediaType && record.mediaType !== '视频') container.mediaType = record.mediaType;
             // 稳定归属键（collectionKey）：优先播放页传入的指纹；已有非空值不被空值覆盖；缺省可从记录继承。
@@ -6095,7 +6133,8 @@
                                 collectionKey: containerGroupKey, parts: [], schemaVersion: 4
                             };
                             if (current?.type === 'collection' && !container.collectionKey) container.collectionKey = containerGroupKey;
-                            if (!container.title) container.title = members.find(member => member.record.collectionTitle)?.record.collectionTitle || '';
+                            const memberCollectionTitle = members.find(member => member.record.collectionTitle)?.record.collectionTitle || '';
+                            if (memberCollectionTitle) applyContainerTitle(container, memberCollectionTitle, 'collection');
                             if (!container.authorName) container.authorName = members.find(member => member.record.authorName)?.record.authorName || '';
                             const originalValues = new Map();
                             let safe = true;
@@ -6827,7 +6866,8 @@
                     const rec = RecordNormalizer.normalize(GM_getValue(part.key, null));
                     if (!rec) { toDelete.push(part.key); continue; }
                     if (isUselessEmptyFlatRecord(rec)) { toDelete.push(part.key); continue; }
-                    if (!container.title && rec.title) container.title = rec.title;
+                    // 这里只有分集标题可用，按 video 级补空；已有标题（哪怕只是视频名）不再被改。
+                    if (rec.title) applyContainerTitle(container, rec.title, 'video');
                     if (!container.authorName && rec.authorName) container.authorName = rec.authorName;
                     const newPart = {
                         p: part.p, bv,
@@ -9245,6 +9285,8 @@
                 const seriesCollectionKey = seriesId ? `series:${seriesId}` : (knownSeasonId ? `season:${knownSeasonId}` : '');
                 return {
                     collectionTitle: seriesTitle || (episodeAnchor || !epKey ? pageTitle : ''),
+                    // 只有官方 series 级名字才算真合集名；episodeAnchor / pageTitle 只是当前分集/季标题。
+                    collectionTitleVerified: !!seriesTitle,
                     collectionKey: seriesCollectionKey,
                     smallCollectionTitle: displaySeasonTitle,
                     seasonTitleVerified,
@@ -9483,6 +9525,8 @@
             return {
                 collectionKey: currentPod.collectionKey,
                 collectionTitle: currentPod.collectionTitle || '',
+                // 只有合集框 headerLink 的 title 属性才算“真合集名”；其余来源都只能当视频名补空。
+                collectionTitleVerified: !!String(currentPod.officialCollectionTitle || '').trim() && currentPod.collectionTitle === currentPod.officialCollectionTitle,
                 partTitle: currentPage?.title || '',
                 smallCollectionTitle: currentVideo.smallCollectionTitle || '',
                 collectionOrder: currentVideo.collectionOrder || 0,
@@ -9587,12 +9631,12 @@
                         .map(part => String(part?.smallCollectionTitle || part?.seasonTitle || '').trim())
                         .find(Boolean);
                     container.collectionKey = `season:${sid}`;
-                    container.title = knownSeasonTitle || `ss${sid}`;
+                    applyContainerTitle(container, knownSeasonTitle || `ss${sid}`, 'official');
                     RecordStore.set(key, RecordNormalizer.normalize(container));
                     continue;
                 }
 
-                if (container.title !== info.collectionTitle) { container.title = info.collectionTitle; changed = true; }
+                if (applyContainerTitle(container, info.collectionTitle, 'collection')) changed = true;
                 if (container.collectionKey !== info.collectionKey) { container.collectionKey = info.collectionKey; changed = true; }
                 const seasonTitle = seasonNames.get(sid);
                 for (const part of container.parts || []) {
@@ -9635,6 +9679,7 @@
             // 页面尚未提供合集名时保留已有值，不能把加载中的空结果写回历史。
             if (String(info.collectionTitle || '').trim()) {
                 record.collectionTitle = info.collectionTitle;
+                record.collectionTitleVerified = info.collectionTitleVerified === true;
             }
         };
 
@@ -9754,8 +9799,11 @@
                     container = { type: 'collection', key: bv, title: localTitle, authorName: scannedAuthor || '', mediaType: '视频', parts: [], schemaVersion: 4 };
                 }
                 const beforeContainer = JSON.stringify(container);
-                // 官方多P接口的 data.title 是视频名，只能补空；明确合集名沿用原有更新规则。
-                if (containerTitle && (info.collectionTitleFillOnly !== true || !String(container.title || '').trim())) container.title = containerTitle;
+                // 官方多P接口的 data.title 是视频名，只能补空（按 video 级）；合集页扫描到的是真合集名。
+                if (containerTitle) {
+                    applyContainerTitle(container, containerTitle,
+                        info.collectionTitleFillOnly === true ? 'video' : 'collection');
+                }
                 // 稳定归属键（sid/season/指纹）：扫描到的合集按它归组，已有值不被空覆盖。
                 if (info.collectionKey && container.collectionKey !== info.collectionKey) container.collectionKey = info.collectionKey;
                 if (!container.authorName && scannedAuthor) container.authorName = scannedAuthor;
@@ -9826,9 +9874,20 @@
                     // 在锁内以最新值为准；扫描期间另一个标签补上的合集名也不能被视频名覆盖。
                     if (info.collectionTitleFillOnly === true) {
                         const latestTitle = cleanText(latest?.type === 'collection' ? latest.title : latest?.collectionTitle);
-                        if (latestTitle) next.title = latestTitle;
-                        else if (!String(next.title || '').trim() && containerTitle) next.title = containerTitle;
-                    } else if (containerTitle) next.title = containerTitle;
+                        if (latestTitle) {
+                            // 保持锁内最新的标题与它的来源等级，只按 video 级补空。
+                            next.title = latestTitle;
+                            if (latest?.type === 'collection' && CONTAINER_TITLE_SOURCES.includes(latest.titleSource)) {
+                                next.titleSource = latest.titleSource;
+                            } else {
+                                delete next.titleSource;
+                            }
+                        } else if (containerTitle) {
+                            applyContainerTitle(next, containerTitle, 'video');
+                        }
+                    } else if (containerTitle) {
+                        applyContainerTitle(next, containerTitle, 'collection');
+                    }
                     if (info.collectionKey) next.collectionKey = info.collectionKey;
                     if (!next.authorName && scannedAuthor) next.authorName = scannedAuthor;
                     const committedPart = RecordStore.findCollectionPart(next, completePartBv, page);
@@ -10064,6 +10123,7 @@
                     partNumber: collectionInfo?.partNumber || 0,
                     partTotal: collectionInfo?.partTotal || 0,
                     containerTitle: collectionInfo?.collectionTitle || '',
+                    containerTitleVerified: collectionInfo?.collectionTitleVerified === true,
                     collectionKey: collectionInfo?.collectionKey || '',
                     smallCollectionTitle: collectionInfo?.smallCollectionTitle || '',
                     seasonTitleVerified: collectionInfo?.seasonTitleVerified === true,
