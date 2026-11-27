@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.11.2
+// @version      5.11.3
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.11.3：修“番剧/国创每次都显示仅元数据变化”。官方历史对番剧、国创常给 /bangumi/play/ssNNN 的
+//         整季卡片（没有 ep 身份），旧逻辑把它当成第 1 集比对和写入，mediaSubtitle/mediaTags 永远对不上，
+//         于是每轮同步都判“有变化”并白写一次盘，还会往整季容器里塞假分集。
+//         现在整季卡片单独走整季聚合（legacyAggregate）：同一分钟内已记过就跳过，没记过才并进聚合，
+//         绝不占用任何分集；分集记录也不再拿分集不会保存的媒体字段判变更。
 // 5.11.2：历史页新增“本次同步明细”卡片——把这次同步的新增与更新逐条列出来，
 //         更新还标出原因（新观看 / 同一次观看覆盖 / 仅元数据变化），默认收起、可展开、可复制、可关闭；
 //         数据只写 sessionStorage，页面刷新即消失，不落油猴存储，也不参与任何记录判定。
@@ -3195,6 +3200,83 @@
             if (rec && !rec.type) return { key: s, bv, p, container: null, part: null, flat: { ...rec, snapshots: [...(rec.snapshots || [])] } };
             return { key: s, bv, p, container: rec, part: null, flat: null };
         },
+
+        // 整季（ss 键）自身的观看事实：官方历史里部分番剧/国创卡片只给 /bangumi/play/ssNNN，
+        // 没有 ep 身份，无法归属到具体分集。这类事实只能落在整季聚合 legacyAggregate 里，
+        // 不能写进 parts——否则要么占用“第 1 集”，要么造出一条假分集。
+        readSeasonAggregate(seasonKey) {
+            const key = String(seasonKey || '').toLowerCase();
+            if (!RecordKey.isSeasonKey(key)) return null;
+            const container = RecordNormalizer.normalize(GM_getValue(key, null));
+            if (!container || container.type !== 'collection') return null;
+            const aggregate = container.legacyAggregate && typeof container.legacyAggregate === 'object'
+                ? container.legacyAggregate
+                : null;
+            const snapshots = [
+                ...(Array.isArray(aggregate?.snapshots) ? aggregate.snapshots : []),
+                ...(Array.isArray(container.parts) ? container.parts.flatMap(part => part?.snapshots || []) : [])
+            ].filter(snap => snap && typeof snap === 'object');
+            return {
+                key,
+                container,
+                aggregate,
+                snapshots,
+                watchCount: Number(aggregate?.watchCount) || 0,
+                lastTs: Number(aggregate?.lastTs) || 0,
+                lastProgress: aggregate?.lastProgress || '0%'
+            };
+        },
+
+        // 把一条“整季级”观看事实并进 container.legacyAggregate。
+        // 返回 { changed, container, key }：changed=false 表示这条事实在整季里已经有了，调用方应计为跳过。
+        upsertSeasonAggregate(seasonKey, record = {}) {
+            const key = String(seasonKey || '').toLowerCase();
+            if (!RecordKey.isSeasonKey(key)) return null;
+            const old = RecordNormalizer.normalize(GM_getValue(key, null));
+            // 没有本地季容器就不写：单独造一个只有 legacyAggregate、没有任何分集的季节，
+            // 在历史列表里既说不出是哪一集，也容易被当成新番剧，宁可不记也不写脏数据。
+            if (!old || old.type !== 'collection') return { changed: false, container: null, key, reason: 'missingSeason' };
+            const container = old;
+            const aggregate = container.legacyAggregate && typeof container.legacyAggregate === 'object'
+                ? { ...container.legacyAggregate }
+                : {};
+            const sigOf = snap => `${Number(snap.ts) || 0}|${snap.pos == null ? '' : Number(snap.pos)}|${String(snap.progress || '')}|${snap.completed === true ? 1 : 0}`;
+            const existing = Array.isArray(aggregate.snapshots) ? aggregate.snapshots : [];
+            const seen = new Set(existing.map(sigOf));
+            const incoming = (Array.isArray(record.snapshots) ? record.snapshots : []).filter(snap => snap && typeof snap === 'object');
+            const additions = incoming.filter(snap => !seen.has(sigOf(snap)));
+            const thresholdChanged = record.hasReachedWatchThreshold === true && aggregate.hasReachedWatchThreshold !== true;
+            const mediaTypeIncoming = String(record.mediaType || '');
+            const mediaTypeChanged = !!mediaTypeIncoming
+                && /电视剧|番剧|电影|纪录片/.test(mediaTypeIncoming)
+                && mediaTypeIncoming !== String(container.mediaType || '');
+            if (!additions.length && !thresholdChanged && !mediaTypeChanged) {
+                return { changed: false, container: null, key, reason: 'noChange' };
+            }
+            const merged = new Map();
+            for (const snap of [...existing, ...additions]) {
+                const sig = sigOf(snap);
+                const previous = merged.get(sig);
+                if (!previous || String(snap.watchTimeStr || '').length > String(previous.watchTimeStr || '').length) merged.set(sig, snap);
+            }
+            aggregate.snapshots = RecordNormalizer.keepSnapshotsWithinLimit(
+                [...merged.values()].sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0))
+            );
+            aggregate.watchCount = Math.max(Number(aggregate.watchCount) || 0, Number(record.watchCount) || 0, aggregate.snapshots.length);
+            if (Number(record.lastTs || 0) >= Number(aggregate.lastTs || 0)) {
+                aggregate.lastTs = Number(record.lastTs) || Number(aggregate.lastTs) || 0;
+                aggregate.lastProgress = record.lastProgress || aggregate.lastProgress || '0%';
+            }
+            aggregate.hasReachedWatchThreshold = aggregate.hasReachedWatchThreshold === true || record.hasReachedWatchThreshold === true;
+            if (!String(aggregate.title || '').trim()) aggregate.title = String(container.title || record.title || '').trim();
+            container.legacyAggregate = aggregate;
+            if (mediaTypeChanged) container.mediaType = mediaTypeIncoming;
+            // 整季时间只在确实更晚时前移，避免把整季进度写回旧时间。
+            return { changed: true, container: RecordNormalizer.normalize(container) || container, key };
+        },
+
+        // 注：写入整季聚合统一用 `upsertSeasonAggregate` 先算计划、再 `setCommitted` 落盘，
+        // 不做“算一次、写一次”的二次覆盖，避免两次读取之间被别的标签页插队。
 
         // 监听其他标签页发来的记录变更，读取最新数据并更新当前标签的索引。
         initRemoteListener() {
@@ -8159,6 +8241,73 @@
                     const watchTimeStr = TimeTool.formatTimestamp(officialTs);
                     const isCompleted = progress === '100%';
 
+                    // ── 整季（ss）卡片：官方只给了“看了这一季”，没有 ep 身份 ──
+                    // 这类事实不能进 parts（会占用第 1 集或造出一条假分集），
+                    // 也不能拿分集字段做变更比对（分集根本没存 mediaSubtitle/mediaTags，
+                    // 逐次比对永远不相等，会每轮都报“仅元数据变化”并白写一次盘）。
+                    // 处理方式：先在整季已有快照里找同一次观看，命中即跳过；没命中才并进整季聚合。
+                    if (ident.type === 'bangumi' && RecordKey.isSeasonKey(key)) {
+                        const seasonAgg = RecordStore.readSeasonAggregate(key);
+                        if (!seasonAgg) {
+                            skipCount++;
+                            skipNoChange++;
+                            recordSyncFailure(key, '整季卡片在本地没有对应季容器，已跳过（不新建空季）', 'seasonAggregate');
+                            console.warn(`${TAG} [写入] 整季卡片 ${key} 本地无季容器，跳过；title=${title || ''}`);
+                            continue;
+                        }
+                        const withinMinute = seasonAgg.snapshots
+                            .filter(snap => minuteKeyOf(snap.ts) === minuteKeyOf(officialTs))
+                            .sort((a, b) => Math.abs(Number(a.ts || 0) - officialTs) - Math.abs(Number(b.ts || 0) - officialTs));
+                        if (withinMinute.length) {
+                            // 这一季的某集已经记过同一分钟的观看，整季卡片只是同一件事的另一种表达。
+                            skipCount++;
+                            skipNoChange++;
+                            continue;
+                        }
+                        const seasonRecord = {
+                            title: title || seasonAgg.container.title || '',
+                            lastTs: officialTs,
+                            lastProgress: progress,
+                            watchCount: 1,
+                            hasReachedWatchThreshold: isCompleted || (Number.isFinite(posSec) && posSec !== null && posSec >= CONFIG.SHORT_WATCH_MAX_POS_SEC),
+                            officialHistorySeen: true,
+                            mediaType,
+                            snapshots: [{
+                                ts: officialTs,
+                                pos: posSec,
+                                progress,
+                                watchTimeStr,
+                                source: 'official',
+                                ...(isCompleted ? { completed: true } : {})
+                            }]
+                        };
+                        const plan = RecordStore.upsertSeasonAggregate(key, seasonRecord);
+                        if (!plan || !plan.changed) {
+                            skipCount++;
+                            skipNoChange++;
+                            continue;
+                        }
+                        try {
+                            const saved = await RecordStore.setCommitted(plan.key, plan.container);
+                            if (saved === null || saved === undefined) {
+                                skipCount++;
+                                skipWriteFailed++;
+                                recordSyncFailure(key, '整季聚合写入未提交（回读校验未通过）', 'seasonAggregate');
+                                continue;
+                            }
+                        } catch (e) {
+                            skipCount++;
+                            skipWriteFailed++;
+                            recordSyncFailure(key, e?.message || String(e || '整季聚合写入异常'), 'seasonAggregate');
+                            continue;
+                        }
+                        addCount++;
+                        recordSyncChange(key, '整季新观看', `${watchTimeStr} · ${progress}（整季卡片，无分集信息）`);
+                        console.log(`${TAG} [写入] 整季聚合新增观看 ${key} | ${watchTimeStr} | ${progress}`);
+                        bangumiTouched = true;
+                        continue;
+                    }
+
                     let localRecord = existingSyncEntry?.flat || null;
                     if (localRecord && !Array.isArray(localRecord.snapshots)) localRecord.snapshots = [];
                     if (localRecord && !Number.isFinite(Number(localRecord.watchCount))) localRecord.watchCount = localRecord.snapshots.length;
@@ -8300,11 +8449,16 @@
                                 // 合集主名称只由播放页合集框的 title 属性写入。
                             }
                         }
-                        const metadataChanged = titleMetadataChanged
-                        || mediaType !== (localRecord.mediaType || '')
-                        || subtitle !== (localRecord.mediaSubtitle || '')
-                        || JSON.stringify(mediaTags) !== JSON.stringify(localRecord.mediaTags || [])
-                        || authorChanged;
+                        // 分集记录的 flat 只来自 ss 容器里的 part，part 不保存 mediaType/mediaSubtitle/mediaTags，
+                        // 拿官方卡片这三项跟它比永远不相等（每次同步都会判成“仅元数据变化”并白写盘）。
+                        // 所以分集记录只把“标题补全”和“作者变化”算作变更。
+                        const isEpisodeRecord = ident.type === 'bangumi' && RecordKey.isEpisodeKey(key);
+                        const metadataChanged = titleMetadataChanged || authorChanged
+                        || (!isEpisodeRecord && (
+                            mediaType !== (localRecord.mediaType || '')
+                            || subtitle !== (localRecord.mediaSubtitle || '')
+                            || JSON.stringify(mediaTags) !== JSON.stringify(localRecord.mediaTags || [])
+                        ));
                         localRecord.mediaType = mediaType || '视频';
                         localRecord.mediaSubtitle = subtitle;
                         localRecord.mediaTags = mediaTags;

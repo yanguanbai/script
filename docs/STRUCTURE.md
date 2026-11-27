@@ -160,7 +160,19 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
   - `autoArchive`：自动归档失败（E4002），热层数据此时会保留。
 - 同步的返回值 `summary` 带 `failures[]` 与 `skip.{noChange,timeParse,writeFailed}` 三个拆分计数：历史页 alert 列前 10 条明细，设置页静默入口列前 3 条，两者都指向“运行日志”取完整清单。
 
-### 变更明细临时可查（5.11.2 起）
+### 整季卡片走整季聚合（5.11.3 起）
+
+官方历史对番剧/国创常给 `/bangumi/play/ssNNN` 的**整季卡片**：只有“看了这一季 + 时间 + 进度”，没有 ep 身份。
+
+- 旧做法（5.11.2 及以前）：当作普通记录走 `readSyncRecord`/`upsertRecord`。读侧 `p === 1` 兜底把该季第 1 集当成本条记录，写侧 `_mergePartIntoContainer` 找不到 `bv=ssNNN` 的 part 就**新建一条假分集**。由于 part 不保存 `mediaSubtitle/mediaTags`，元数据比对永远不相等 → 每轮同步都判“仅元数据变化”，白写盘并污染分集。
+- 现做法：`_runSync` 命中 `type=bangumi && RecordKey.isSeasonKey(key)` 时走独立分支。
+  - `RecordStore.readSeasonAggregate(key)` 取整季视图：`legacyAggregate.snapshots` ∪ 所有 part 的 `snapshots`。
+  - 同一分钟（`minuteKeyOf` 相同）已存在快照 → 视为同一件事，计跳过，不改任何字段。
+  - 否则 `RecordStore.upsertSeasonAggregate(key, record)` 把这条观看并进 `container.legacyAggregate`，再 `setCommitted` 落盘；**不新增、不占用任何 part**。
+  - 本地没有该季容器 → 不新建空季（只有聚合、没有分集的季节在列表里既说不出是哪一集，也像新番剧），跳过并记 `E1102`（`where=syncOfficial`）。
+- 分集记录（ep 键）不再把 `mediaType/mediaSubtitle/mediaTags` 计入 `metadataChanged`：这三项不会落到 part 上，比对无意义。分集只把“标题补全”和“作者变化”算作变更。
+
+---
 
 失败要能查，“这次到底改了哪几条”同样要能查，但它**不是长期档案**，所以走另一条通道。
 
