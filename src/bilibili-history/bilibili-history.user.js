@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.11.1
+// @version      5.11.2
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,9 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.11.2：历史页新增“本次同步明细”卡片——把这次同步的新增与更新逐条列出来，
+//         更新还标出原因（新观看 / 同一次观看覆盖 / 仅元数据变化），默认收起、可展开、可复制、可关闭；
+//         数据只写 sessionStorage，页面刷新即消失，不落油猴存储，也不参与任何记录判定。
 // 5.11.1：失败也能查到“是哪几条、为什么”——同步官方历史的单条失败不再只是一个数字，
 //         每条失败都带键和原因写进设置页“运行日志”（E6002，最多逐条记 12 条，其余写汇总），
 //         历史页同步提示里直接列前 10 条明细；“跳过”拆成无变化 / 时间无法解析 / 写入未提交三类分别计数；
@@ -221,6 +224,10 @@
     const BACKUP_CONFIRM_KEY = 'bvh_backup_confirm_v1';
     // 运行日志：面向用户的失败按错误码记录，只保留最近若干条。
     const ERROR_LOG_KEY = 'bvh_error_log_v1';
+    // 最近一次同步的“更新明细”：只写 sessionStorage，不落油猴存储——页面刷新即消失，
+    // 用来回答“这次同步到底更新了哪几条、为什么算更新”，不参与任何记录判定。
+    const SYNC_UPDATES_TEMP_KEY = 'bvh_sync_updates_tmp_v1';
+    const SYNC_UPDATES_TEMP_LIMIT = 50;
 
     // 【模块 M02 · 常量层：统一运行参数】
     // 集中管理记录过期、最近快照数量与来源配额、存储容量、采集间隔、搜索防抖、
@@ -602,6 +609,56 @@
 
     // 简写入口：业务代码只关心“报哪个码 + 具体细节”，不需要自己拼文案。
     function reportError(code, detail, options) { return ErrorLog.report(code, detail, options); }
+
+    // 同步变更明细（新增 + 更新）的临时存储：只写 sessionStorage，不落油猴存储。
+    // 页面一刷新就消失；每次同步覆盖上一次，因此永远只反映“最近这一次同步”。
+    const SyncChangeTrace = {
+        read() {
+            try {
+                const raw = sessionStorage.getItem(SYNC_UPDATES_TEMP_KEY);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                if (!parsed || !Array.isArray(parsed.items)) return null;
+                return parsed;
+            } catch (_) { return null; }
+        },
+        write(payload) {
+            try {
+                const source = Array.isArray(payload?.items) ? payload.items : [];
+                sessionStorage.setItem(SYNC_UPDATES_TEMP_KEY, JSON.stringify({
+                    at: TimeTool.now(),
+                    scanned: Number(payload?.scanned) || 0,
+                    added: Number(payload?.added) || 0,
+                    updated: Number(payload?.updated) || 0,
+                    totalItems: source.length,
+                    items: source.slice(-SYNC_UPDATES_TEMP_LIMIT)
+                }));
+                return true;
+            } catch (_) { return false; }
+        },
+        clear() { try { sessionStorage.removeItem(SYNC_UPDATES_TEMP_KEY); } catch (_) { /* 忽略 */ } }
+    };
+
+    // 最近一次同步的更新明细：写 sessionStorage，刷新即失效；每次同步整体覆盖，不做累积。
+    const SyncUpdateTrace = {
+        write(items, extra = {}) {
+            const list = Array.isArray(items) ? items.slice(-SYNC_UPDATES_TEMP_LIMIT) : [];
+            const payload = { at: Date.now(), total: list.length, items: list, ...extra };
+            try { window.sessionStorage.setItem(SYNC_UPDATES_TEMP_KEY, JSON.stringify(payload)); } catch (_) { /* 隐私模式会抛错，忽略 */ }
+            return payload;
+        },
+        read() {
+            try {
+                const raw = window.sessionStorage.getItem(SYNC_UPDATES_TEMP_KEY);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                return parsed && Array.isArray(parsed.items) ? parsed : null;
+            } catch (_) { return null; }
+        },
+        clear() {
+            try { window.sessionStorage.removeItem(SYNC_UPDATES_TEMP_KEY); } catch (_) { /* 同上 */ }
+        }
+    };
 
     // 合并短时间内连续触发的调用，只在最后一次触发后等待指定时间执行。
     function debounce(fn, delay) {
@@ -7564,7 +7621,9 @@
                     li.innerHTML = '<span class="bvh-loading-spinner" aria-hidden="true"></span><span>正在后台整理全部记录，完成后自动显示…</span>';
                     return li;
                 });
-                this.renderTasks(listDom, headTasks, options);
+                this.renderTasks(listDom, headTasks, variant === 'history-page'
+                    ? { ...options, onFinish: () => { options.onFinish?.(); this._appendSyncChangesCard(listDom); } }
+                    : options);
                 HistoryViewIndex._ensureAfterRecentPaint(listDom, variant);
                 return;
             }
@@ -7589,6 +7648,7 @@
                     ...options,
                     onFinish: () => {
                         onFinish?.();
+                        this._appendSyncChangesCard(listDom);
                         this._appendColdSearchCard(listDom, filterTxt, index);
                     }
                 }
@@ -7603,6 +7663,79 @@
                 const item = hotIndex.itemsByKey[key];
                 return item && matcher(item);
             });
+        },
+
+        // 本次同步的“新增 + 更新”明细卡片：默认收起，可展开、可复制、可关闭。
+        // 数据只来自 sessionStorage（SyncChangeTrace），刷新页面即消失，不写任何油猴存储。
+        _appendSyncChangesCard(listDom) {
+            if (!listDom?.isConnected) return;
+            if (location.pathname !== '/history' && !location.pathname.startsWith('/history/')) return;
+            listDom.querySelector('[data-sync-changes-card]')?.remove();
+            const trace = SyncChangeTrace.read();
+            if (!trace) return;
+            const items = Array.isArray(trace.items) ? trace.items : [];
+            const added = Number(trace.added) || 0;
+            const updated = Number(trace.updated) || 0;
+
+            const card = document.createElement('li');
+            card.className = 'bvh-history-item bvh-sync-changes-card';
+            card.dataset.syncChangesCard = 'true';
+            const rows = items.map(item =>
+                `<li class="bvh-sync-change-row"><span class="bvh-sync-change-kind">${this._escapeHtml(item.kind)}</span><span class="bvh-sync-change-key">${this._escapeHtml(item.key)}</span><span class="bvh-sync-change-detail">${this._escapeHtml(item.detail)}</span></li>`
+            ).join('');
+            const emptyText = items.length === 0
+                ? '<li class="bvh-sync-change-empty">本次同步没有新增或更新，全部跳过。</li>'
+                : '';
+            card.innerHTML = `
+                <div class="bvh-sync-changes-head">
+                    <span class="bvh-sync-changes-title">本次同步明细</span>
+                    <span class="bvh-sync-changes-count">新增 ${added} · 更新 ${updated}</span>
+                    <button type="button" class="bvh-sync-changes-toggle" aria-expanded="false">展开 ▾</button>
+                </div>
+                <div class="bvh-sync-changes-note">仅本次会话可见，刷新页面即消失；完整失败记录见 设置 → 运行日志。</div>
+                <div class="bvh-sync-changes-body" hidden>
+                    <ul class="bvh-sync-changes-list">${rows}${emptyText}</ul>
+                    <div class="bvh-sync-changes-actions">
+                        <button type="button" data-action="copy">复制明细</button>
+                        <button type="button" data-action="close">不再显示</button>
+                    </div>
+                </div>
+            `;
+            const toggle = card.querySelector('.bvh-sync-changes-toggle');
+            const body = card.querySelector('.bvh-sync-changes-body');
+            const setExpanded = expanded => {
+                body.hidden = !expanded;
+                toggle.setAttribute('aria-expanded', String(expanded));
+                toggle.textContent = expanded ? '收起 ▴' : '展开 ▾';
+            };
+            card.querySelector('.bvh-sync-changes-head').addEventListener('click', event => {
+                if (event.target === toggle) return;
+                setExpanded(body.hidden);
+            });
+            toggle.addEventListener('click', event => {
+                event.stopPropagation();
+                setExpanded(body.hidden);
+            });
+            card.querySelector('[data-action="copy"]').addEventListener('click', async event => {
+                event.stopPropagation();
+                const text = items.length
+                    ? items.map(item => `${item.kind}｜${item.key}｜${item.detail}`).join('\n')
+                    : '本次同步没有新增或更新，全部跳过。';
+                try {
+                    await navigator.clipboard.writeText(text);
+                    toggle.textContent = '已复制';
+                    setTimeout(() => setExpanded(body.hidden), 1200);
+                } catch (_) {
+                    toggle.textContent = '复制失败';
+                }
+            });
+            card.querySelector('[data-action="close"]').addEventListener('click', event => {
+                event.stopPropagation();
+                SyncChangeTrace.clear();
+                card.remove();
+            });
+            // 放在列表最上方，压在“最近 N 次快照”之上：这是刚发生的事，比快照更需要先看到。
+            listDom.insertBefore(card, listDom.firstChild || null);
         },
 
         _appendColdSearchCard(listDom, filterText, hotIndex) {
@@ -7973,6 +8106,17 @@
             let bangumiTouched = false;
             // 每条失败的明细（键 + 原因 + 阶段），既进运行日志也带回给调用方显示。
             const failures = [];
+            // 本次同步“新增 + 更新”的明细：只写 sessionStorage，刷新页面即消失。
+            // 更新按原因分三类，方便看出这条到底是真新看、还是只补了元数据。
+            const syncChanges = [];
+            const recordSyncChange = (key, kind, detail = '') => {
+                syncChanges.push({
+                    key: String(key || ''),
+                    kind: String(kind || ''),
+                    detail: String(detail || ''),
+                    at: TimeTool.now()
+                });
+            };
             // 一次同步可能有几十条同类失败；日志环只有 50 条，逐条写会把别的诊断记录挤掉，
             // 所以只逐条记前 12 条，其余在结束时写一条汇总。
             const SYNC_FAILURE_LOG_LIMIT = 12;
@@ -8054,6 +8198,7 @@
                             continue;
                         }
                         addCount++;
+                        recordSyncChange(key, '新增', `${watchTimeStr} · ${progress}`);
                         console.log(`${TAG} [写入] 新增 ${key} | ${watchTimeStr} | ${progress}`);
                         if (ident.type === 'bangumi') bangumiTouched = true;
                     } else {
@@ -8185,6 +8330,11 @@
                             continue;
                         }
                         updateCount++;
+                        // 更新原因写进临时明细：新观看 / 同一次观看覆盖 / 仅元数据变化。
+                        recordSyncChange(key, isNewView
+                            ? '新观看'
+                            : (matchedByTimePrecision ? '仅元数据变化' : '同一次观看覆盖'),
+                        `${watchTimeStr} · ${progress}`);
                         console.log(`${TAG} [写入] ${isNewView ? '计为新观看' : '更新已有官方记录'} ${key} | ${watchTimeStr} | ${progress}`);
                         if (ident.type === 'bangumi') bangumiTouched = true;
                     }
@@ -8204,8 +8354,16 @@
                 // 跳过按原因拆开，失败带明细：调用方（历史页 alert / 设置页提示）都能直接显示，
                 // 完整清单另有 reportError 写进运行日志，事后可查。
                 skip: { noChange: skipNoChange, timeParse: skipTimeParse, writeFailed: skipWriteFailed },
-                failures
+                failures,
+                changes: syncChanges
             };
+            // 新增/更新明细只留一份临时副本：页面刷新即消失，不进油猴存储、不参与任何判定。
+            SyncChangeTrace.write({
+                scanned: cardDataList.length,
+                added: addCount,
+                updated: updateCount,
+                items: syncChanges
+            });
             if (failures.length > SYNC_FAILURE_LOG_LIMIT) {
                 reportError('E6002', `本次同步共 ${failures.length} 条失败，这里只保留前 ${SYNC_FAILURE_LOG_LIMIT} 条明细；其余请在历史页同步提示里查看`, {
                     where: 'syncOfficial',
@@ -11004,6 +11162,39 @@
                 transition: background-color .24s ease, box-shadow .28s ease, transform .28s cubic-bezier(.2,.75,.25,1), border-color .24s ease;
             }
             .bvh-history-item:not(.bvh-history-group-item):hover { background: rgba(245,242,246,.72); }
+            /* [族 D · 同步明细] 本次同步“新增 + 更新”的临时卡片：默认收起，刷新页面即消失。 */
+            .bvh-sync-changes-card {
+                border: 1px dashed rgba(214,198,215,.9); border-radius: 10px; padding: 8px 10px;
+                background: color-mix(in srgb, var(--bvh-theme-accent,#fb7299) 6%, transparent);
+                cursor: default;
+            }
+            .bvh-sync-changes-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; }
+            .bvh-sync-changes-title { font-weight: 650; color: var(--bvh-theme-settings-text,#624b54); }
+            .bvh-sync-changes-count { font-size: .92em; color: var(--bvh-theme-muted,#77717c); }
+            .bvh-sync-changes-toggle {
+                margin-left: auto; padding: 3px 9px; font-size: .85em; border-radius: 8px; cursor: pointer;
+                border: 1px solid var(--bvh-theme-border,#eadfe5); background: var(--bvh-theme-card,#fff);
+                color: var(--bvh-theme-settings-text,#624b54);
+            }
+            .bvh-sync-changes-note { margin-top: 4px; font-size: .82em; color: var(--bvh-theme-muted,#77717c); }
+            .bvh-sync-changes-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 220px; overflow-y: auto; }
+            .bvh-sync-change-row { display: flex; gap: 6px; align-items: baseline; padding: 3px 0; font-size: .86em; border-top: 1px solid rgba(224,216,227,.5); }
+            .bvh-sync-change-row:first-child { border-top: 0; }
+            .bvh-sync-change-kind {
+                flex: 0 0 auto; padding: 0 5px; border-radius: 6px; font-size: .92em;
+                background: color-mix(in srgb, var(--bvh-theme-accent,#fb7299) 18%, transparent);
+                color: var(--bvh-theme-settings-text,#624b54);
+            }
+            .bvh-sync-change-key { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--bvh-theme-settings-text,#624b54); }
+            .bvh-sync-change-detail { flex: 1 1 auto; min-width: 0; text-align: right; color: var(--bvh-theme-muted,#77717c); }
+            .bvh-sync-change-empty { padding: 6px 0; font-size: .86em; color: var(--bvh-theme-muted,#77717c); }
+            .bvh-sync-changes-actions { display: flex; gap: 8px; margin-top: 8px; }
+            .bvh-sync-changes-actions button {
+                padding: 4px 10px; font-size: .85em; border-radius: 8px; cursor: pointer;
+                border: 1px solid var(--bvh-theme-border,#eadfe5); background: var(--bvh-theme-card,#fff);
+                color: var(--bvh-theme-settings-text,#624b54);
+            }
+            .bvh-sync-changes-actions button:hover { background: color-mix(in srgb, var(--bvh-theme-accent,#fb7299) 12%, var(--bvh-theme-card,#fff)); }
             .bvh-history-group-item {
                 position: relative; padding: 0; margin: 0 1px 9px; overflow: hidden;
                 border: 1px solid rgba(224,216,227,.82); border-radius: 12px;

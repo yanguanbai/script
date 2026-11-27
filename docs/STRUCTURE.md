@@ -160,6 +160,16 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
   - `autoArchive`：自动归档失败（E4002），热层数据此时会保留。
 - 同步的返回值 `summary` 带 `failures[]` 与 `skip.{noChange,timeParse,writeFailed}` 三个拆分计数：历史页 alert 列前 10 条明细，设置页静默入口列前 3 条，两者都指向“运行日志”取完整清单。
 
+### 变更明细临时可查（5.11.2 起）
+
+失败要能查，“这次到底改了哪几条”同样要能查，但它**不是长期档案**，所以走另一条通道。
+
+- 载体：`sessionStorage[SYNC_UPDATES_TEMP_KEY]`（`bvh_sync_updates_tmp_v1`），由 `SyncChangeTrace.read/write/clear` 三个方法收口。**只写 sessionStorage，绝不进 GM 存储**，因此关标签页/刷新即消失。
+- 写入时机：`_runSync` 每次结束覆盖写一次，内容为 `{ at, scanned, added, updated, totalItems, items[] }`；`items` 截到 `SYNC_UPDATES_TEMP_LIMIT = 50` 条，`totalItems` 记录截断前的真实条数。
+- 条目形状：`{ key, kind, detail, at }`。`kind` 取值固定四类——`新增`、`新观看`、`同一次观看覆盖`、`仅元数据变化`，即“新增写进去”和“更新为什么算更新”在同一个字段里区分。
+- 呈现：历史页面板列表**最上方**（压在“最近 N 次快照”之上）的 `_appendSyncChangesCard`，挂在 `renderInto` 的 history-page `onFinish` 里；全量整理未完成（`isBuilding`）时也挂一次，避免刚同步完看不到。默认收起，可展开、复制、关闭（关闭即 `SyncChangeTrace.clear()` 并移除卡片）。
+- 边界：只读、只展示，不参与任何记录判定；没有数据时不挂卡片；只在 `/history` 页面出现。
+
 ---
 
 ## 设置页分组（M34）
