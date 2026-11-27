@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'bilibili-history.user.js'), 'utf8');
 assert.match(source, /\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/);
-const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
+const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
 const records = new Map();
 const databases = new Map();
 let failWrites = false;
@@ -154,7 +154,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(script, ctx, { filename: 'Bilibili-history.user.js' });
-const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, applyContainerTitle, repairCollectionPartTitles, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
+const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
 
 const hotSearchFixture = { sortedKeys: ['BVHOT12345'], itemsByKey: {
   BVHOT12345: { key: 'BVHOT12345', title: '热层命中视频', authorName: '测试作者', snapshots: [], lastProgress: '0%', watchCount: 1 }
@@ -281,7 +281,52 @@ function verifyCollectionPartTitleRepair() {
 }
 
 
+// 同 collectionKey 下多容器标题对齐：某容器标题等于它唯一分集的视频名时，用同组另一个“合集级”标题统一。
+function verifySiblingCollectionTitleRepair() {
+  const a = { type: 'collection', key: 'BV1e4tn6pEgP', title: '🐧《搁浅》（完整版）🐧', collectionKey: 'pod-15j01qt',
+    parts: [{ p: 1, bv: 'BV1e4tn6pEgP', title: '🐧《搁浅》（完整版）🐧' }] };
+  const b = { type: 'collection', key: 'BV1tNY26wEan', title: '完整版', collectionKey: 'pod-15j01qt',
+    parts: [{ p: 1, bv: 'BV1tNY26wEan', title: '🐴➕🐧：这感觉已经不对，我努力在挽回' }] };
+  const plan = resolveSiblingCollectionTitle([a, b]);
+  assert.ok(plan, '同组内一“视频名型”一“合集名型”时应给出对齐方案');
+  assert.equal(plan.title, '完整版', '取合集名型容器的标题');
+  assert.deepEqual(plan.targets, ['BV1e4tn6pEgP'], '只改标题等于自身分集视频名的容器');
+
+  assert.equal(resolveSiblingCollectionTitle([a]), null, '只有一个容器时不猜');
+  assert.equal(resolveSiblingCollectionTitle([
+    { type: 'collection', key: 'BV1', title: '甲', collectionKey: 'k', parts: [{ p: 1, title: '甲' }] },
+    { type: 'collection', key: 'BV2', title: '乙', collectionKey: 'k', parts: [{ p: 1, title: '乙' }] }
+  ]), null, '两个容器都像视频名时不猜');
+  assert.equal(resolveSiblingCollectionTitle([
+    { type: 'collection', key: 'BV1', title: '甲合集', collectionKey: 'k', parts: [{ p: 1, title: '甲' }] },
+    { type: 'collection', key: 'BV2', title: '乙合集', collectionKey: 'k', parts: [{ p: 1, title: '乙' }] },
+    { type: 'collection', key: 'BV3', title: '丙', collectionKey: 'k', parts: [{ p: 1, title: '丙' }] }
+  ]), null, '合集名型候选互相冲突时不猜');
+
+  const twoParts = { type: 'collection', key: 'BV4', title: '完整版', collectionKey: 'pod-15j01qt',
+    parts: [{ p: 1, title: '第一集' }, { p: 2, title: '第二集' }] };
+  const plan4 = resolveSiblingCollectionTitle([a, twoParts]);
+  assert.deepEqual(plan4?.targets, ['BV1e4tn6pEgP'], '多分集容器不当作视频名型');
+
+  // 全是视频名型、但某条记录留着旧字段 collectionTitle（altTitle）时，用这个旧名作为候选。
+  const aAlt = { ...a, altTitle: '完整版' };
+  const cVideo = { type: 'collection', key: 'BV9', title: '另一条视频名', collectionKey: 'pod-15j01qt',
+    parts: [{ p: 1, title: '另一条视频名' }] };
+  const planAlt = resolveSiblingCollectionTitle([aAlt, cVideo]);
+  assert.equal(planAlt?.title, '完整版', '旧字段 collectionTitle 应作为合集名候选');
+  assert.deepEqual(planAlt?.targets, ['BV1e4tn6pEgP', 'BV9'], '组内视频名型容器都按候选名对齐');
+
+  // 跨层分组：同一 collectionKey 的容器一条在冷库、一条在热层，合并后必须落进同一组。
+  const groups = groupContainersByCollectionKey([a, b]);
+  assert.equal(groups.size, 1, '不同来源（冷库/热层）的同 collectionKey 容器应并入一组');
+  assert.equal(groups.get('pod-15j01qt').length, 2, '组内应包含两条容器');
+  assert.ok(resolveSiblingCollectionTitle(groups.get('pod-15j01qt')), '合并后应能给出对齐方案');
+
+  console.log('Sibling collection title cases passed');
+}
+
 async function verifyArchivedCollectionTitleRepair() {
+
   const meta = coldMeta('titlefix', 3);
   databases.set(meta.name, mockDatabase(meta, [
     { key: 'BVFIXCOL001', data: { type: 'collection', key: 'BVFIXCOL001', title: '某集的分集名', titleSource: 'video', parts: [] } },
@@ -718,5 +763,6 @@ await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
 await verifyArchivedCollectionTitleRepair();
 verifyCollectionPartTitleRepair();
+verifySiblingCollectionTitleRepair();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });
