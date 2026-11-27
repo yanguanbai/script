@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.0
+// @version      5.15.1
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.1：冷库纠错不再“只认热层没有的键”，并补上分集标题自检。
+//         - 冷库通道去掉 GM_getValue 跳过：热层写入删掉的是同键冷库副本，旧版 #legacy 容器键不受影响，
+//           现在候选键增加 `${bv}#legacy`，读不到就跳过，读得到就按真合集名改标题。
+//         - 新增 repairCollectionPartTitles(container)：某些路径把合集名写进了分集 title，展开后
+//           每集都显示同一个合集名。判定保守——同容器里必须存在“和合集名不一样”的正常分集才动手；
+//           修复值优先该分集自己的 smallCollectionTitle，其次“第N集”，拿不到分集号就不改。
+//         - 热层写入的锁内提交与冷库 applyCollectionTitleToArchived 都会跑这套自检。
 // 5.15.0：合集标题纠错补上冷库。改前唯一的纠错入口（repairKnownPlaylistPartTitles）只枚举
 //         GM_listValues()，归档进冷库、热层副本已释放的记录从此不在任何扫描视野里，错误标题永久留着。
 //         现在新增 ColdArchiveStore.locateRecords(keys)（每库一次连接、批量点读，多库合并）与
@@ -1697,6 +1704,35 @@
         return iUpdated > tUpdated
             ? { title: incoming.title || '', titleSource: incoming.titleSource }
             : { title: target.title || '', titleSource: target.titleSource };
+    }
+
+    // 合集内分集标题自检（5.15.1 起）：某些写入路径把合集名塞进了分集的 title，
+    // 面板展开就看到“第1集 / 同一个合集名”这样重复错名。判定与修复都很保守：
+    // - 只有同时存在“和合集名不一样”的正常分集，才认为等于合集名的那几条是污染（单集合集不误伤）；
+    // - 修复值优先分集自己的 smallCollectionTitle（小合集/分P名），否则用“第N集”；
+    // - 拿不到 N 就跳过，绝不把空标题或合集名再写回去。
+    function repairCollectionPartTitles(container) {
+        if (!container || container.type !== 'collection') return false;
+        const collectionName = String(container.title || '').replace(/\s+/g, ' ').trim();
+        if (!collectionName) return false;
+        const parts = Array.isArray(container.parts) ? container.parts : [];
+        const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
+        const isPolluted = part => clean(part?.title) === collectionName;
+        const hasNormalSample = parts.some(part => clean(part?.title) && !isPolluted(part));
+        if (!hasNormalSample) return false;
+        let changed = false;
+        for (const part of parts) {
+            if (!isPolluted(part)) continue;
+            const small = clean(part.smallCollectionTitle);
+            const pageNumber = Number(part.p) > 0 ? Number(part.p) : 0;
+            const replacement = small && small !== collectionName
+                ? small
+                : (pageNumber ? `第${pageNumber}集` : '');
+            if (!replacement || clean(part.title) === replacement) continue;
+            part.title = replacement;
+            changed = true;
+        }
+        return changed;
     }
 
     function mergeContainers(target, incoming) {
@@ -3931,6 +3967,8 @@
                     let changed = changedTitle;
                     if (!current.collectionKey && incoming.collectionKey) { current.collectionKey = incoming.collectionKey; changed = true; }
                     if (!current.authorName && incoming.authorName) { current.authorName = incoming.authorName; changed = true; }
+                    // 容器里的分集标题同样做一次自检：被写成合集名的那几条改成自己的小合集名/第N集。
+                    if (repairCollectionPartTitles(current)) changed = true;
                     return changed ? current : null;
                 }
                 const currentTitle = String(current.collectionTitle || '').trim();
@@ -10026,6 +10064,8 @@
                     committedPart.hasReachedWatchThreshold = committedPart.hasReachedWatchThreshold === true || thr;
                     committedPart.officialHistorySeen = true;
                     next.parts.sort((a, b) => (Number(a.p) || 0) - (Number(b.p) || 0));
+                    // 顺手修掉“分集标题被写成合集名”的老数据（只在同容器存在正常分集时才动）。
+                    repairCollectionPartTitles(next);
                     return RecordNormalizer.normalize(next);
                 }, expectedSources);
                 if (!committed) throw new Error('合集写入未返回已核验记录，来源记录已保留');
@@ -10047,8 +10087,8 @@
                 }
             }
             // 冷库通道：只有页面读到“确认过的真合集名”（collectionTitleVerified）时才动手，
-            // 且只改当前视频这条记录与它所属的 BV 容器，不对整个合集逐集扫库（那是体检入口的事）。
-            // 热层里仍有副本的键不走这里——上面的 updateCommitted 会把冷库副本合回热层并删掉。
+            // 且只改当前视频这条记录、它所属的 BV 容器与旧版 #legacy 容器，不逐集扫库（那是体检入口的事）。
+            // 不再跳过“热层也有该键”的情况：热层写入删掉的是同键冷库副本，旧版容器键并不受影响。
             let coldChangedCount = 0;
             if (info.collectionTitleVerified === true && containerTitle && isActive()) {
                 const currentParsed = parseLocalVideoKey(currentKey);
@@ -10056,10 +10096,10 @@
                 if (currentParsed) {
                     coldKeys.add(currentParsed.page > 1 ? `${currentParsed.bv}?p=${currentParsed.page}` : currentParsed.bv);
                     coldKeys.add(currentParsed.bv);
+                    coldKeys.add(`${currentParsed.bv}#legacy`);
                 }
                 for (const key of coldKeys) {
                     if (!isActive()) break;
-                    if (GM_getValue(key, null) !== null) continue;
                     try {
                         const result = await ColdArchiveStore.applyCollectionTitleToArchived(key, {
                             title: containerTitle,

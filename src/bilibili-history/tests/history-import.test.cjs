@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'bilibili-history.user.js'), 'utf8');
 assert.match(source, /\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/);
-const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
+const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
 const records = new Map();
 const databases = new Map();
 let failWrites = false;
@@ -154,7 +154,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(script, ctx, { filename: 'Bilibili-history.user.js' });
-const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, applyContainerTitle, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
+const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, applyContainerTitle, repairCollectionPartTitles, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
 
 const hotSearchFixture = { sortedKeys: ['BVHOT12345'], itemsByKey: {
   BVHOT12345: { key: 'BVHOT12345', title: '热层命中视频', authorName: '测试作者', snapshots: [], lastProgress: '0%', watchCount: 1 }
@@ -255,7 +255,32 @@ function verifyColdHoldBookkeeping() {
   console.log('Cold hold ledger cases passed');
 }
 
-// 冷库就地纠错合集标题：容器按来源锁改，扁平分集记录只有未被确认过才改，确认过且不同名的不自动推翻。
+// 合集内分集标题自检：只有同容器里存在“不等于合集名”的正常分集，才把等于合集名的那几条改成自己的真实标题。
+function verifyCollectionPartTitleRepair() {
+  const polluted = { type: 'collection', key: 'BV', title: '真合集名', parts: [
+    { p: 1, bv: 'BV1', title: '真合集名' },
+    { p: 2, bv: 'BV2', title: '第二集的真实标题', snapshots: [] },
+    { p: 3, bv: 'BV3', title: '真合集名', smallCollectionTitle: '第三章', snapshots: [] }
+  ] };
+  assert.equal(repairCollectionPartTitles(polluted), true, '有正常分集时，等于合集名的分集标题应被修');
+  assert.equal(polluted.parts[0].title, '第1集', '没有小合集名时分集标题退回“第N集”');
+  assert.equal(polluted.parts[1].title, '第二集的真实标题', '正常分集不动');
+  assert.equal(polluted.parts[2].title, '第三章', '有小合集名时优先用它');
+  assert.equal(repairCollectionPartTitles(polluted), false, '改完再跑一次不再变化');
+
+  const allSame = { type: 'collection', key: 'BV', title: '单集合集名', parts: [
+    { p: 1, bv: 'BV1', title: '单集合集名' }
+  ] };
+  assert.equal(repairCollectionPartTitles(allSame), false, '整季标题全都等于合集名时不误判');
+  assert.equal(allSame.parts[0].title, '单集合集名', '不误伤原值');
+
+  const noTitle = { type: 'collection', key: 'BV', title: '', parts: [{ p: 1, bv: 'BV1', title: 'x' }] };
+  assert.equal(repairCollectionPartTitles(noTitle), false, '容器没有合集名时不做判断');
+
+  console.log('Collection part title repair cases passed');
+}
+
+
 async function verifyArchivedCollectionTitleRepair() {
   const meta = coldMeta('titlefix', 3);
   databases.set(meta.name, mockDatabase(meta, [
@@ -692,5 +717,6 @@ await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
 await verifyArchivedCollectionTitleRepair();
+verifyCollectionPartTitleRepair();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });
