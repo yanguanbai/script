@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'bilibili-history.user.js'), 'utf8');
 assert.match(source, /\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/);
-const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
+const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
 const records = new Map();
 const databases = new Map();
 let failWrites = false;
@@ -154,7 +154,7 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(script, ctx, { filename: 'Bilibili-history.user.js' });
-const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
+const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, applyContainerTitle, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
 
 const hotSearchFixture = { sortedKeys: ['BVHOT12345'], itemsByKey: {
   BVHOT12345: { key: 'BVHOT12345', title: '热层命中视频', authorName: '测试作者', snapshots: [], lastProgress: '0%', watchCount: 1 }
@@ -255,7 +255,44 @@ function verifyColdHoldBookkeeping() {
   console.log('Cold hold ledger cases passed');
 }
 
+// 合集标题来源锁：分集/视频名永远压不过已有标题；官方/合集名可以改写；老数据（无标记）按 official 对待。
+function verifyContainerTitleLock() {
+  const empty = { title: '', titleSource: undefined };
+  assert.equal(applyContainerTitle(empty, '  某个分集名  ', 'video'), true, '空标题可以被分集名先填上');
+  assert.equal(empty.title, '某个分集名');
+  assert.equal(empty.titleSource, 'video');
+
+  assert.equal(applyContainerTitle(empty, '官方季名', 'official'), true, '官方来源可以改写 video 级标题');
+  assert.equal(empty.titleSource, 'official');
+
+  assert.equal(applyContainerTitle(empty, '另一个分集名', 'video'), false, '分集名不能覆盖 official 级标题');
+  assert.equal(empty.title, '官方季名');
+
+  assert.equal(applyContainerTitle(empty, '真合集名', 'collection'), true, '合集名可以覆盖 official 级标题');
+  assert.equal(empty.titleSource, 'collection');
+  assert.equal(applyContainerTitle(empty, '更新的分集名', 'video'), false, '合集标题一旦落锁，分集名彻底改不动');
+  assert.equal(applyContainerTitle(empty, '', 'collection'), false, '空标题不写入');
+  assert.equal(applyContainerTitle(empty, '合集改名了', 'collection'), true, '同级来源仍允许纠正（合集改名）');
+
+  const legacy = { title: '旧版本留下的标题' };
+  assert.equal(applyContainerTitle(legacy, '分集名', 'video'), false, '老数据非空标题视为已锁，分集名不覆盖');
+  assert.equal(legacy.title, '旧版本留下的标题');
+  assert.equal(applyContainerTitle(legacy, '真合集名', 'collection'), true, '老数据可以被真合集名纠正');
+  assert.equal(legacy.titleSource, 'collection');
+
+  const kept = RecordNormalizer.normalize({ type: 'collection', key: 'BV', title: '合集名', titleSource: 'collection', parts: [] });
+  assert.equal(kept.titleSource, 'collection', '规范化不丢标题来源');
+  const dropped = RecordNormalizer.normalize({ type: 'collection', key: 'BV', title: '合集名', titleSource: 'whatever', parts: [] });
+  assert.equal(dropped.titleSource, undefined, '非法来源值被丢弃');
+  const merged = mergeContainers({ type: 'collection', key: 'BV', title: 'A', titleSource: 'collection', parts: [] },
+    { type: 'collection', key: 'BV', title: 'B', parts: [] });
+  assert.equal(merged.title, 'A', '合并时已有标题优先');
+  assert.equal(merged.titleSource, 'collection', '合并时保留标题来源');
+  console.log('Container title lock cases passed');
+}
+
 await verifySeasonAggregate();
+verifyContainerTitleLock();
 await verifyDevModeBackupRing();
 verifyColdHoldBookkeeping();
 const ts = 1760000000000;

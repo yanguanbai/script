@@ -160,6 +160,21 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
   - `autoArchive`：自动归档失败（E4002），热层数据此时会保留。
 - 同步的返回值 `summary` 带 `failures[]` 与 `skip.{noChange,timeParse,writeFailed}` 三个拆分计数：历史页 alert 列前 10 条明细，设置页静默入口列前 3 条，两者都指向“运行日志”取完整清单。
 
+---
+
+### 合集标题来源锁（5.14.0 起）
+
+以前容器标题是“有值就写”，`_mergePartIntoContainer` 注释写着“只接受明确采集到的合集名”，但代码没校验它是不是真的合集名——上游只要把分集名塞进 `collectionTitle`，标题就被覆盖。现在统一走 `applyContainerTitle(container, title, source)`：
+
+- 等级：`video`（分集名 / 视频名 / 官方历史标题 / 官方多P接口 `data.title`）= 1，`official`（官方季名、系列名、旧版遗留标题）= 2，`collection`（播放页 `.video-pod__header .title.jumpable` 的 `title` 属性、合集页扫描到的 `info.collectionTitle`）= 3。
+- 规则：新来源等级 **低于** 现有等级时拒绝写入；同级允许写（合集改名要能纠正）；容器标题为空时任何来源都能先填上，并记住来源。
+- 老数据没有 `titleSource` 但标题非空 → 按 `official` 处理：分集名再也改不动它，官方/合集名还能纠正。
+- 容器新增 `titleSource` 字段：`normalizeCollection` 只保留三个合法值，`mergeContainers` 让 `titleSource` 跟着被选中的那个标题走。
+- 写入点已全部改接：`_mergePartIntoContainer`（播放页/同步入口）、`_mergeEpisodeIntoSeason`（系列名）、扫描迁移的两处（`containerTitleFillOnly` 按 video 级）、番剧季名修复（official/collection）、两条“补空”逻辑（补空按 video / collection）。
+- 可信度来源：`collectPlaylistInfo` 返回 `collectionTitleVerified`（只有 headerLink 的 `title` 属性才为 true），`applyCollectionInfo` 把这个标记同时写到 `record.collectionTitleVerified` 与 `upsertRecord` 的 `containerTitleVerified`。
+
+---
+
 ### 归档不立刻删热层（5.13.0 起）
 
 - 归档写完全部候选、回读校验通过后，不再 `deleteRaw`，而是写台账 `GM[COLD_HOLD_KEY] = 'bvh_cold_hold_v1'`，形如 `{ [key]: { at, coldId } }`；`readHold / writeHold` 会丢掉非记录键与非法时间，空台账直接把 GM 键删掉。
