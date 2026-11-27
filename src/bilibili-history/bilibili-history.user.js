@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.11.3
+// @version      5.11.4
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.11.4：修番剧被写上无关 UP 主。播放页取作者的两个入口都会在番剧页乱抓：
+//         ① applyCollectionInfo 用全局 a[href*="space.bilibili.com/"] .name，番剧页右栏推荐、
+//            评论区头像全是这种链接，抓到谁就是谁，还会经整季容器固定下来；
+//         ② extractAuthorFromVideoPage 在番剧页也可能命中推荐位面板。
+//         现在番剧一律不取作者，普通视频只在明确的视频信息区取；整季容器上的 authorName
+//         判定为坏值，写入时清空。另外把官方卡片越界的进度值（如 1893%）统一截到 0–100。
 // 5.11.3：修“番剧/国创每次都显示仅元数据变化”。官方历史对番剧、国创常给 /bangumi/play/ssNNN 的
 //         整季卡片（没有 ep 身份），旧逻辑把它当成第 1 集比对和写入，mediaSubtitle/mediaTags 永远对不上，
 //         于是每轮同步都判“有变化”并白写一次盘，还会往整季容器里塞假分集。
@@ -2777,6 +2783,9 @@
                 container.title = seriesTitle;
             }
             container.mediaType = /电视剧|番剧|电影|纪录片/.test(String(record.mediaType || container.mediaType || '番剧')) ? String(record.mediaType || container.mediaType) : '番剧';
+            // 整季容器没有“UP 主”这一概念：番剧/国创/电影/电视剧都是版权内容。
+            // 旧版本曾从推荐位/评论区误抓路人 UP 写进来，这里判定为坏值，遇到就清空（只清 authorName，不动观看数据）。
+            if (container.authorName) container.authorName = '';
             container.collectionKey = String(options.collectionKey || container.collectionKey || `season:${sid || seasonKey}`);
 
             // 旧版可能把 ss 整季自身的累计记录误写成 p=1 的 part（无 epKey、bv=ss、无标题/总集数）。
@@ -7980,7 +7989,10 @@
         },
 
         // 从当前视频页读取作者名称。
-        extractAuthorFromVideoPage() {
+        extractAuthorFromVideoPage(identityType = '') {
+            // 番剧/国创/电影/电视剧没有 UP 主；这里不返回空值就会被推荐位、评论区里的
+            // 路人头像链接带出一个完全无关的 UP 名。
+            if (identityType === 'bangumi') return '';
             const panel = document.querySelector('.up-panel-container, .up-info-container');
             if (!panel) return '';
             const nameEl = panel.querySelector('.up-name');
@@ -8211,12 +8223,21 @@
                     silent: true
                 });
             };
+            // 官方卡片的进度条偶尔会吐出越界值（整季卡片把“已看集数/总集数”也写进同一条进度样式，
+            // 能算出 1893% 这种数）。历史页会照原样显示，所以统一截到 0–100 再用。
+            const clampProgressText = value => {
+                const num = Number(String(value || '').replace(/[%％]/g, ''));
+                if (!Number.isFinite(num)) return '0%';
+                const clamped = Math.min(100, Math.max(0, num));
+                return `${Math.round(clamped * 100) / 100}%`;
+            };
             const nowTs = TimeTool.now();
 
             for (const data of cardDataList) {
                 let bvid = data.ident.key;
                 try {
-                    const { ident, title, mediaTags, subtitle, mediaType, progress, posSec, dateText, authorName, seasonId: detectedSeasonId } = data;
+                    const { ident, title, mediaTags, subtitle, mediaType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId } = data;
+                    const progress = clampProgressText(rawProgress);
                     const key = ident.key;
                     bvid = key;
                     const existingSyncEntry = RecordStore.readSyncRecord(key);
@@ -9379,16 +9400,22 @@
         };
 
         // 每次本地播放记录写入时同步保存合集指纹和集序号；这只增加元数据，不改变 key/快照/次数。
-        const applyCollectionInfo = (record, info = getCurrentCollectionInfo()) => {
+        const applyCollectionInfo = (record, info = getCurrentCollectionInfo(), context = null) => {
             if (!info) return;
             syncKnownSeriesSeasonMetadata(info);
             if (info.collectionKey) record.collectionKey = info.collectionKey;
             if (info.seasonId) record.seasonId = Number(info.seasonId);
             if (info.sectionTitle) record.sectionTitle = String(info.sectionTitle);
             // 播放页 UP 主作为合集及分集共同的作者元数据来源。
-            const authorNode = document.querySelector('.up-name, .username, .up-info .name, .video-owner .name, a[href*="space.bilibili.com/"] .name');
-            const pageAuthor = String(authorNode?.getAttribute('title') || authorNode?.textContent || '').trim();
-            if (pageAuthor && record.authorName !== pageAuthor) record.authorName = pageAuthor;
+            // 番剧/国创/电影/电视剧页面没有“UP 主”，而且整页到处是 space.bilibili.com 链接
+            // （右栏推荐、评论区头像、追番列表），旧的全页选择器会抓到路人 UP 写进整季容器，
+            // 之后整季所有分集都显示这个错名字。所以番剧一律不取，普通视频也只认明确的视频信息区。
+            if (context?.isBangumi !== true) {
+                const ownerBlock = document.querySelector('#v_upinfo, .up-panel-container, .up-info-container, .video-owner');
+                const authorNode = ownerBlock?.querySelector('.up-name, .username, .name') || null;
+                const pageAuthor = String(authorNode?.getAttribute('title') || authorNode?.textContent || '').trim();
+                if (pageAuthor && record.authorName !== pageAuthor) record.authorName = pageAuthor;
+            }
             record.partTitle = info.partTitle || record.partTitle || '';
             record.smallCollectionTitle = info.smallCollectionTitle || '';
             record.collectionOrder = Number(info.collectionOrder) || 0;
@@ -9808,8 +9835,8 @@
                 }
                 if (pos >= CONFIG.SHORT_WATCH_MAX_POS_SEC || completed) record.hasReachedWatchThreshold = true;
                 applyPlayerTitle(record, titleInfo);
-                applyCollectionInfo(record, collectionInfo);
-                CardDom.mergeAuthorMetadata(record, CardDom.extractAuthorFromVideoPage());
+                applyCollectionInfo(record, collectionInfo, context);
+                CardDom.mergeAuthorMetadata(record, CardDom.extractAuthorFromVideoPage(context.isBangumi ? 'bangumi' : ''));
                 record.lastTs = nowTs;
                 record.lastProgress = progress;
 

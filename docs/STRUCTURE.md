@@ -160,6 +160,15 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
   - `autoArchive`：自动归档失败（E4002），热层数据此时会保留。
 - 同步的返回值 `summary` 带 `failures[]` 与 `skip.{noChange,timeParse,writeFailed}` 三个拆分计数：历史页 alert 列前 10 条明细，设置页静默入口列前 3 条，两者都指向“运行日志”取完整清单。
 
+### 作者名只从可信位置取（5.11.4 起）
+
+- 番剧/国创/电影/电视剧（`context.isBangumi === true`）**一律不取作者**：这类页面没有 UP 主，而 `space.bilibili.com` 链接在右栏推荐、评论区头像、追番列表里到处都是，全页选择器抓到谁就是谁。
+- 普通视频只在明确的信息区取：`#v_upinfo / .up-panel-container / .up-info-container / .video-owner` 内的 `.up-name / .username / .name`，不再保留 `a[href*="space.bilibili.com/"] .name` 这类全局兜底。
+- 整季容器（`_mergeEpisodeIntoSeason`）的 `authorName` 视为坏值：写入时若已有值就清空。旧版本曾把路人 UP 经容器固定成一季的作者，只清这一项，不动快照/次数/标题。
+- 官方历史同步的进度值统一 `clampProgressText` 截到 0–100：整季卡片会把“已看集数/总集数”混进同一条进度样式，能算出 `1893%` 这种数。
+
+---
+
 ### 整季卡片走整季聚合（5.11.3 起）
 
 官方历史对番剧/国创常给 `/bangumi/play/ssNNN` 的**整季卡片**：只有“看了这一季 + 时间 + 进度”，没有 ep 身份。
