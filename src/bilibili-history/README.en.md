@@ -1,6 +1,6 @@
 # Bilibili Watch History
 
-Version `5.10.20` · Author: Bart · [中文文档](README.md)
+Author: Bart · [中文文档](README.md)
 
 This userscript keeps a local, time-aware watch history for Bilibili. It records watch counts, playback progress, watch timestamps, and multiple snapshots for a video or episode. It helps answer “when did I watch this?” rather than relying only on Bilibili's latest official history entry.
 
