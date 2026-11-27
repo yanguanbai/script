@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.14.2
+// @version      5.15.0
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.0：合集标题纠错补上冷库。改前唯一的纠错入口（repairKnownPlaylistPartTitles）只枚举
+//         GM_listValues()，归档进冷库、热层副本已释放的记录从此不在任何扫描视野里，错误标题永久留着。
+//         现在新增 ColdArchiveStore.locateRecords(keys)（每库一次连接、批量点读，多库合并）与
+//         applyCollectionTitleToArchived(key, incoming)：按精确记录键就地改标题，不搬回热层、不改观看事实。
+//         播放页读到“确认过的真合集名”（collectionTitleVerified）时才触发，且只改当前视频这条与其 BV 容器；
+//         冷库里已标记为 verified 但名字不同的，不自动推翻，留给人工判断。番剧 ss 容器同类问题下一版处理。
 // 5.14.2：“只导出油猴存储”这份 JSON 改成真读热层——新增 StorageRouter.readHotRecordsForBackup，
 //         只用 GM_listValues + 归一化取值，不再经过冷库合并。改前它只是按“该键是否还在油猴存储里”
 //         筛键，内容仍是冷库与热层合并后的值，想要热层原样对照/排障拿不到；现在 JSON 与“导出热层 CSV”
@@ -1278,7 +1284,9 @@
                 || (typeof rec.collectionKey === 'string' && !!rec.collectionKey.trim())
                 || (typeof rec.smallCollectionTitle === 'string' && !!rec.smallCollectionTitle.trim())
                 || (Number.isFinite(Number(rec.collectionOrder)) && Number(rec.collectionOrder) > 0)
-                || (Number.isFinite(Number(rec.seasonId)) && Number(rec.seasonId) > 0);
+                || (Number.isFinite(Number(rec.seasonId)) && Number(rec.seasonId) > 0)
+                // 5.15.0：标记过“合集名已确认”的记录本身也是合集证据，否则纠正后的 collectionTitle 会被规范化丢掉。
+                || rec.collectionTitleVerified === true;
             const hasValidWatchCount = Number.isFinite(Number(rec.watchCount)) && Number(rec.watchCount) >= 0;
             const normalized = {
                 title: typeof rec.title === 'string' ? rec.title : (rec.title == null ? null : String(rec.title)),
@@ -1313,6 +1321,8 @@
                 const partTotal = Number(rec.partTotal);
                 const collectionOrder = Number(rec.collectionOrder);
                 if (collectionTitle) normalized.collectionTitle = collectionTitle;
+                // 5.15.0：保留“合集名已确认”的标记，冷库纠错与后续合并都靠它判断要不要再覆盖。
+                if (rec.collectionTitleVerified === true) normalized.collectionTitleVerified = true;
                 if (smallCollectionTitle) normalized.smallCollectionTitle = smallCollectionTitle;
                 if (collectionKey) normalized.collectionKey = collectionKey;
                 if (partTitle) normalized.partTitle = partTitle;
@@ -3870,6 +3880,77 @@
                     request.onerror = () => reject(request.error || new Error('读取冷库记录失败'));
                 });
             } finally { db.close(); }
+        },
+        // 这条记录可能同时躺在多个冷库里；逐个点读，返回 { ids, data（多库合并后） }。
+        // 每库只开一次连接、一次批量 get，不遍历整库——用于“归档记录就地纠错”。
+        async locateRecords(keys) {
+            const wanted = [...new Set((Array.isArray(keys) ? keys : [keys])
+                .filter(key => typeof key === 'string' && key))];
+            const located = new Map();
+            if (!wanted.length) return located;
+            for (const meta of this.list()) {
+                if (!meta || meta.unavailable) continue;
+                let db = null;
+                try {
+                    db = await this._open(meta);
+                    const rows = await Promise.all(wanted.map(key => new Promise((resolve, reject) => {
+                        const request = db.transaction(this.RECORDS_STORE, 'readonly').objectStore(this.RECORDS_STORE).get(key);
+                        request.onsuccess = () => resolve({ key, row: request.result || null });
+                        request.onerror = () => reject(request.error || new Error('读取冷库记录失败'));
+                    })));
+                    for (const { key, row } of rows) {
+                        if (!row || !row.data) continue;
+                        const normalized = RecordNormalizer.normalize(row.data);
+                        if (!normalized) continue;
+                        const entry = located.get(key) || { ids: [], data: null };
+                        if (!entry.ids.includes(meta.id)) entry.ids.push(meta.id);
+                        entry.data = entry.data ? StorageRouter._mergeRecords(key, entry.data, normalized) : normalized;
+                        located.set(key, entry);
+                    }
+                } catch (error) {
+                    console.warn(`${TAG} 冷库点读失败，跳过该库：${meta.id}`, error);
+                } finally {
+                    if (db) { try { db.close(); } catch (_) {} }
+                }
+            }
+            return located;
+        },
+        // 归档记录就地纠正合集标题：只改标题与缺省的归属元数据，不搬回热层、不动观看事实。
+        // 调用方必须确认 incoming 是“真合集名”（collectionTitleVerified）；低等级来源绝不进这里。
+        async applyCollectionTitleToArchived(key, incoming = {}) {
+            const title = String(incoming.title || '').trim();
+            if (!title) return { changed: false, reason: 'noTitle' };
+            const entry = (await this.locateRecords([key])).get(key);
+            if (!entry || !entry.data) return { changed: false, reason: 'missing' };
+
+            const rewrite = value => {
+                const current = StorageRouter._clone(value);
+                if (!current) return null;
+                if (current.type === 'collection') {
+                    const changedTitle = applyContainerTitle(current, title, 'collection');
+                    let changed = changedTitle;
+                    if (!current.collectionKey && incoming.collectionKey) { current.collectionKey = incoming.collectionKey; changed = true; }
+                    if (!current.authorName && incoming.authorName) { current.authorName = incoming.authorName; changed = true; }
+                    return changed ? current : null;
+                }
+                const currentTitle = String(current.collectionTitle || '').trim();
+                // 已经是确认过的合集名、但名字不同：不自动推翻，留给人工体检判断。
+                if (current.collectionTitleVerified === true && currentTitle && currentTitle !== title) return null;
+                let changed = false;
+                if (currentTitle !== title) { current.collectionTitle = title; changed = true; }
+                if (current.collectionTitleVerified !== true) { current.collectionTitleVerified = true; changed = true; }
+                if (!current.collectionKey && incoming.collectionKey) { current.collectionKey = incoming.collectionKey; changed = true; }
+                if (!current.authorName && incoming.authorName) { current.authorName = incoming.authorName; changed = true; }
+                return changed ? current : null;
+            };
+
+            // 先按合并后的当前值试算，没变化就不写盘（避免每次打开视频页都碰一遍冷库）。
+            if (!rewrite(entry.data)) return { changed: false, reason: 'noChange' };
+            await this.updateMergedRecord(entry.ids, key, latest => {
+                const next = rewrite(latest);
+                return next || latest;
+            });
+            return { changed: true, ids: entry.ids.slice() };
         },
         async updateRecord(id, key, update) {
             const meta = this.getMeta(id);
@@ -9965,12 +10046,40 @@
                     console.warn(`${TAG} [合集扫描迁移] 此分集整理未完成，其余继续：${match.bv}?p=${match.page}`, error);
                 }
             }
-            if (changedCount || mergedCount) {
+            // 冷库通道：只有页面读到“确认过的真合集名”（collectionTitleVerified）时才动手，
+            // 且只改当前视频这条记录与它所属的 BV 容器，不对整个合集逐集扫库（那是体检入口的事）。
+            // 热层里仍有副本的键不走这里——上面的 updateCommitted 会把冷库副本合回热层并删掉。
+            let coldChangedCount = 0;
+            if (info.collectionTitleVerified === true && containerTitle && isActive()) {
+                const currentParsed = parseLocalVideoKey(currentKey);
+                const coldKeys = new Set();
+                if (currentParsed) {
+                    coldKeys.add(currentParsed.page > 1 ? `${currentParsed.bv}?p=${currentParsed.page}` : currentParsed.bv);
+                    coldKeys.add(currentParsed.bv);
+                }
+                for (const key of coldKeys) {
+                    if (!isActive()) break;
+                    if (GM_getValue(key, null) !== null) continue;
+                    try {
+                        const result = await ColdArchiveStore.applyCollectionTitleToArchived(key, {
+                            title: containerTitle,
+                            collectionKey: info.collectionKey || '',
+                            authorName: scannedAuthor || ''
+                        });
+                        if (result.changed) coldChangedCount++;
+                    } catch (error) {
+                        failedCount++;
+                        console.warn(`${TAG} [合集冷库纠错] 未完成，保留原值：${key}`, error);
+                        reportError('E4002', `冷库合集标题纠错失败：${error?.message || error}`, { where: 'repairCollectionTitle' });
+                    }
+                }
+            }
+            if (changedCount || mergedCount || coldChangedCount) {
                 HistoryViewIndex.reset();
                 RecordStore.clearIndex();
-                console.info(`${TAG} [合集扫描迁移] ${containerTitle || '无标题合集'}：扫描分集=${info.parts.length}，匹配本地=${matches.size}，更新=${changedCount}，合并重复原始键=${mergedCount}，容器=${containerTitle || '按BV'}`);
+                console.info(`${TAG} [合集扫描迁移] ${containerTitle || '无标题合集'}：扫描分集=${info.parts.length}，匹配本地=${matches.size}，更新=${changedCount}，合并重复原始键=${mergedCount}，冷库纠正=${coldChangedCount}，容器=${containerTitle || '按BV'}`);
             }
-            return { changed: changedCount, merged: mergedCount, matched: matches.size, failed: failedCount };
+            return { changed: changedCount, merged: mergedCount, matched: matches.size, failed: failedCount, coldChanged: coldChangedCount };
         };
 
         // 独立于播放计数循环：播放页首次打开或选集 DOM 发生变化时才扫描并迁移本地数据，不随进度轮询反复遍历全部记录。
