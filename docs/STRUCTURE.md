@@ -173,6 +173,15 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 - 写入点已全部改接：`_mergePartIntoContainer`（播放页/同步入口）、`_mergeEpisodeIntoSeason`（系列名）、扫描迁移的两处（`containerTitleFillOnly` 按 video 级）、番剧季名修复（official/collection）、两条“补空”逻辑（补空按 video / collection）。
 - 可信度来源：`collectPlaylistInfo` 返回 `collectionTitleVerified`（只有 headerLink 的 `title` 属性才为 true），`applyCollectionInfo` 把这个标记同时写到 `record.collectionTitleVerified` 与 `upsertRecord` 的 `containerTitleVerified`。
 
+### 冷库记录也能纠错（5.15.0 起）
+
+上面的锁和合并规则只解决“别被覆盖”，但归档记录本身没有纠错路径：`repairKnownPlaylistPartTitles` 枚举的是 `GM_listValues()`，热层副本被释放之后，冷库那份就不在任何扫描视野里，错误标题会永久留着。
+
+- `ColdArchiveStore.locateRecords(keys)`：对每个可用库开一次连接、批量 `get` 指定的键，多库同键用 `_mergeRecords` 合并，返回 `{ ids, data }`。只点读，不遍历整库。
+- `ColdArchiveStore.applyCollectionTitleToArchived(key, incoming)`：在 `updateMergedRecord(ids, key, fn)` 里按锁规则就地改写——容器走 `applyContainerTitle(..., 'collection')`；扁平记录只在“没有 `collectionTitleVerified` 或名字一致”时才改，改完标 `collectionTitleVerified = true`；`collectionKey` / `authorName` 只在缺省时补。写前先按合并值试算，没变化直接返回，不碰盘。
+- 触发：`repairKnownPlaylistPartTitles` 末尾的冷库通道，仅在 `info.collectionTitleVerified === true` 且 `GM_getValue(key) === null` 时执行；候选键只有当前视频的分集键与所属 BV 容器，不逐集扫库。失败记 `E4002`（`where=repairCollectionTitle`），保留原值。
+- `normalize` 相应放宽：`collectionTitleVerified === true` 现在也算“合集结构证据”并被保留，否则纠正后的 `collectionTitle` 会被规范化丢掉。
+
 ### 合并时同样按等级选标题（5.14.1 起）
 
 写入锁只挡“新数据盖旧数据”，合并是另一条路：两份记录合成一条时，旧版 `mergeContainers` 是 `target.title || incoming.title`，谁排在前面谁赢。冷库→热层（`_readMergedRecords`）、主存迁移（`_migrateToPrimary`）、冷库导入（`_putRecords` + `mergeExisting`）、跨标签重放都走这条，于是低等级标题能把真合集名顶掉。

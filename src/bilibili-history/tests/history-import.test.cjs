@@ -255,6 +255,47 @@ function verifyColdHoldBookkeeping() {
   console.log('Cold hold ledger cases passed');
 }
 
+// 冷库就地纠错合集标题：容器按来源锁改，扁平分集记录只有未被确认过才改，确认过且不同名的不自动推翻。
+async function verifyArchivedCollectionTitleRepair() {
+  const meta = coldMeta('titlefix', 3);
+  databases.set(meta.name, mockDatabase(meta, [
+    { key: 'BVFIXCOL001', data: { type: 'collection', key: 'BVFIXCOL001', title: '某集的分集名', titleSource: 'video', parts: [] } },
+    { key: 'BVFIXCOL002?p=2', data: { title: '分集视频名', collectionTitle: '错的分集名', collectionTitleVerified: false, snapshots: [] } },
+    { key: 'BVFIXCOL003', data: { title: '第三个视频', collectionTitle: '另一个确认过的名字', collectionTitleVerified: true, snapshots: [] } }
+  ]));
+  records.set('bvh_cold_database_directory_v1', [meta]);
+
+  const containerResult = await ColdArchiveStore.applyCollectionTitleToArchived('BVFIXCOL001',
+    { title: '真合集名', collectionKey: 'season:77', authorName: '合集作者' });
+  assert.equal(containerResult.changed, true, '冷库容器上的低等级标题应被真合集名改掉');
+  const containerRow = await ColdArchiveStore.getRecord(meta.id, 'BVFIXCOL001');
+  assert.equal(containerRow.data.title, '真合集名');
+  assert.equal(containerRow.data.titleSource, 'collection', '改完记住来源等级，之后低等级改不动');
+  assert.equal(containerRow.data.collectionKey, 'season:77', '缺省时才补归属键');
+  assert.equal(containerRow.data.authorName, '合集作者', '缺省时才补作者');
+
+  const repeat = await ColdArchiveStore.applyCollectionTitleToArchived('BVFIXCOL001', { title: '真合集名' });
+  assert.equal(repeat.changed, false, '已经一致时不写盘');
+
+  const flatResult = await ColdArchiveStore.applyCollectionTitleToArchived('BVFIXCOL002?p=2', { title: '真合集名' });
+  assert.equal(flatResult.changed, true, '未确认过的扁平分集记录应被纠正');
+  const flatRow = await ColdArchiveStore.getRecord(meta.id, 'BVFIXCOL002?p=2');
+  assert.equal(flatRow.data.collectionTitle, '真合集名');
+  assert.equal(flatRow.data.collectionTitleVerified, true, '纠正后标记为已确认的合集名');
+
+  const verifiedResult = await ColdArchiveStore.applyCollectionTitleToArchived('BVFIXCOL003', { title: '真合集名' });
+  assert.equal(verifiedResult.changed, false, '已确认过且名字不同的合集名不被自动推翻');
+  const verifiedRow = await ColdArchiveStore.getRecord(meta.id, 'BVFIXCOL003');
+  assert.equal(verifiedRow.data.collectionTitle, '另一个确认过的名字');
+
+  const missing = await ColdArchiveStore.applyCollectionTitleToArchived('BVNOTHERE001', { title: '真合集名' });
+  assert.equal(missing.changed, false, '冷库里没有这个键时什么都不做');
+
+  records.delete('bvh_cold_database_directory_v1');
+  databases.delete(meta.name);
+  console.log('Archived collection title repair cases passed');
+}
+
 // “只导出油猴存储”必须读热层原样：不能把冷库旧副本合并进来，冷库独有的键也不该出现。
 async function verifyHotOnlyBackup() {
   const meta = coldMeta('hotbackup', 2);
@@ -650,5 +691,6 @@ async function verifyIrreversiblePrimaryModeAndQueue() {
 await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
+await verifyArchivedCollectionTitleRepair();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });
