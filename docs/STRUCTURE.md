@@ -179,7 +179,8 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 
 - `ColdArchiveStore.locateRecords(keys)`：对每个可用库开一次连接、批量 `get` 指定的键，多库同键用 `_mergeRecords` 合并，返回 `{ ids, data }`。只点读，不遍历整库。
 - `ColdArchiveStore.applyCollectionTitleToArchived(key, incoming)`：在 `updateMergedRecord(ids, key, fn)` 里按锁规则就地改写——容器走 `applyContainerTitle(..., 'collection')`；扁平记录只在“没有 `collectionTitleVerified` 或名字一致”时才改，改完标 `collectionTitleVerified = true`；`collectionKey` / `authorName` 只在缺省时补。写前先按合并值试算，没变化直接返回，不碰盘。
-- 触发：`repairKnownPlaylistPartTitles` 末尾的冷库通道，仅在 `info.collectionTitleVerified === true` 且 `GM_getValue(key) === null` 时执行；候选键只有当前视频的分集键与所属 BV 容器，不逐集扫库。失败记 `E4002`（`where=repairCollectionTitle`），保留原值。
+- 触发：`repairKnownPlaylistPartTitles` 末尾的冷库通道，仅在 `info.collectionTitleVerified === true` 时执行；候选键为当前视频的分集键、所属 BV 容器和 `${bv}#legacy`（旧版容器键），不逐集扫库。热层是否已有该键不再作为跳过条件（热层写入只会删同键冷库副本）。失败记 `E4002`（`where=repairCollectionTitle`），保留原值。
+- 分集标题自检 `repairCollectionPartTitles(container)`（5.15.1 起）：若同容器里存在 title ≠ 合集名的正常分集，则把 title 等于合集名的那几条改成 `smallCollectionTitle`（≠ 合集名时），否则 `第{p}集`，拿不到 `p` 就不改；整季标题全等于合集名时不误判。热层锁内提交与冷库改写都会调用。
 - `normalize` 相应放宽：`collectionTitleVerified === true` 现在也算“合集结构证据”并被保留，否则纠正后的 `collectionTitle` 会被规范化丢掉。
 
 ### 合并时同样按等级选标题（5.14.1 起）
