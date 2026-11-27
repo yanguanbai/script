@@ -173,6 +173,15 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 - 写入点已全部改接：`_mergePartIntoContainer`（播放页/同步入口）、`_mergeEpisodeIntoSeason`（系列名）、扫描迁移的两处（`containerTitleFillOnly` 按 video 级）、番剧季名修复（official/collection）、两条“补空”逻辑（补空按 video / collection）。
 - 可信度来源：`collectPlaylistInfo` 返回 `collectionTitleVerified`（只有 headerLink 的 `title` 属性才为 true），`applyCollectionInfo` 把这个标记同时写到 `record.collectionTitleVerified` 与 `upsertRecord` 的 `containerTitleVerified`。
 
+### 合并时同样按等级选标题（5.14.1 起）
+
+写入锁只挡“新数据盖旧数据”，合并是另一条路：两份记录合成一条时，旧版 `mergeContainers` 是 `target.title || incoming.title`，谁排在前面谁赢。冷库→热层（`_readMergedRecords`）、主存迁移（`_migrateToPrimary`）、冷库导入（`_putRecords` + `mergeExisting`）、跨标签重放都走这条，于是低等级标题能把真合集名顶掉。
+
+- `pickContainerTitle(target, incoming)`：无标题一方认输；等级不同则高的赢；等级相同看 `updatedAt`，更晚写入的一方赢；仍打平才保留 `target`。
+- `_mergeRecords` 的容器分支 `mergeContainers(toContainer(left), toContainer(right))` 自动继承这套规则。扁平记录转容器时标题按 `official` 级对待（`collectionTitle` 派生，不带 `collection` 标记，避免老脏数据锁死最高级）。
+- 归档写库的 `preferIncomingTitle` 也改成分级：容器用 `CONTAINER_TITLE_RANK`（video 1 / official 2 / collection 3），扁平记录仍用旧的“player > official”。
+- 重放旧写入的 `applyEntity` 增加 `containerTitleRank(next) >= containerTitleRank(latest)` 条件，低等级 incoming 不再覆盖高等级 latest。
+
 ---
 
 ### 归档不立刻删热层（5.13.0 起）

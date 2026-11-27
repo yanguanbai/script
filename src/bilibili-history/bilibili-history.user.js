@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.14.0
+// @version      5.14.1
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,10 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.14.1：合并也按等级选标题（pickContainerTitle）：高等级胜低等级，同级按 updatedAt 取更晚的那条，
+//         都没有才沿用 target。改前 mergeContainers 是“谁先有谁赢”，冷库→热层、主存迁移、冷库导入
+//         都会把真合集名换成低等级的分集名。归档的 preferIncomingTitle 也改成按容器等级比较。
+//         重放旧写入（applyEntity）加等级判断，低等级 incoming 不再覆盖高等级 latest。
 // 5.14.0：合集标题加来源锁。容器标题不再“有值就写”，统一走 applyContainerTitle + 来源等级：
 //         video（分集名/视频名/官方历史标题，只能填空）< official（官方季名/系列名）< collection
 //         （播放页合集框 title 属性、合集页扫描到的真合集名）。已有非空但没标记的老标题按 official 对待，
@@ -1664,9 +1668,27 @@
         return true;
     }
 
+    // 合并两个容器时选标题：等级优先（高等级胜低等级），同级再按 updatedAt 取更晚写入的那条，
+    // 都没有就保留 target。这样冷库→热层、主存迁移、导入合并都不会把合集名换成低等级的分集名。
+    function pickContainerTitle(target, incoming) {
+        const rankOf = container => !String(container?.title || '').trim() ? 0 : containerTitleRank(container);
+        const tRank = rankOf(target);
+        const iRank = rankOf(incoming);
+        if (!iRank) return { title: target.title || '', titleSource: target.titleSource };
+        if (!tRank) return { title: incoming.title || '', titleSource: incoming.titleSource };
+        if (iRank > tRank) return { title: incoming.title || '', titleSource: incoming.titleSource };
+        if (iRank < tRank) return { title: target.title || '', titleSource: target.titleSource };
+        const tUpdated = Number(target.updatedAt) || 0;
+        const iUpdated = Number(incoming.updatedAt) || 0;
+        return iUpdated > tUpdated
+            ? { title: incoming.title || '', titleSource: incoming.titleSource }
+            : { title: target.title || '', titleSource: target.titleSource };
+    }
+
     function mergeContainers(target, incoming) {
-        const mergedTitle = target.title || incoming.title || '';
-        const mergedTitleSource = target.title ? target.titleSource : incoming.titleSource;
+        const picked = pickContainerTitle(target, incoming);
+        const mergedTitle = picked.title;
+        const mergedTitleSource = picked.titleSource;
         const out = {
             type: 'collection',
             key: target.key || incoming.key || '',
@@ -3697,11 +3719,18 @@
                             ? StorageRouter._mergeRecords(record.key, existing.data, record.data)
                             : RecordNormalizer.normalize(record.data);
                         if (preferIncomingTitle && existing && typeof record.data.title === 'string' && record.data.title.trim()) {
-                            const titlePriority = value => !String(value?.title || '').trim() ? 0 : value.titleSource === 'official' ? 1 : 2;
+                            // 合集容器按 titleSource 等级比较（video < official < collection）；
+                            // 扁平记录沿用“player 标题 > official”的旧优先级。低等级永远压不掉高等级标题。
+                            const titlePriority = value => {
+                                if (!value || !String(value?.title || '').trim()) return 0;
+                                if (value.type === 'collection') return CONTAINER_TITLE_RANK[value.titleSource] || CONTAINER_TITLE_RANK.official;
+                                return value.titleSource === 'official' ? 1 : 2;
+                            };
                             if (titlePriority(record.data) >= titlePriority(existing.data)
                                 && Number(record.data.lastTs) > Number(existing.data.lastTs)) {
                                 data.title = record.data.title;
-                                data.titleSource = record.data.titleSource || '';
+                                if (CONTAINER_TITLE_SOURCES.includes(record.data.titleSource)) data.titleSource = record.data.titleSource;
+                                else delete data.titleSource;
                             }
                         }
                         const range = this._recordTimestampRange(data);
@@ -4238,7 +4267,8 @@
                     if (['snapshots', 'watchCount', 'lastTs', 'lastProgress', 'parts', 'legacyAggregate', 'title', 'titleSource'].includes(field)) continue;
                     if (!same(next[field], before[field]) && same(latest[field], before[field])) result[field] = this._clone(next[field]);
                 }
-                if (same(latest.title, before.title) && same(latest.titleSource, before.titleSource)) {
+                if (same(latest.title, before.title) && same(latest.titleSource, before.titleSource)
+                    && containerTitleRank(next) >= containerTitleRank(latest)) {
                     result.title = next.title;
                     if (Object.prototype.hasOwnProperty.call(next, 'titleSource')) result.titleSource = next.titleSource;
                     else delete result.titleSource;
