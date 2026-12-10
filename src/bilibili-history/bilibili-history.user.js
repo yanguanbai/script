@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.2
+// @version      5.15.3
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,9 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.3：修复启动偶发退回默认粉色的问题。主题根节点变量只在 loadSettings 时套一次，首读若没拿到
+//         已存配色就会暂留默认粉，且之后没有环节再回刷；打开设置窗口也只把配色画到局部预览，不回写根节点。
+//         现在打开设置前先按已存配色回刷根节点，mainInit 收尾后延迟 300ms 再兜底回刷一次。
 // 5.15.2：同一 collectionKey 下多个容器的标题对齐（跨 BV 合集本来是一 BV 一个容器）。
 //         - 新增 resolveSiblingCollectionTitle：容器标题等于“它唯一分集的视频名”时算视频名型；
 //           同组里若存在标题不等于自身分集名的容器（说明是合集级名称），就用它统一视频名型容器。
@@ -13970,6 +13973,9 @@
     }
 
     function openSettingsWindow() {
+        // 打开前先按已存配色回刷一次根节点变量：启动首读偶发没读到油猴存储时根节点会落在默认粉，
+        // 预览卡片是局部变量不受影响，容易出现“选的蓝、外壳还是粉”。这里兜底对齐，不必靠手动刷新。
+        applyColorTheme(readColorTheme());
         const overlay = document.getElementById('bvh-settings-overlay') || createSettingsWindow();
         overlay.style.display = 'flex';
         if (overlay._bvhTask || overlay._bvhScanning) { SettingsOperations.sync(overlay); return; }
@@ -15442,6 +15448,12 @@
         setInterval(() => StorageApi.cleanShortWatchRecords(), 6 * 3600 * 1000);
 
         RecordStore.initRemoteListener();
+
+        // 启动收尾后再回刷一次根节点配色：首读时机偏早、油猴存储还没就绪时，根节点会暂留默认粉，
+        // 后面没有环节再回刷，靠这次兜底对齐；失败不影响主流程。
+        setTimeout(() => {
+            try { applyColorTheme(readColorTheme()); } catch (_) { /* 主题兜底失败可忽略 */ }
+        }, 300);
 
         PageRecorderController.start();
 
