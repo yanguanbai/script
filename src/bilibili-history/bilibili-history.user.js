@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.4
+// @version      5.15.5
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.5：修“长时间闲置后第一次进页面仍是默认粉、要再刷新一次才对”。浏览器闲置后油猴扩展被挂起，
+//         扩展刚唤醒时首次 GM_getValue 可能拿到空值，主题就先落在 CSS 默认粉。
+//         - 新增页面级配色镜像（localStorage，key=bvh_color_theme_mirror_v1，只存配色）：首屏同步读镜像上色，
+//           不依赖扩展；油猴读到有效值时以油猴为准并回写镜像。
+//         - 启动后按 0.5s/1.5s/4s/8s 递增间隔重试套色，只在“油猴仍为空”时继续，读到有效值即停。
 // 5.15.4：修掉两类“看着像故障、其实不是”的运行日志。
 //         - 整季卡片本地没有对应季容器是按设计跳过（不新建空季），之前按失败写 E6002，
 //           一轮能刷十几条、把只留 50 条的运行日志环挤满；改为只计入 skip.seasonNoContainer。
@@ -277,6 +282,9 @@
     const CONTINUOUS_MODE_SETTINGS_KEY = 'bvh_continuous_mode_settings_v1';
     const UI_FONT_SIZE_SETTINGS_KEY = 'bvh_ui_font_size_settings_v1';
     const COLOR_THEME_SETTINGS_KEY = 'bvh_color_theme_settings_v1';
+    // 主题配色的页面级镜像：油猴存储长时间闲置后扩展刚被唤醒时，首读可能拿到空值，
+    // 主题就会先落在 CSS 里的默认粉。镜像用同步的 localStorage，不依赖扩展，保证首屏就是上次选的色。
+    const COLOR_THEME_MIRROR_KEY = 'bvh_color_theme_mirror_v1';
     const COLD_DIRECTORY_KEY = 'bvh_cold_database_directory_v1';
     const COLD_ARCHIVE_SETTINGS_KEY = 'bvh_cold_archive_settings_v1';
     const COLD_ARCHIVE_RUN_KEY = 'bvh_cold_archive_last_run_v1';
@@ -398,8 +406,30 @@
         if (preview.style.getPropertyValue('--bvh-theme-accent-text') !== accentText) preview.style.setProperty('--bvh-theme-accent-text', accentText);
         return values;
     }
+    // 主题配色镜像：从 localStorage 同步读取，避开“油猴扩展刚唤醒、首读为空”的窗口期。
+    function readColorThemeMirror() {
+        try {
+            const raw = window.localStorage.getItem(COLOR_THEME_MIRROR_KEY);
+            return raw ? JSON.parse(raw) : null;
+        } catch (_) { return null; }
+    }
+    function writeColorThemeMirror(state) {
+        try {
+            window.localStorage.setItem(COLOR_THEME_MIRROR_KEY, JSON.stringify(state));
+        } catch (_) { /* 隐私模式或配额受限时忽略：镜像只是兜底，丢了还有油猴存储 */ }
+    }
+    // v3 结构（含 activePreset 与 themes）才算有效；空值或旧结构都视为“没读到”。
+    function pickThemeSettings(primary, mirror) {
+        const valid = value => value && typeof value === 'object' && !Array.isArray(value) && value.version === 3 ? value : null;
+        return valid(primary) || valid(mirror);
+    }
+
     function readColorThemeState() {
-        const saved = GM_getValue(COLOR_THEME_SETTINGS_KEY, null);
+        // 5.15.5：油猴存储读到的有效设置优先；读不到（长时间闲置后扩展未就绪）就退回页面镜像。
+        // 镜像只存配色，不含任何观看数据；localStorage 不可用（隐私模式等）时静默跳过。
+        const primary = GM_getValue(COLOR_THEME_SETTINGS_KEY, null);
+        const saved = pickThemeSettings(primary, readColorThemeMirror());
+        if (saved && saved === primary) writeColorThemeMirror(saved);
         const themes = Object.fromEntries(THEME_PRESETS.map(preset => {
             const stored = saved?.version === 3 ? saved.themes?.[preset] : null;
             const colors = cloneColorTheme(stored ? { ...COLOR_THEMES[preset], ...stored } : COLOR_THEMES[preset]);
@@ -13956,6 +13986,8 @@
                 const activePreset = THEME_PRESETS.includes(overlay._bvhThemeActivePreset) ? overlay._bvhThemeActivePreset : themeState.activePreset;
                 const savedThemes = Object.fromEntries(THEME_PRESETS.map(preset => [preset, cloneColorTheme(drafts[preset] || themeState.themes[preset])]));
                 GM_setValue(COLOR_THEME_SETTINGS_KEY, { version: 3, activePreset, themes: savedThemes });
+                // 同步写页面镜像，保证下次（哪怕是扩展刚唤醒）首屏就能直接上色。
+                writeColorThemeMirror({ version: 3, activePreset, themes: savedThemes });
                 const chosenTheme = { ...COLOR_THEMES[activePreset], ...savedThemes[activePreset], preset: activePreset, basePreset: activePreset, mode: activePreset === 'dark' ? 'dark' : 'light' };
                 applyColorTheme(chosenTheme);
                 document.documentElement.style.setProperty('--bvh-ui-font-size', `${CONFIG.UI_FONT_SIZE}px`);
@@ -15467,11 +15499,18 @@
 
         RecordStore.initRemoteListener();
 
-        // 启动收尾后再回刷一次根节点配色：首读时机偏早、油猴存储还没就绪时，根节点会暂留默认粉，
-        // 后面没有环节再回刷，靠这次兜底对齐；失败不影响主流程。
-        setTimeout(() => {
+        // 启动收尾后回刷根节点配色，并在油猴首读为空时按递增间隔重试几次：
+        // 浏览器长时间闲置后扩展刚被唤醒，首次 GM_getValue 可能返回空，主题就先落在默认粉，只有下次刷新才对。
+        // 首屏颜色由页面镜像保证，这里只负责把油猴里的权威值补上；读到有效值即停，不干扰用户真的选粉色。
+        const THEME_READY_RETRY_MS = [500, 1500, 4000, 8000];
+        const syncThemeUntilReady = (attempt = 0) => {
             try { applyColorTheme(readColorTheme()); } catch (_) { /* 主题兜底失败可忽略 */ }
-        }, 300);
+            if (GM_getValue(COLOR_THEME_SETTINGS_KEY, null)) return;
+            const delay = THEME_READY_RETRY_MS[attempt];
+            if (delay === undefined) return;
+            setTimeout(() => syncThemeUntilReady(attempt + 1), delay);
+        };
+        setTimeout(() => syncThemeUntilReady(0), 300);
 
         PageRecorderController.start();
 

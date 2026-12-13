@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'bilibili-history.user.js'), 'utf8');
 assert.match(source, /\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/);
-const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
+const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode, pickThemeSettings };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
 const records = new Map();
 const databases = new Map();
 let failWrites = false;
@@ -154,7 +154,14 @@ const ctx = {
 };
 vm.createContext(ctx);
 vm.runInContext(script, ctx, { filename: 'Bilibili-history.user.js' });
-const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode } = ctx.bvhTest;
+const { StorageApi, RecordStore, RecordNormalizer, SearchQuery, HistoryListRenderer, collectionPartIdentity, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode, pickThemeSettings } = ctx.bvhTest;
+
+// 5.15.5：长时间闲置后油猴首读可能为空，主题要能退回页面镜像，而不是掉回默认粉。
+const themeStateBlue = { version: 3, activePreset: 'blue', themes: { blue: { accent: '#00a1d6' } } };
+assert.equal(pickThemeSettings(themeStateBlue, null), themeStateBlue, '油猴读到有效设置时以油猴为准');
+assert.equal(pickThemeSettings(null, themeStateBlue), themeStateBlue, '油猴首读为空时退回页面镜像，不再落到默认粉');
+assert.equal(pickThemeSettings(null, { version: 2, activePreset: 'blue', themes: {} }), null, '旧结构镜像不当作有效设置');
+assert.equal(pickThemeSettings(undefined, undefined), null, '两边都没有时由上层落到默认粉');
 
 const hotSearchFixture = { sortedKeys: ['BVHOT12345'], itemsByKey: {
   BVHOT12345: { key: 'BVHOT12345', title: '热层命中视频', authorName: '测试作者', snapshots: [], lastProgress: '0%', watchCount: 1 }
