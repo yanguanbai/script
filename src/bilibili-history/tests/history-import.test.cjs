@@ -758,9 +758,45 @@ async function verifyIrreversiblePrimaryModeAndQueue() {
   assert.equal(records.has('bvh_cold_cross_origin_write_queue_v1'), false, 'queue clears only after successful migration/readback');
   console.log('Actual userscript DB-primary migration and cross-origin queue cases passed');
 }
+// 5.15.4：历史页非主存模式下，写热层后会紧接着把冷库残留副本提升合并进热层。
+// 核验若仍拿合并前的值做全等比较，会把已经写成功的记录误判成“落盘核验不一致”。
+// 这里固化：合并版（含本次内容）应判成功，真正丢内容仍必须失败。
+async function verifyCommittedToleratesColdPromotionMerge() {
+  const key = 'BVPROMOTEMERGE1';
+  const value = RecordNormalizer.normalize({
+    title: '本次同步值',
+    lastTs: 1760000060000,
+    watchCount: 1,
+    snapshots: [{ ts: 1760000060000, pos: 12, progress: '12%', source: 'official' }]
+  });
+  // 模拟提升合并后的落盘值：多出冷库里一条更早的快照，计数也被取最大。
+  records.set(key, RecordNormalizer.normalize({
+    title: '本次同步值',
+    lastTs: 1760000060000,
+    watchCount: 2,
+    snapshots: [
+      { ts: 1759000000000, pos: 5, progress: '5%', source: 'official' },
+      { ts: 1760000060000, pos: 12, progress: '12%', source: 'official' }
+    ]
+  }));
+  const verified = await RecordStore._verifyCommitted(key, value, Promise.resolve());
+  assert.equal(verified.watchCount, 2, '落盘值包含本次写入内容时按成功处理，不再误报核验不一致');
+
+  // 反例：落盘值里本次写入的快照丢了，守门逻辑必须照常报错。
+  records.set(key, RecordNormalizer.normalize({
+    title: '本次同步值',
+    lastTs: 1760000060000,
+    watchCount: 1,
+    snapshots: [{ ts: 1759000000000, pos: 5, progress: '5%', source: 'official' }]
+  }));
+  await assert.rejects(() => RecordStore._verifyCommitted(key, value, Promise.resolve()), /落盘核验不一致/);
+  records.delete(key);
+  console.log('Committed write verification tolerates cold promotion merge cases passed');
+}
 await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
+await verifyCommittedToleratesColdPromotionMerge();
 await verifyArchivedCollectionTitleRepair();
 verifyCollectionPartTitleRepair();
 verifySiblingCollectionTitleRepair();
