@@ -173,6 +173,14 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 - 写入点已全部改接：`_mergePartIntoContainer`（播放页/同步入口）、`_mergeEpisodeIntoSeason`（系列名）、扫描迁移的两处（`containerTitleFillOnly` 按 video 级）、番剧季名修复（official/collection）、两条“补空”逻辑（补空按 video / collection）。
 - 可信度来源：`collectPlaylistInfo` 返回 `collectionTitleVerified`（只有 headerLink 的 `title` 属性才为 true），`applyCollectionInfo` 把这个标记同时写到 `record.collectionTitleVerified` 与 `upsertRecord` 的 `containerTitleVerified`。
 
+### 主题配色的读取与镜像（5.15.5 起）
+
+主题色由 `document.documentElement` 上的 `--bvh-theme-*` 内联变量提供，CSS 里另有默认粉色兜底。
+
+- 权威源是油猴存储 `bvh_color_theme_settings_v1`（v3 结构）。浏览器长时间闲置后扩展被挂起，唤醒初期首次 `GM_getValue` 可能返回空，主题会落到默认粉、需再刷新一次才恢复。
+- 镜像：保存设置与读到有效值时会写 `localStorage['bvh_color_theme_mirror_v1']`（只含配色，不含观看数据）。`readColorThemeState` 先读油猴、读不到再读镜像，`pickThemeSettings` 只在 `version === 3` 时认值。`localStorage` 不可用时整段静默跳过。
+- 启动后 `syncThemeUntilReady` 按 0.5s / 1.5s / 4s / 8s 递增重试套色，只在“油猴仍为空”时继续，读到有效值立即停止，避免把用户真的选的粉色当成未就绪。
+
 ### 写入核验与冷库提升的判定口径（5.15.4 起）
 
 `RecordStore.setCommitted` 写完会走 `_verifyCommitted(key, value, completion)` 做“落盘核验”，防止写入被吞。
