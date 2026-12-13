@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.3
+// @version      5.15.4
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.4：修掉两类“看着像故障、其实不是”的运行日志。
+//         - 整季卡片本地没有对应季容器是按设计跳过（不新建空季），之前按失败写 E6002，
+//           一轮能刷十几条、把只留 50 条的运行日志环挤满；改为只计入 skip.seasonNoContainer。
+//         - 历史页非主存模式下写完热层会紧接着把冷库残留同键副本提升合并进热层，
+//           核验却仍拿合并前的值做全等比较，只有这类记录会成批误报“落盘核验不一致”。
+//           核验基准改为“本次写入内容必须都在盘上”：落盘值再与本次写入合并一次仍等于落盘值即判成功，
+//           真正丢内容照旧报错。
 // 5.15.3：修复启动偶发退回默认粉色的问题。主题根节点变量只在 loadSettings 时套一次，首读若没拿到
 //         已存配色就会暂留默认粉，且之后没有环节再回刷；打开设置窗口也只把配色画到局部预览，不回写根节点。
 //         现在打开设置前先按已存配色回刷根节点，mainInit 收尾后延迟 300ms 再兜底回刷一次。
@@ -2792,10 +2799,19 @@
         async _verifyCommitted(key, value, completion) {
             await completion;
             const saved = await this.readCommitted(key);
-            if (JSON.stringify(RecordNormalizer.normalize(saved)) !== JSON.stringify(RecordNormalizer.normalize(value))) {
-                throw new Error(`记录落盘核验不一致，源记录保留：${key}`);
+            const normalizedSaved = RecordNormalizer.normalize(saved);
+            const normalizedValue = RecordNormalizer.normalize(value);
+            if (JSON.stringify(normalizedSaved) === JSON.stringify(normalizedValue)) return saved;
+            // 5.15.4：历史页非主存模式下，set() 写完热层会紧接着 _promoteColdRecordToHot 把冷库残留副本
+            // 合并进热层（快照取并集、次数取最大），而 await completion 等的是合并后的完成信号，
+            // 拿合并前的值做全等比较必然不等。只要“磁盘值再和本次写入合并一次仍等于磁盘值”，
+            // 说明本次写入内容确实都在盘上（saved 是 value 的合法超集），按成功处理；
+            // 半截写入（内容丢失）合并后不会等于 saved，仍会在这里报错。
+            if (normalizedSaved
+                && JSON.stringify(RecordNormalizer.normalize(StorageRouter._mergeRecords(key, value, saved))) === JSON.stringify(normalizedSaved)) {
+                return saved;
             }
-            return saved;
+            throw new Error(`记录落盘核验不一致，源记录保留：${key}`);
         },
         setCommitted(key, value) {
             return this._verifyCommitted(key, value, this.set(key, value, { copy: true }));
@@ -8792,6 +8808,9 @@
             let skipNoChange = 0;
             let skipTimeParse = 0;
             let skipWriteFailed = 0;
+            // 整季卡片本地没有对应季容器：设计上主动跳过（不新建空季），不是故障，
+            // 单独计数、不写 E6002，避免把 50 条运行日志环刷满并掩盖真问题。
+            let skipSeasonNoContainer = 0;
             let errorCount = 0;
             let bangumiTouched = false;
             // 每条失败的明细（键 + 原因 + 阶段），既进运行日志也带回给调用方显示。
@@ -8867,9 +8886,8 @@
                         const seasonAgg = RecordStore.readSeasonAggregate(key);
                         if (!seasonAgg) {
                             skipCount++;
-                            skipNoChange++;
-                            recordSyncFailure(key, '整季卡片在本地没有对应季容器，已跳过（不新建空季）', 'seasonAggregate');
-                            console.warn(`${TAG} [写入] 整季卡片 ${key} 本地无季容器，跳过；title=${title || ''}`);
+                            skipSeasonNoContainer++;
+                            console.info(`${TAG} [写入] 整季卡片 ${key} 本地无季容器，按设计跳过；title=${title || ''}`);
                             continue;
                         }
                         const withinMinute = seasonAgg.snapshots
@@ -9124,7 +9142,7 @@
                 errors: errorCount,
                 // 跳过按原因拆开，失败带明细：调用方（历史页 alert / 设置页提示）都能直接显示，
                 // 完整清单另有 reportError 写进运行日志，事后可查。
-                skip: { noChange: skipNoChange, timeParse: skipTimeParse, writeFailed: skipWriteFailed },
+                skip: { noChange: skipNoChange, timeParse: skipTimeParse, writeFailed: skipWriteFailed, seasonNoContainer: skipSeasonNoContainer },
                 failures,
                 changes: syncChanges
             };
@@ -9171,7 +9189,7 @@
                     `扫描：${cardDataList.length} 条\n` +
                     `新增：${addCount} 条\n` +
                     `更新：${updateCount} 条\n` +
-                    `跳过：${skipCount} 条（无变化 ${skipNoChange}，时间无法解析 ${skipTimeParse}，写入未提交 ${skipWriteFailed}）\n` +
+                    `跳过：${skipCount} 条（无变化 ${skipNoChange}，时间无法解析 ${skipTimeParse}，写入未提交 ${skipWriteFailed}，无对应季容器 ${skipSeasonNoContainer}）\n` +
                     `失败：${errorCount} 条\n\n` +
                     `本次内容时间范围：${rangeText}\n` +
                     `索引更新时间：${TimeTool.formatTimestamp(TimeTool.now())}` +

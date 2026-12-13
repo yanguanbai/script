@@ -173,6 +173,15 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 - 写入点已全部改接：`_mergePartIntoContainer`（播放页/同步入口）、`_mergeEpisodeIntoSeason`（系列名）、扫描迁移的两处（`containerTitleFillOnly` 按 video 级）、番剧季名修复（official/collection）、两条“补空”逻辑（补空按 video / collection）。
 - 可信度来源：`collectPlaylistInfo` 返回 `collectionTitleVerified`（只有 headerLink 的 `title` 属性才为 true），`applyCollectionInfo` 把这个标记同时写到 `record.collectionTitleVerified` 与 `upsertRecord` 的 `containerTitleVerified`。
 
+### 写入核验与冷库提升的判定口径（5.15.4 起）
+
+`RecordStore.setCommitted` 写完会走 `_verifyCommitted(key, value, completion)` 做“落盘核验”，防止写入被吞。
+
+- 历史页非主存模式下，`StorageRouter.setValue` 写完热层后返回的是 `_trackWrite(... _promoteColdRecordToHot(key))`，也就是**提升合并**的完成信号：冷库里若还有同键副本，会把它与刚写入的值合并（快照取并集、`watchCount` 取最大）后写回热层，再删冷库副本。
+- 因此核验的 `saved` 可能是“本次写入 + 冷库残留副本”的合并版，与传入的 `value` 必然不全等。旧口径做全等比较，只有存在冷库残留副本的记录会成批误报“记录落盘核验不一致，源记录保留”。
+- 现口径：全等时直接通过；否则把 `saved` 再和 `value` 合并一次（`_mergeRecords(key, value, saved)`），结果仍等于 `saved` 说明本次写入内容确实都在盘上，判成功。真正丢内容（落盘值里没有本次写入的快照）时合并结果不等于 `saved`，仍报错，守门能力不降。
+- 同类日志口径：整季卡片本地没有对应季容器属于设计性跳过（不新建空季），单独计入 `skip.seasonNoContainer`，不再写 `E6002`，避免刷满只留 50 条的运行日志环。
+
 ### 同 collectionKey 下多容器标题对齐（5.15.2 起）
 
 跨 BV 合集在存储里是一个 BV 一个容器，靠 `collectionKey` 相等归组，因此“同一个合集”可能同时存在好几条容器记录，标题各不相同。典型脏数据：容器 A 的标题就是它唯一那一集的视频名（`part.title === container.title`），容器 B 的标题才是合集级名称（`part.title ≠ container.title`）。
