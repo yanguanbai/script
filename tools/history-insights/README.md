@@ -32,6 +32,8 @@ History Insights 是一个本地运行的观看历史分析页面。它把导出
 
 **升级就再装一次**：新版 Setup 直接双击覆盖旧版即可。安装时会先按端口（4173）停掉正在跑的服务，然后整个重建 `app` 目录——旧版本留下的文件（包括以前叫 `观看报告.html` 的那份）都会被清掉，不会出现新旧混杂。程序目录里会写一个 `version.txt`，「设置 → 应用」里的版本号也会跟着更新。**你自己指定的备份目录（`%APPDATA%\HistoryInsights\config.json`）不受影响**，装完还是原来那个目录。
 
+**更新检查**：页面打开一会儿后会自己查一次 GitHub 上有没有更新的正式版，查到就在顶部挂一条提示，点「下载安装包」去 Release 取新的 Setup.exe。查不到、断网、GitHub 打不开都只是静默跳过，不影响任何本地分析。不想等自动检查，右上角「检查更新」可以随时手动查；提示条可以点「以后再说」，同一个版本不会再自己冒出来，等发了更新的版本还会提示。只提示、不自动替换文件。
+
 **二、直接用仓库（想改代码就用这个）**
 
 1. 双击仓库根目录的 `看我的观看历史.cmd`（或本目录的 `一键看报告.cmd`）。它会自己启动本地服务，然后在「下载」「桌面」「文档」「OneDrive\下载」这些默认位置里找最新的 `bvh_history_backup_*.json`，找不到就打开空白页等你指定。
@@ -96,6 +98,8 @@ History Insights 是一个本地运行的观看历史分析页面。它把导出
 
 JSON/CSV 文件由本机 Web Worker 读取和分析，不会发到服务端。页面静态文件、Apache ECharts 5.5.0 与中文分词库 `segmentit` 2.0.3 一并保存在仓库中，不依赖 CDN；ECharts 的 Apache-2.0 与 segmentit 的 MIT 许可文本分别在 `vendor/echarts.LICENSE`、`vendor/segmentit.LICENSE`。本地服务只绑定 `127.0.0.1`。打开 Bilibili 视频链接只会在用户点击后发生。
 
+整个程序唯一主动外发的请求是「检查更新」：一次匿名 HTTPS GET 到 `api.github.com` 查 `yanguanbai/script` 的最新 Release，只带一个 `User-Agent`，不带任何观看记录、路径或设备标识；结果在 `%APPDATA%\HistoryInsights\update-cache.json` 缓存 6 小时（失败只压 10 分钟）。除此之外不联网。
+
 关闭标签页后页面不会保留导入的历史数据；主题选择保存在当前浏览器的 `localStorage`。
 
 ## 文件职责
@@ -105,5 +109,6 @@ JSON/CSV 文件由本机 Web Worker 读取和分析，不会发到服务端。�
 - `worker.js`：读取文件、后台运行归一化和统计。
 - `analytics.mjs`：字段兼容、去重、分词、关键词与统计口径。
 - `content-domains.mjs`：六个内容域的词表与归类打分函数。
-- `server.mjs`：只提供本地静态文件。
+- `server.mjs`：本地静态文件、读取本机备份、导出长图与 PDF、查更新。
+- `version.mjs`：版本号唯一来源，页面显示的「当前版本」和打包时的版本号都读它。
 - `vendor/`：离线使用的 ECharts、segmentit 文件及许可证。

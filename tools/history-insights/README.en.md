@@ -17,6 +17,8 @@ The installed shortcut launches the local server first (silently, in the backgro
 
 **Upgrading** is just installing again. The installer stops any service still listening on port 4173, rebuilds the whole `app` directory (so stale files from older versions are gone) and updates `version.txt` plus the version shown in *Settings → Apps*. Your own backup folder setting in `%APPDATA%\HistoryInsights\config.json` is left untouched.
 
+**Update check**: a moment after the page opens it asks GitHub once whether a newer release exists and, if so, shows a bar at the top with a *Download installer* link. No network, a blocked GitHub, or a timeout simply means the bar never appears and nothing else changes. The **Check for updates** button in the top bar runs the same check on demand, and *Later* silences that one version until a newer one ships. This only notifies; it never replaces files on its own.
+
 **Run from the repository**
 
 2. Double-click `一键看报告.cmd` in this folder: it starts the server, locates the newest backup, and opens the page with it loaded. To do it by hand, run `node tools/history-insights/server.mjs` instead and click the `读最新备份` button.
@@ -71,6 +73,8 @@ Printing follows the current theme and disables every entrance animation (otherw
 
 JSON/CSV files are read and analyzed by a local Web Worker and are not sent to a server. The page, Apache ECharts 5.5.0, and the `segmentit` 2.0.3 tokenizer are bundled in the repository, so no CDN is needed; the Apache-2.0 and MIT license texts are in `vendor/echarts.LICENSE` and `vendor/segmentit.LICENSE`. The local server binds to `127.0.0.1`. A Bilibili video link is contacted only after the user clicks it.
 
+The only outbound request the program ever makes is the update check: one anonymous HTTPS GET to `api.github.com` for the latest release of `yanguanbai/script`, carrying nothing but a `User-Agent` — no history, paths, or device identifiers. The result is cached for six hours in `%APPDATA%\HistoryInsights\update-cache.json` (ten minutes after a failure). Nothing else goes online.
+
 Imported history is not stored after the page is closed. The theme choice is saved in the browser's `localStorage`.
 
 ## File responsibilities
@@ -80,5 +84,6 @@ Imported history is not stored after the page is closed. The theme choice is sav
 - `worker.js`: local file reading and background normalization/analysis.
 - `analytics.mjs`: field aliases, deduplication, tokenization, keywords, and metric semantics.
 - `content-domains.mjs`: the six-domain vocabulary and scoring function.
-- `server.mjs`: serves local static files only.
+- `server.mjs`: local static files, reading local backups, PNG/PDF export, and the update check.
+- `version.mjs`: the single source of the version number, read by the dashboard and by the packaging script.
 - `vendor/`: offline ECharts and segmentit builds with their licenses.

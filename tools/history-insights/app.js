@@ -15,6 +15,9 @@ const ui = {
   dashboard: $('#dashboard'), activeRange: $('#active-range'),
   personaTag: $('#persona-tag'), personaSummary: $('#persona-summary'),
   search: $('#record-search'), keywordStatus: $('#keyword-status'), clearKeyword: $('#clear-keyword'),
+  updateBar: $('#update-bar'), updateTitle: $('#update-title'), updateDesc: $('#update-desc'),
+  updateDownload: $('#update-download'), updateNotesToggle: $('#update-notes-toggle'),
+  updateNotes: $('#update-notes'), updateLater: $('#update-later'), checkUpdate: $('#check-update'),
   metrics: { videos: $('#metric-videos'), watches: $('#metric-watches'), snapshots: $('#metric-snapshots'), creators: $('#metric-creators') }
 };
 
@@ -1048,7 +1051,7 @@ const offlineMode = location.protocol === 'file:';
 if (offlineMode) {
   const note = $('#offline-note');
   if (note) note.hidden = false;
-  for (const id of ['load-latest', 'pick-dir', 'list-backups', 'export-poster', 'print-report']) {
+  for (const id of ['load-latest', 'pick-dir', 'list-backups', 'export-poster', 'print-report', 'check-update']) {
     const el = $('#' + id);
     if (!el) continue;
     el.disabled = true;
@@ -1057,6 +1060,75 @@ if (offlineMode) {
 }
 // 一进页面就把本机扫到的备份数标出来，多份的时候用户一眼能看到还能挑
 if (!offlineMode) refreshLocalBackups();
+
+/* ------------------------------------------------------------ 版本与更新检查 */
+// 只提示，不自动替换文件：安装包是自解压壳，交给用户重新跑一次 Setup 最稳。
+// 检查失败一律静默，不影响本地分析；手动点「检查更新」才把失败原因说出来。
+const UPDATE_DISMISSED = 'hi-update-dismissed';
+let updateState = null;
+
+async function checkUpdate(manual = false) {
+  if (offlineMode) {
+    if (manual) showStatus('离线打开的单文件版不检查更新，装发行版后才有这一项。', true);
+    return;
+  }
+  if (manual) ui.checkUpdate.disabled = true;
+  try {
+    const response = await fetch(`/update/check${manual ? '?force=1' : ''}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`本地服务返回 ${response.status}`);
+    updateState = await response.json();
+    renderUpdate(manual);
+  } catch (error) {
+    if (manual) showStatus(`检查更新失败：${error.message}。稍后再试，不影响本地分析。`, true);
+  } finally {
+    if (manual) ui.checkUpdate.disabled = false;
+  }
+}
+
+function renderUpdate(manual) {
+  const info = updateState;
+  if (!info) return;
+  if (!info.ok) {
+    ui.updateBar.hidden = true;
+    if (manual) showStatus(`检查更新失败：${info.reason}。稍后再试，不影响本地分析。`, true);
+    return;
+  }
+  if (!info.hasUpdate) {
+    ui.updateBar.hidden = true;
+    if (manual) showStatus(`已是最新版本 ${info.current}。`);
+    return;
+  }
+  // 点过「以后再说」的同一个版本不再自己冒出来，但手动检查仍然显示
+  if (!manual && localStorage.getItem(UPDATE_DISMISSED) === info.latest) return;
+  ui.updateTitle.textContent = `有新版本 ${info.latest}`;
+  ui.updateDesc.textContent = `当前 ${info.current}。装新版会覆盖旧程序文件，你指定的备份目录不受影响。`;
+  ui.updateDownload.href = info.setupUrl || info.url;
+  ui.updateDownload.textContent = info.setupUrl ? '下载安装包' : '打开发布页';
+  const notes = String(info.notes || '').trim();
+  ui.updateNotes.textContent = notes;
+  ui.updateNotesToggle.hidden = !notes;
+  ui.updateNotes.hidden = true;
+  ui.updateNotesToggle.textContent = '更新说明';
+  ui.updateNotesToggle.setAttribute('aria-expanded', 'false');
+  ui.updateBar.hidden = false;
+}
+
+ui.checkUpdate?.addEventListener('click', () => checkUpdate(true));
+ui.updateNotesToggle?.addEventListener('click', () => {
+  const opening = ui.updateNotes.hidden;
+  ui.updateNotes.hidden = !opening;
+  ui.updateNotesToggle.textContent = opening ? '收起说明' : '更新说明';
+  ui.updateNotesToggle.setAttribute('aria-expanded', String(opening));
+});
+ui.updateLater?.addEventListener('click', () => {
+  if (updateState?.latest) localStorage.setItem(UPDATE_DISMISSED, updateState.latest);
+  ui.updateBar.hidden = true;
+  toast('这个版本先跳过；等发了更新的版本还会提示你');
+});
+
+// 首屏稳定后再查，别和备份扫描、首次分析抢时间
+if (!offlineMode) setTimeout(() => checkUpdate(false), 1500);
+
 ui.analyze.addEventListener('click', generate);
 $('#export-poster').addEventListener('click', () => requestExport('png'));
 $('#print-report').addEventListener('click', () => requestExport('pdf'));

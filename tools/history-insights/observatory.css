@@ -291,6 +291,35 @@ body {
 }
 .link-button:hover { color: var(--text-strong); }
 
+/* ---------------------------------------------------------------- 更新提示 */
+/* 只在查出有新版本时出现，是一条可忽略的横条：文案在左，下载/说明/以后再说在右。 */
+.update-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px 18px; flex-wrap: wrap;
+  padding: 12px 16px; border-radius: var(--radius-md);
+  background: var(--amber-soft); border: 1px solid color-mix(in srgb, var(--amber) 32%, transparent);
+}
+.update-copy { flex: 1 1 320px; min-width: 0; }
+.update-copy strong { display: block; font-size: 13.5px; color: var(--text-strong); }
+.update-copy small { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.update-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.update-download {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px;
+  border-radius: var(--radius-sm); font-size: 12px; font-weight: 600; white-space: nowrap;
+  text-decoration: none; color: #07110d; background: var(--accent-bright); border: 1px solid transparent;
+  transition: filter .18s, transform .18s;
+}
+.update-download:hover { filter: brightness(1.08); transform: translateY(-1px); }
+.update-notes {
+  flex: 1 1 100%; margin: 2px 0 0; padding: 10px 12px; max-height: 240px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word;
+  font-family: var(--font-mono); font-size: 11.5px; line-height: 1.7; color: var(--muted);
+  background: var(--panel-solid); border: 1px solid var(--line); border-radius: var(--radius-sm);
+}
+html[data-palette="paper"] .update-bar {
+  border-radius: 3px; background: rgba(161, 92, 29, .08); border-color: rgba(161, 92, 29, .28);
+}
+html[data-palette="paper"] .update-download { border-radius: 3px; color: #fffefa; }
+
 /* ---------------------------------------------------------------- 导入台 */
 .console { padding: 16px 18px 14px; overflow: hidden; }
 
@@ -1082,7 +1111,7 @@ html[data-palette="paper"] .creator-row[aria-pressed="true"] {
   /* 打印只保留内容，交互和装饰全部隐藏，避免出现被裁一半的控件 */
   .topbar, .theme-switch, .ghost-button, .upload-tile, .console-range, .search-field,
   .link-button, .toast, .segmented, .status, .load-progress, .footer, .sparkline,
-  .panel::before, .trust, .console-file { display: none !important; }
+  .update-bar, .panel::before, .trust, .console-file { display: none !important; }
 
   .print-head {
     display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
