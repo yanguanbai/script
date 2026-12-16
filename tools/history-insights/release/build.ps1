@@ -2,7 +2,7 @@
 # 用法（在仓库根目录）：powershell -ExecutionPolicy Bypass -File tools\history-insights\release\build.ps1
 param(
   [switch]$SkipNode,
-  [string]$Version = '1.0.1'
+  [string]$Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,6 +11,16 @@ $root = Split-Path -Parent $here
 $stage = Join-Path $here '.stage'
 $dist = Join-Path $here 'dist'
 $payloadZip = Join-Path $stage 'payload.zip'
+
+# 版本号只认 version.mjs，别在打包脚本里再写一份，否则 exe、version.txt、页面显示会各说各话
+if (-not $Version) {
+  $versionFile = Join-Path $root 'version.mjs'
+  if (-not (Test-Path $versionFile)) { throw '找不到 version.mjs' }
+  $matched = [regex]::Match((Get-Content $versionFile -Raw), "VERSION\s*=\s*'([^']+)'")
+  if (-not $matched.Success) { throw 'version.mjs 里没有 VERSION 定义' }
+  $Version = $matched.Groups[1].Value
+}
+Write-Host ('版本：' + $Version)
 
 Write-Host '1/5 生成单文件网页'
 Push-Location $root
@@ -24,7 +34,7 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'app\server') | Out-Null
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 Copy-Item (Join-Path $root '观看报告.html') (Join-Path $stage 'app\观看报告.html')
-$serverFiles = @('index.html', 'observatory.css', 'app.js', 'worker.js', 'analytics.mjs', 'content-domains.mjs', 'server.mjs', 'exporter.mjs', 'README.md')
+$serverFiles = @('index.html', 'observatory.css', 'app.js', 'worker.js', 'analytics.mjs', 'content-domains.mjs', 'server.mjs', 'exporter.mjs', 'version.mjs', 'README.md')
 foreach ($name in $serverFiles) {
   if (Test-Path (Join-Path $root $name)) { Copy-Item (Join-Path $root $name) (Join-Path $stage 'app\server') }
 }

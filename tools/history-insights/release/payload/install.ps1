@@ -4,7 +4,7 @@
 param(
   [string]$Source = $PSScriptRoot,
   [string]$Dir = '',
-  [string]$Version = '1.0.1',
+  [string]$Version = '1.0.2',
   [switch]$NoShortcut,
   [switch]$NoLaunch,
   [switch]$NoAsk

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { renderPng, renderPdf } from './exporter.mjs';
+import { VERSION, REPO } from './version.mjs';
 
 const root = resolve(fileURLToPath(new URL('.', import.meta.url)));
 const exportDir = join(root, '.export-tmp');
@@ -15,6 +16,12 @@ const execFileAsync = promisify(execFile);
 
 const configDir = process.env.APPDATA ? join(process.env.APPDATA, 'HistoryInsights') : join(root, '.config');
 const configFile = join(configDir, 'config.json');
+// 更新检查结果落盘缓存：成功 6 小时内不再打 GitHub，失败只压 10 分钟，别把一次断网缓存成大半天。
+const updateCacheFile = join(configDir, 'update-cache.json');
+const UPDATE_OK_TTL = 6 * 60 * 60 * 1000;
+const UPDATE_FAIL_TTL = 10 * 60 * 1000;
+const releasesApi = `https://api.github.com/repos/${REPO}/releases/latest`;
+const releasePage = `https://github.com/${REPO}/releases`;
 const backupPatterns = [/^bvh_history_backup.*\.json$/i, /^.*history.*\.json$/i];
 
 // 浏览器自己设的下载目录：Chromium 系记在 User Data\<Profile>\Preferences 的 download.default_directory，
@@ -122,6 +129,92 @@ async function backupDirs() {
   const { backupDir } = await readConfig();
   const saved = typeof backupDir === 'string' ? backupDir.trim() : '';
   return [...new Set([saved, ...defaultBackupDirs()].filter(Boolean))];
+}
+
+/* ------------------------------------------------------------ 版本与更新检查 */
+// 版本号只认 version.mjs；这里把 'v1.0.2'、'1.0.2-beta' 都拆成数字段比较，避免字符串比大小出错。
+function versionParts(value) {
+  return String(value || '').replace(/^v/i, '').split(/[.\-+_]/).map(part => Number.parseInt(part, 10) || 0);
+}
+
+function compareVersion(left, right) {
+  const a = versionParts(left);
+  const b = versionParts(right);
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i += 1) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+// 查最新 Release。这是本项目唯一的外发请求：一次匿名 HTTPS GET，
+// 不带备份内容、不带设备标识，只为拿 tag 和资产下载地址。
+async function fetchLatestRelease() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(releasesApi, {
+      headers: { 'User-Agent': `HistoryInsights/${VERSION}`, Accept: 'application/vnd.github+json' },
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error(res.status === 404 ? '仓库还没有发布版本' : `GitHub 返回 ${res.status}`);
+    const data = await res.json();
+    const tag = String(data.tag_name || '').replace(/^v/i, '').trim();
+    if (!tag) throw new Error('最新 Release 里没有版本号');
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const assetUrl = suffix => {
+      const hit = assets.find(item => String(item.name || '').toLowerCase().endsWith(suffix));
+      return hit ? String(hit.browser_download_url || '') : '';
+    };
+    return {
+      latest: tag,
+      // 更新说明只留前 4000 字，足够看修了什么，不至于让页面拉一屏
+      notes: String(data.body || '').slice(0, 4000),
+      url: String(data.html_url || releasePage),
+      setupUrl: assetUrl('-setup.exe'),
+      portableUrl: assetUrl('-portable.zip')
+    };
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('请求 GitHub 超时');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function updatePayload(state) {
+  const latest = state.ok ? String(state.latest || '') : '';
+  return {
+    ok: !!state.ok,
+    current: VERSION,
+    latest,
+    hasUpdate: !!state.ok && compareVersion(latest, VERSION) > 0,
+    notes: state.notes || '',
+    url: state.url || releasePage,
+    setupUrl: state.setupUrl || '',
+    portableUrl: state.portableUrl || '',
+    checkedAt: Number(state.checkedAt) || 0,
+    ...(state.ok ? {} : { reason: state.reason || '网络不通' })
+  };
+}
+
+async function checkUpdate(force = false) {
+  const cached = await readFile(updateCacheFile, 'utf8').then(text => JSON.parse(text)).catch(() => null);
+  const age = cached ? Date.now() - (Number(cached.checkedAt) || 0) : Infinity;
+  const ttl = cached && cached.ok ? UPDATE_OK_TTL : UPDATE_FAIL_TTL;
+  if (!force && cached && age >= 0 && age < ttl) return updatePayload(cached);
+
+  let fresh;
+  try {
+    fresh = { ok: true, ...(await fetchLatestRelease()), checkedAt: Date.now() };
+  } catch (error) {
+    fresh = { ok: false, reason: error.message || '网络不通', checkedAt: Date.now() };
+  }
+  await mkdir(configDir, { recursive: true }).catch(() => {});
+  await writeFile(updateCacheFile, JSON.stringify(fresh, null, 2), 'utf8').catch(() => {});
+  return updatePayload(fresh);
 }
 
 // 让用户选一个长期存放备份的文件夹，路径记进配置，下次自动用这个目录。
@@ -391,6 +484,15 @@ const server = createServer(async (request, response) => {
       response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       response.end(await readFile(file));
     } catch { response.writeHead(404).end('Not found'); }
+    return;
+  }
+
+  // 查一下 GitHub 上有没有更新的正式版。默认走缓存（6 小时），force=1 强制重查。
+  if (pathname === '/update/check') {
+    const here = new URL(request.url, 'http://localhost');
+    const result = await checkUpdate(here.searchParams.get('force') === '1');
+    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    response.end(JSON.stringify(result));
     return;
   }
 
