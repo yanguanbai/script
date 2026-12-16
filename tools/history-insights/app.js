@@ -1069,33 +1069,42 @@ let updateState = null;
 
 async function checkUpdate(manual = false) {
   if (offlineMode) {
-    if (manual) showStatus('离线打开的单文件版不检查更新，装发行版后才有这一项。', true);
+    if (manual) toast('离线打开的单文件版不检查更新，装发行版后才有这一项');
     return;
   }
-  if (manual) ui.checkUpdate.disabled = true;
+  // 手动检查一定要有反馈：按钮自己先说明「在查」，结果再用浮层说，不必让人滚回导入台看状态行
+  if (manual) {
+    ui.checkUpdate.disabled = true;
+    ui.checkUpdate.textContent = '检查中…';
+  }
   try {
     const response = await fetch(`/update/check${manual ? '?force=1' : ''}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(`本地服务返回 ${response.status}`);
     updateState = await response.json();
     renderUpdate(manual);
   } catch (error) {
-    if (manual) showStatus(`检查更新失败：${error.message}。稍后再试，不影响本地分析。`, true);
+    if (manual) toast(`检查更新失败：${error.message}`);
   } finally {
-    if (manual) ui.checkUpdate.disabled = false;
+    if (manual) {
+      ui.checkUpdate.disabled = false;
+      ui.checkUpdate.textContent = '检查更新';
+    }
   }
 }
 
 function renderUpdate(manual) {
   const info = updateState;
   if (!info) return;
+  // 无论查没查到新版，都让鼠标停在按钮上能看到自己是哪一版
+  if (info.current) ui.checkUpdate.title = `检查更新（当前 ${info.current}）`;
   if (!info.ok) {
     ui.updateBar.hidden = true;
-    if (manual) showStatus(`检查更新失败：${info.reason}。稍后再试，不影响本地分析。`, true);
+    if (manual) toast(`检查更新失败：${info.reason}，不影响本地分析`);
     return;
   }
   if (!info.hasUpdate) {
     ui.updateBar.hidden = true;
-    if (manual) showStatus(`已是最新版本 ${info.current}。`);
+    if (manual) toast(`已是最新版本 ${info.current}`);
     return;
   }
   // 点过「以后再说」的同一个版本不再自己冒出来，但手动检查仍然显示
@@ -1111,6 +1120,7 @@ function renderUpdate(manual) {
   ui.updateNotesToggle.textContent = '更新说明';
   ui.updateNotesToggle.setAttribute('aria-expanded', 'false');
   ui.updateBar.hidden = false;
+  if (manual) toast(`发现新版本 ${info.latest}，已显示在页面顶部`);
 }
 
 ui.checkUpdate?.addEventListener('click', () => checkUpdate(true));
