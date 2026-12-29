@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.5
+// @version      5.15.6
 // @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -341,6 +341,10 @@
         SEARCH_DEBOUNCE: 300,
         SHORT_WATCH_EXPIRE_DAY: 7,
         SHORT_WATCH_MAX_POS_SEC: 5,
+        // 点击记录打开视频时续播的最小秒数：低于这段当作"刚开头"，续播没有意义。
+        RESUME_MIN_POS_SEC: 5,
+        // 最近进度达到这个百分比就视为已看完，不再带 t 参数，否则点进去立刻结束。
+        RESUME_SKIP_PROGRESS: 95,
         AUTO_SYNC_DEBOUNCE: 1200,
         HISTORY_SYNC_PAGES: 30,
         // 连续观看判定：官方历史卡片在该间隔内持续更新、且进度向前推进时，
@@ -912,13 +916,41 @@
             }
             return null;
         },
+        // 从快照里挑"续播秒数"：取最新一条快照的 pos。
+        // 边界口径：已看完（completed 或最近进度 ≥ RESUME_SKIP_PROGRESS）不续播；
+        // 位置缺失（官方历史同步的老记录只有百分比、pos 为 null）或太靠前时也不续播，
+        // 调用方拿到 null 就退回原始行为（从头播），绝不按百分比瞎猜秒数。
+        pickResumeSecond(snapshots) {
+            if (!Array.isArray(snapshots) || !snapshots.length) return null;
+            let latest = null;
+            for (const snap of snapshots) {
+                if (!snap) continue;
+                if (!latest || Number(snap.ts || 0) >= Number(latest.ts || 0)) latest = snap;
+            }
+            if (!latest || latest.completed === true) return null;
+            const posNum = latest.pos === null || latest.pos === undefined || latest.pos === '' ? NaN : Number(latest.pos);
+            if (!Number.isFinite(posNum) || posNum < CONFIG.RESUME_MIN_POS_SEC) return null;
+            const progressNum = parseFloat(String(latest.progress == null ? '' : latest.progress));
+            if (Number.isFinite(progressNum) && progressNum >= CONFIG.RESUME_SKIP_PROGRESS) return null;
+            return Math.floor(posNum);
+        },
         // 根据记录键生成对应的视频、番剧或直播地址。
-        buildUrl(key) {
+        // startSeconds 有效时追加 B 站原生的 t 参数，打开即跳到上次看到的位置。
+        buildUrl(key, options = {}) {
             const value = String(key || '');
-            if (this.isBangumiKey(value)) return `https://www.bilibili.com/bangumi/play/${value}`;
+            const rawStart = Number(options.startSeconds);
+            const resumeQuery = Number.isFinite(rawStart) && rawStart > 0 ? `t=${Math.floor(rawStart)}` : '';
+            if (this.isBangumiKey(value)) return this.withQuery(`https://www.bilibili.com/bangumi/play/${value}`, resumeQuery);
+            // 直播没有"看到第几秒"的概念，不续播。
             if (this.isLiveKey(value)) return `https://live.bilibili.com/${value.slice(4)}`;
             const bv = value.match(/BV[a-zA-Z0-9]+/);
-            return bv ? `https://www.bilibili.com/video/${value}` : '';
+            if (!bv) return '';
+            return this.withQuery(`https://www.bilibili.com/video/${value}`, resumeQuery);
+        },
+        // 分 P 键自带 ?p=N，追加参数要用 & 而不是再补一个 ?。
+        withQuery(url, query) {
+            if (!query) return url;
+            return `${url}${url.includes('?') ? '&' : '?'}${query}`;
         }
     };
 
@@ -7616,7 +7648,7 @@
         },
 
         // 在查询结果上右键，使用与脚本其他面板一致的粉色玻璃拟态菜单。
-        _bindRecordContextMenu(li, key, collectionContext = null, coldDatabaseId = '') {
+        _bindRecordContextMenu(li, key, collectionContext = null, coldDatabaseId = '', resumeSecond = null) {
             const coldDatabaseIds = [...new Set((Array.isArray(coldDatabaseId) ? coldDatabaseId : [coldDatabaseId]).filter(Boolean))];
             li.addEventListener('contextmenu', event => {
                 if (!RecordKey.isRecordKey(key)) return;
@@ -7653,6 +7685,13 @@
                     button.addEventListener('click', () => { closeMenu(); action(); });
                     menu.appendChild(button);
                 };
+                // 默认点击是续播；想从头看就走这一项，免得被强制跳转。
+                if (Number(resumeSecond) > 0) {
+                    makeButton('从头播放', () => {
+                        const url = RecordKey.buildUrl(key);
+                        if (url) window.open(url, '_blank');
+                    });
+                }
                 makeButton('调整观看次数', async () => {
                     let rec;
                     if (coldDatabaseIds.length) {
@@ -8164,10 +8203,12 @@
                         <div class="bvh-part-snapshots"><div class="bvh-part-section-title">观看快照</div>${snapshotMarkup}</div>
                     </div>
                 `;
+                // 续播秒数取自该分集自己的快照；拿不到就是 null，退回从头播。
+                const partResumeSecond = RecordKey.pickResumeSecond(part.snapshots);
                 row.addEventListener('click', event => {
                     if (event.target.closest('.bvh-part-detail-toggle, .bvh-part-details')) return;
                     event.stopPropagation();
-                    const url = RecordKey.buildUrl(displayPartKey);
+                    const url = RecordKey.buildUrl(displayPartKey, { startSeconds: partResumeSecond });
                     if (url) window.open(url, '_blank');
                 });
                 const detailToggle = row.querySelector('.bvh-part-detail-toggle');
@@ -8179,11 +8220,11 @@
                     detailToggle.textContent = detailBox.hidden ? '详情⌄' : '收起⌃';
                     row.classList.toggle('is-detail-open', !detailBox.hidden);
                 });
-                this._bindRecordContextMenu(row, part.key, {
+                        this._bindRecordContextMenu(row, part.key, {
                     containerKey: part.containerKey,
                     partKey: part.key,
                     partNumber: part.partNumber
-                }, part._coldDatabaseIds || part._coldDatabaseId || '');
+                }, part._coldDatabaseIds || part._coldDatabaseId || '', partResumeSecond);
                 rowParent.appendChild(row);
             }
             li.appendChild(children);
@@ -8262,10 +8303,10 @@
                 <br/><small>观看时间：${escapeHtml(snap.watchTimeStr)}</small>
             `;
             li.onclick = () => {
-                const url = RecordKey.buildUrl(snap.bvKey);
+                const url = RecordKey.buildUrl(snap.bvKey, { startSeconds: RecordKey.pickResumeSecond([snap]) });
                 if (url) window.open(url, '_blank');
             };
-            this._bindRecordContextMenu(li, snap.bvKey);
+            this._bindRecordContextMenu(li, snap.bvKey, null, '', RecordKey.pickResumeSecond([snap]));
             return li;
         },
 
@@ -8286,11 +8327,12 @@
                 <br/><small>UP：${escapeHtml(it.authorName || '作者未知')}</small>
                 <br/><small>最近${escapeHtml(CONFIG.MAX_RECORD_COUNT)}次快照：${escapeHtml(snapshotText || '暂无快照')}</small>
             `;
+            const resumeSecond = RecordKey.pickResumeSecond(it.snapshots);
             li.onclick = () => {
-                const url = RecordKey.buildUrl(it.key);
+                const url = RecordKey.buildUrl(it.key, { startSeconds: resumeSecond });
                 if (url) window.open(url, '_blank');
             };
-            this._bindRecordContextMenu(li, it.key, null, it._coldDatabaseIds || it._coldDatabaseId || '');
+            this._bindRecordContextMenu(li, it.key, null, it._coldDatabaseIds || it._coldDatabaseId || '', resumeSecond);
             return li;
         },
 

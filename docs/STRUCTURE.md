@@ -173,6 +173,15 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 - 写入点已全部改接：`_mergePartIntoContainer`（播放页/同步入口）、`_mergeEpisodeIntoSeason`（系列名）、扫描迁移的两处（`containerTitleFillOnly` 按 video 级）、番剧季名修复（official/collection）、两条“补空”逻辑（补空按 video / collection）。
 - 可信度来源：`collectPlaylistInfo` 返回 `collectionTitleVerified`（只有 headerLink 的 `title` 属性才为 true），`applyCollectionInfo` 把这个标记同时写到 `record.collectionTitleVerified` 与 `upsertRecord` 的 `containerTitleVerified`。
 
+### 点击记录打开视频的续播（5.15.6 起）
+
+列表里点记录打开视频，默认跳到上次看到的位置，靠链接参数实现，不靠进页面后调播放器。
+
+- 参数：`RecordKey.buildUrl(key, { startSeconds })`，普通视频追加 `?t=180`；分 P 键本身是 `BVxxx?p=3`，末尾已带 `?`，`withQuery` 改用 `&t=180`，`p` 与 `t` 同时生效。番剧 `bangumi/play/epNNN` 同样处理；直播没有秒数概念，不追加。不传 `startSeconds` 时行为与旧版完全一致。
+- 秒数来源：`RecordKey.pickResumeSecond(snapshots)` 取 `ts` 最大那条快照的 `pos`（播放页采集的精确秒）。记录级 `lastProgress` 只有百分比、没有时长，无法反推秒数，因此不参与。
+- 不续播的四种情况：该快照 `completed === true`；最近进度 ≥ `RESUME_SKIP_PROGRESS`(95%)，避免点进去立刻结束；`pos` 为 null（官方历史同步的老记录只有百分比）；`pos < RESUME_MIN_POS_SEC`(5 秒)，当作刚开头。
+- 入口：分集行、最近快照行、记录行（冷库搜索结果走同一个渲染函数）三处都传续播秒数。右键菜单在可续播时多出「从头播放」，用于想重看的场景。
+
 ### 主题配色的读取与镜像（5.15.5 起）
 
 主题色由 `document.documentElement` 上的 `--bvh-theme-*` 内联变量提供，CSS 里另有默认粉色兜底。

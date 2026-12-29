@@ -163,6 +163,30 @@ assert.equal(pickThemeSettings(null, themeStateBlue), themeStateBlue, '油猴首
 assert.equal(pickThemeSettings(null, { version: 2, activePreset: 'blue', themes: {} }), null, '旧结构镜像不当作有效设置');
 assert.equal(pickThemeSettings(undefined, undefined), null, '两边都没有时由上层落到默认粉');
 
+// 5.15.6：点击记录打开视频要续播到上次位置，用 B 站原生 t 参数；边界口径见 RecordKey.pickResumeSecond。
+const recordKey = ctx.bvhTest.RecordKey;
+assert.equal(recordKey.buildUrl('BV1xx411c7mD'), 'https://www.bilibili.com/video/BV1xx411c7mD',
+  '没有续播秒数时仍拼裸链接');
+assert.equal(recordKey.buildUrl('BV1xx411c7mD', { startSeconds: 90 }), 'https://www.bilibili.com/video/BV1xx411c7mD?t=90',
+  '普通视频追加 ?t=');
+assert.equal(recordKey.buildUrl('BV1xx411c7mD?p=3', { startSeconds: 90 }), 'https://www.bilibili.com/video/BV1xx411c7mD?p=3&t=90',
+  '分 P 键自带 ? 时用 & 追加，p 与 t 同时生效');
+assert.equal(recordKey.buildUrl('ep1234', { startSeconds: 90 }), 'https://www.bilibili.com/bangumi/play/ep1234?t=90',
+  '番剧单集也带 t');
+assert.equal(recordKey.buildUrl('live12345', { startSeconds: 90 }), 'https://live.bilibili.com/12345',
+  '直播没有秒数概念，不续播');
+assert.equal(recordKey.buildUrl('BV1xx411c7mD', { startSeconds: 0 }), 'https://www.bilibili.com/video/BV1xx411c7mD',
+  '0 秒不当作续播');
+assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 120, progress: '30%' }]), 120, '有精确秒数就续播');
+assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 60, progress: '20%' }, { ts: 2, pos: 300, progress: '70%' }]), 300,
+  '取最新一条快照的位置');
+assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: null, progress: '40%' }]), null,
+  '只有百分比、没有秒数时不续播，不按百分比猜');
+assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 200, progress: '99%' }]), null, '接近看完不续播');
+assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 10, progress: '5%', completed: true }]), null, '已看完快照不续播');
+assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 2, progress: '1%' }]), null, '刚开头几秒不续播');
+assert.equal(recordKey.pickResumeSecond([]), null, '没有快照就不续播');
+
 const hotSearchFixture = { sortedKeys: ['BVHOT12345'], itemsByKey: {
   BVHOT12345: { key: 'BVHOT12345', title: '热层命中视频', authorName: '测试作者', snapshots: [], lastProgress: '0%', watchCount: 1 }
 } };
