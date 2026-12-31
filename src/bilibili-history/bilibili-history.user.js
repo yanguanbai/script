@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.23
+// @version      5.16.24
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -2927,9 +2927,12 @@
                         for (const item of items) itemsByKey[item.key] = item;
                     }
                 }
+                const hadPending = this._pendingChanges.size > 0;
                 this._pendingChanges.clear();
                 this._building = false;
                 this._rebuild(itemsByKey, true, hotSnapshots);
+                // 重建期间攒下的真实变更也算一次数据变化（只是重建本身不算）。
+                if (hadPending) this._version = (this._version || 0) + 1;
                 // 索引第一次建好：主动补画一次（不静默）。用户打开面板后看到的是
                 // 独立快照缓存里的"最近几条"，这里把完整列表补上；位置停在顶部，符合首次加载。
                 refreshOpenHistoryLists(true);
@@ -2948,6 +2951,9 @@
             }
             if (!this._index) return;
             this._dirtyKeys.add(key);
+            // 数据版本号（5.16.24）：只在"记录内容真的变了"时递增，
+            // 用来判断前台列表要不要点亮"有新记录"，索引重建、空跑刷新都不算。
+            this._version = (this._version || 0) + 1;
             // 先删除该 key 对应的全部索引条目（含容器展开的分集条目）。
             const removeMatching = () => {
                 const ibk = this._index.itemsByKey;
@@ -3014,6 +3020,22 @@
     // UI 挂载/重建后补一次按钮状态（按钮是后加的，有新记录未展示可能先于它出现）。
     function refreshHistoryNewBadge() { syncRefreshNewBadge(); }
 
+    // 列表当前展示的是"哪个数据版本"（5.16.24）。只有存储里的版本比它新，才值得点亮提示。
+    // 索引重建、空跑刷新、重复的 quiet 通知都不会改变版本，所以不会再出现"数据没变却一直亮着点"。
+    let historyShownVersion = 0;
+    function currentDataVersion() {
+        try { return Number(HistoryViewIndex._version) || 0; } catch (_) { return 0; }
+    }
+    // 列表刚画完（或即将按最新数据重画）：记为"已展示最新版本"，并清提示。
+    function markHistoryListFresh() {
+        historyShownVersion = currentDataVersion();
+        setHistoryHasNewData(false);
+    }
+    // 后台来源：只有版本比已展示的新才点亮。
+    function markHistoryHasNewDataIfChanged() {
+        if (currentDataVersion() !== historyShownVersion) setHistoryHasNewData(true);
+    }
+
     // 只刷新当前已经打开的历史列表，并保留用户正在输入的搜索条件。
     // 默认保留滚动位置：这类刷新的来源几乎都是"后台又写进来一条记录"，
     // 用户此刻正在往下翻，把列表拉回顶部等于打断浏览。要真正回到顶部（换筛选、清空搜索）
@@ -3026,9 +3048,10 @@
     function refreshOpenHistoryLists(preserveScroll = true, opts) {
         const quiet = !!(opts && opts.quiet);
         // 批量任务进行中：不重建列表，只记一笔，任务结束后统一刷。
-        if (listRefreshHold) { listRefreshPending = true; setHistoryHasNewData(true); return; }
-        if (quiet) { setHistoryHasNewData(true); return; }
-        setHistoryHasNewData(false);
+        if (listRefreshHold) { listRefreshPending = true; markHistoryHasNewDataIfChanged(); return; }
+        // 后台来源：数据版本没变就什么都不做（不亮提示、不重画）。
+        if (quiet) { markHistoryHasNewDataIfChanged(); return; }
+        markHistoryListFresh();
         const pagePanel = document.getElementById('bvh-history-page-panel');
         if (pagePanel && pagePanel.classList.contains('bvh-hp-show')) {
             const listDom = document.getElementById('bvh-hp-list');
@@ -8437,6 +8460,9 @@
                 ? options.preserveScrollTop
                 : null;
             const useMask = preserveScrollTop != null;
+            // 本次渲染读到的是"哪个数据版本"，画完时按它标记已展示（5.16.24）。
+            // 必须在这里取值：flush 在 rAF 里跑，晚于本函数实际执行位置声明会踩 TDZ。
+            const startDataVersion = (typeof currentDataVersion === 'function') ? currentDataVersion() : 0;
 
             if (useMask) listDom.classList.add('bvh-list-rendering');
             listDom.replaceChildren();
@@ -8603,6 +8629,12 @@
                     }
                     if (typeof options.onBatch === 'function') options.onBatch();
                     observeCovers(listDom);
+                    // 这批画的是 startDataVersion 时的数据：把它记为"已展示"，
+                    // 期间后台又写进来的（版本更大）才会继续点亮刷新提示。
+                    try {
+                        historyShownVersion = startDataVersion;
+                        markHistoryHasNewDataIfChanged();
+                    } catch (_) { /* 忽略 */ }
                     if (typeof options.onFinish === 'function') options.onFinish();
                     release();
                     return;
@@ -10761,10 +10793,11 @@
             // 但页面未整页刷新前不再用后续 DOM 扫描结果替换这批 official 候选。
             HistoryViewIndex.pinOfficialSnapshotsFromHistoryCards(cardDataList, nowTs);
 
-            // 同步结束不重画列表（5.16.22 用户要求）：在官方历史页翻页会反复触发自动同步，
+            // 同步结束不重画列表（5.16.22）：在官方历史页翻页会反复触发自动同步，
             // 每同步完就整表重画一次，用户正看的列表就被顶掉一次。
-            // 记录已经落库，这里只点亮「刷新」按钮，什么时候看由用户决定。
-            try { setHistoryHasNewData(true); } catch (_) { /* 忽略 */ }
+            // 记录已落库；只有"这次同步真的改了数据（版本变了）"才点亮刷新提示（5.16.24），
+            // 空跑一次同步不会亮红点。
+            try { markHistoryHasNewDataIfChanged(); } catch (_) { /* 忽略 */ }
 
             return summary;
         },

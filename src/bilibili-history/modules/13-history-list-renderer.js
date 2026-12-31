@@ -464,6 +464,9 @@
                 ? options.preserveScrollTop
                 : null;
             const useMask = preserveScrollTop != null;
+            // 本次渲染读到的是"哪个数据版本"，画完时按它标记已展示（5.16.24）。
+            // 必须在这里取值：flush 在 rAF 里跑，晚于本函数实际执行位置声明会踩 TDZ。
+            const startDataVersion = (typeof currentDataVersion === 'function') ? currentDataVersion() : 0;
 
             if (useMask) listDom.classList.add('bvh-list-rendering');
             listDom.replaceChildren();
@@ -630,6 +633,12 @@
                     }
                     if (typeof options.onBatch === 'function') options.onBatch();
                     observeCovers(listDom);
+                    // 这批画的是 startDataVersion 时的数据：把它记为"已展示"，
+                    // 期间后台又写进来的（版本更大）才会继续点亮刷新提示。
+                    try {
+                        historyShownVersion = startDataVersion;
+                        markHistoryHasNewDataIfChanged();
+                    } catch (_) { /* 忽略 */ }
                     if (typeof options.onFinish === 'function') options.onFinish();
                     release();
                     return;
