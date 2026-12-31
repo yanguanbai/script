@@ -1,5 +1,6 @@
 import { Segment, useDefault } from './vendor/segmentit.mjs';
-import { DOMAINS, classifyContent, domainFromMediaType, domainForRecord } from './content-domains.mjs';
+import { DOMAINS, classifyContent, classifyTags, domainById, domainFromMediaType, domainForRecord } from './content-domains.mjs';
+import { regionDomainOf } from './region-domains.mjs';
 
 const STOP_WORDS = new Set([
   '的', '了', '是', '在', '和', '与', '或', '就', '都', '而', '被', '把', '让', '为', '有', '有的', '一个', '这个', '那个', '这些', '那些', '什么', '为什么', '怎么', '怎样', '如何', '哪种', '什么样', '怎么样',
@@ -135,6 +136,10 @@ function normalizeRecord(raw, key, parent = {}) {
     // 封面（5.16.0）：脚本只存链接。分集自己的封面优先，没有就用容器的。
     // 老备份没有这个字段，取到空串；渲染端据此不画图，布局与以前一致。
     pic: String(first(record, ['pic', 'cover'], first(parent, ['pic', 'cover'], ''))),
+    // 平台分区（2.1）：脚本补全后写入 mediaTid / mediaRegion，老备份没有这两个字段，
+    // 取到 0 与空串，判定时自然跳过。
+    mediaTid: number(first(record, ['mediaTid', 'media_tid'], first(parent, ['mediaTid', 'media_tid'], 0))),
+    mediaRegion: String(first(record, ['mediaRegion', 'media_region'], first(parent, ['mediaRegion', 'media_region'], ''))),
     snapshots: normalizedSnapshots
   };
 }
@@ -276,16 +281,92 @@ export function keywordsFor(record, limit = 8) {
   return unique;
 }
 
+// 分区号的外部查询入口：由服务端启动时注入本地分区缓存（BV → tid）。
+// 默认返回 0，此时只认记录自带的分区字段，纯函数调用与测试不受影响。
+let regionLookup = () => 0;
+export function setRegionLookup(fn) {
+  regionLookup = typeof fn === 'function' ? fn : () => 0;
+}
+
+// 分区优先于文本推断，但泛分区除外：泛分区的内容跨度太大，只当兜底用。
+// 返回 { id, generic } 或 null；缓存（BV → tid）与记录自带字段都走同一条路。
+function regionInfoOf(record) {
+  const own = regionDomainOf({ tid: record.mediaTid, region: record.mediaRegion });
+  if (own) return own;
+  const cached = Number(regionLookup(record.key)) || 0;
+  return cached ? regionDomainOf({ tid: cached }) : null;
+}
+
+// 平台标签：记录自带的与缓存补齐的合并去重。标签是发布者逐条标注的内容描述，
+// 在判定链里排在最前，优先于分区与标题。
+let tagLookup = () => null;
+export function setTagLookup(fn) {
+  tagLookup = typeof fn === 'function' ? fn : () => null;
+}
+
+function tagsOf(record) {
+  const own = Array.isArray(record.tags) ? record.tags : [];
+  const cached = tagLookup(record.key);
+  const extra = Array.isArray(cached) ? cached : [];
+  const merged = [...own, ...extra].map(item => String(item || '').trim()).filter(Boolean);
+  return merged.length ? [...new Set(merged)] : [];
+}
+
 /** 给记录补上关键词与内容域；导入时算一次，后续时间筛选直接复用。 */
 export function enrichRecord(record) {
   if (!Array.isArray(record.keywords)) record.keywords = keywordsFor(record);
   if (record.domain === undefined) {
-    const text = [record.title, record.subtitle, record.collectionTitle, ...(record.tags || [])].filter(Boolean).join(' ');
-    const domain = domainForRecord({ text, mediaType: record.mediaType });
+    const tags = tagsOf(record);
+    const tagged = tags.length ? classifyTags(tags) : null;
+    const region = regionInfoOf(record);
+    const text = [record.title, record.subtitle, record.collectionTitle, ...tags].filter(Boolean).join(' ');
+    let domain = null;
+    // 判定顺序：平台标签 > 具体分区 > 标题与媒体类型 > 泛分区兜底。
+    // 标签由发布者逐条标注，实测可获取率与准确率都高于分区（分区可由上传者随手选择）。
+    if (tagged) domain = { ...tagged, source: 'tag' };
+    if (!domain && region && !region.generic) { domain = domainById(region.id); if (domain) domain = { ...domain, source: 'region' }; }
+    if (!domain) domain = domainForRecord({ text, mediaType: record.mediaType, author: record.author || record.authorName });
+    if (!domain && region) { domain = domainById(region.id); if (domain) domain = { ...domain, source: 'region' }; }
     record.domain = domain ? domain.id : null;
     record.domainName = domain ? domain.name : '';
+    record.domainSource = domain ? domain.source : '';
   }
   return record;
+}
+
+// 作者画像：同一创作者发布内容的领域通常稳定。对标题与作者名都无法判定的记录，
+// 若该作者已归类记录达到样本下限且单一领域占比达到阈值，则按该领域补齐。
+const AUTHOR_PROFILE_MIN_RECORDS = 3;
+const AUTHOR_PROFILE_MIN_RATIO = 0.6;
+
+function applyAuthorProfiles(records) {
+  const counts = new Map();
+  for (const record of records) {
+    const author = String(record.author || record.authorName || '').trim();
+    if (!author || !record.domain) continue;
+    if (!counts.has(author)) counts.set(author, new Map());
+    const perDomain = counts.get(author);
+    perDomain.set(record.domain, (perDomain.get(record.domain) || 0) + 1);
+  }
+
+  const resolved = new Map();
+  for (const [author, perDomain] of counts) {
+    const total = [...perDomain.values()].reduce((sum, value) => sum + value, 0);
+    if (total < AUTHOR_PROFILE_MIN_RECORDS) continue;
+    const [id, count] = [...perDomain.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (count / total >= AUTHOR_PROFILE_MIN_RATIO) resolved.set(author, id);
+  }
+  if (!resolved.size) return;
+
+  for (const record of records) {
+    if (record.domain) continue;
+    const id = resolved.get(String(record.author || record.authorName || '').trim());
+    const domain = id ? domainById(id) : null;
+    if (!domain) continue;
+    record.domain = domain.id;
+    record.domainName = domain.name;
+    record.domainSource = 'authorProfile';
+  }
 }
 
 export function loadHistory(text, filename = '', onProgress = () => {}) {
@@ -299,6 +380,7 @@ export function loadHistory(text, filename = '', onProgress = () => {}) {
   }
   if (!records.length) throw new Error('文件中没有可分析的记录。');
   for (const record of records) enrichRecord(record);
+  applyAuthorProfiles(records);
   let min = Infinity, max = 0;
   for (const record of records) for (const value of [record.lastTs, ...record.snapshots.map(item => timestamp(item.ts))]) if (value) { min = Math.min(min, value); max = Math.max(max, value); }
   return { records, range: max ? { min, max } : { min: 0, max: 0 } };
@@ -309,6 +391,7 @@ export function mergeHistories(parts) {
   for (const part of parts) all.push(...part.records);
   const records = uniqueRecords(all);
   for (const record of records) enrichRecord(record);
+  applyAuthorProfiles(records);
   let min = Infinity, max = 0;
   for (const record of records) for (const value of [record.lastTs, ...record.snapshots.map(item => timestamp(item.ts))]) if (value) { min = Math.min(min, value); max = Math.max(max, value); }
   return { records, range: max ? { min, max } : { min: 0, max: 0 }, duplicates: all.length - records.length };
@@ -340,6 +423,9 @@ export function analyze(records, start = 0, end = Infinity) {
   let earliest = null;
   let topReplay = null;
   let unclassified = 0;
+  // 判定依据的分布：分区（平台事实）、关键词、媒体类型、作者名、作者画像、相似标题。
+  // 覆盖率只是分母口径，来源分布才说明这个结论有多少是可核验的事实。
+  const domainSources = {};
   let nightSnapshots = 0;
   let timedSnapshots = 0;
 
@@ -352,9 +438,9 @@ export function analyze(records, start = 0, end = Infinity) {
       term.watches += Math.max(0, record.count);
       terms.set(word, term);
     }
-    const domainId = record.domain !== undefined ? record.domain : (domainForRecord({ text: [record.title, record.subtitle, record.collectionTitle, ...(record.tags || [])].filter(Boolean).join(' '), mediaType: record.mediaType })?.id ?? null);
+    const domainId = record.domain !== undefined ? record.domain : (domainForRecord({ text: [record.title, record.subtitle, record.collectionTitle, ...(record.tags || [])].filter(Boolean).join(' '), mediaType: record.mediaType, author: record.author || record.authorName })?.id ?? null);
     const row = domainRows.get(domainId);
-    if (row) { row.videos++; row.watches += Math.max(0, record.count); }
+    if (row) { row.videos++; row.watches += Math.max(0, record.count); if (record.domain) domainSources[record.domainSource || 'unknown'] = (domainSources[record.domainSource || 'unknown'] || 0) + 1; }
     else unclassified++;
 
     for (const snapshot of record.snapshots) {
@@ -441,7 +527,8 @@ export function analyze(records, start = 0, end = Infinity) {
     coverage: {
       classified: filtered.length - unclassified,
       unclassified,
-      ratio: filtered.length ? Number((((filtered.length - unclassified) / filtered.length) * 100).toFixed(1)) : 0
+      ratio: filtered.length ? Number((((filtered.length - unclassified) / filtered.length) * 100).toFixed(1)) : 0,
+      sources: domainSources
     },
     profile: {
       nightRatio: timedSnapshots ? Number(((nightSnapshots / timedSnapshots) * 100).toFixed(1)) : 0,

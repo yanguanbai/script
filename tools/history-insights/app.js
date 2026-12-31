@@ -1,4 +1,32 @@
 const worker = new Worker('./worker.js', { type: 'module' });
+// 本地分区缓存：服务端在 /region-cache 提供 BV → 分区号对照，供记录本身没带分区时兜底。
+// 单文件版（file://）没有服务端，请求必然失败，按无缓存处理。
+fetch('/region-cache', { cache: 'no-store' })
+  .then(response => (response.ok ? response.json() : null))
+  .then(map => {
+    if (!map || typeof map !== 'object') return;
+    const regions = {};
+    for (const [key, value] of Object.entries(map)) {
+      const tid = Number(value?.tid) || 0;
+      if (key && tid) regions[key] = tid;
+    }
+    if (Object.keys(regions).length) worker.postMessage({ type: 'regions', regions });
+  })
+  .catch(() => { /* 无服务端或缓存缺失时静默跳过 */ });
+
+// 本地标签缓存：服务端在 /tag-cache 提供 BV → 平台标签数组。历史记录本身不带标签字段，
+// 标签是判定链的第一级证据，缺失时自动退回分区与标题。
+fetch('/tag-cache', { cache: 'no-store' })
+  .then(response => (response.ok ? response.json() : null))
+  .then(map => {
+    if (!map || typeof map !== 'object') return;
+    const tags = {};
+    for (const [key, value] of Object.entries(map)) {
+      if (key && Array.isArray(value) && value.length) tags[key] = value;
+    }
+    if (Object.keys(tags).length) worker.postMessage({ type: 'tags', tags });
+  })
+  .catch(() => { /* 无服务端或缓存缺失时静默跳过 */ });
 const $ = selector => document.querySelector(selector);
 const numberFormat = new Intl.NumberFormat('zh-CN');
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -222,15 +250,31 @@ function renderHeatmap(rows) {
 }
 
 /* ---------------------------------------------------------------- 雷达 */
+// 判定依据的可读说明：覆盖率数字本身看不出结论有多硬，
+// 悬停能看到其中各来源的条数：平台标签与分区是发布侧事实，关键词与作者名属于推断。
+const SOURCE_LABELS = { tag: '平台标签', region: '平台分区', keyword: '标题关键词', mediaType: '媒体类型', author: '作者名', authorProfile: '作者画像', ngram: '相似标题' };
+function coverageDetail(coverage) {
+  const sources = coverage.sources || {};
+  return Object.entries(sources)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([key, count]) => `${SOURCE_LABELS[key] || key} ${numberFormat.format(count)}`)
+    .join(' · ');
+}
+function coverageLabel(coverage) {
+  return coverage.unclassified
+    ? `已归类 ${coverage.ratio}% · 未归类 ${numberFormat.format(coverage.unclassified)}`
+    : `已归类 ${coverage.ratio}%`;
+}
+
 function renderRadar(domains, coverage) {
   const theme = chartTheme();
   const axes = domains.slice();
   const maximum = Math.max(...axes.map(item => item.watches), 1) * 1.05;
   const badge = $('#radar-coverage');
   if (badge) {
-    badge.textContent = coverage.unclassified
-      ? `已归类 ${coverage.ratio}% · 未归类 ${numberFormat.format(coverage.unclassified)}`
-      : `已归类 ${coverage.ratio}%`;
+    badge.textContent = coverageLabel(coverage);
+    badge.title = coverageDetail(coverage);
     badge.className = coverage.ratio >= 80 ? 'badge badge-green' : coverage.ratio >= 50 ? 'badge badge-amber' : 'badge badge-violet';
   }
   setChart('radar-chart', {
@@ -260,9 +304,8 @@ function renderDonut(domains, coverage) {
   $('#type-total').textContent = numberFormat.format(total);
   const coverageBadge = $('#type-coverage');
   if (coverageBadge) {
-    coverageBadge.textContent = coverage.unclassified
-      ? `已归类 ${coverage.ratio}% · 未归类 ${numberFormat.format(coverage.unclassified)}`
-      : `已归类 ${coverage.ratio}%`;
+    coverageBadge.textContent = coverageLabel(coverage);
+    coverageBadge.title = coverageDetail(coverage);
     coverageBadge.className = coverage.ratio >= 80 ? 'badge badge-green' : coverage.ratio >= 50 ? 'badge badge-amber' : 'badge badge-violet';
   }
   if (!total) { emptyChart('type-chart', '没有命中内容域词表的视频'); return; }

@@ -196,7 +196,7 @@
             <span id="radar-coverage" class="badge badge-violet">归类中</span>
           </div>
           <div id="radar-chart" class="chart chart-md" aria-label="六个内容域的观看偏好雷达图"></div>
-          <p class="panel-note">六条轴是固定的六个内容域，数值为该域视频的累计观看次数，可跨时间段比较。判定不到任何域、或两个域分不出高低的条目不进轴。</p>
+          <p class="panel-note">六条轴是固定的六个内容域，数值为该域视频的累计观看次数，可跨时间段比较。判定顺序为平台标签、平台分区、标题关键词、作者名，都判不出的条目不进轴；徽章悬停可看各来源的条数。</p>
         </article>
         <article class="panel col-4">
           <div class="panel-head">
@@ -210,7 +210,7 @@
             <div id="type-chart" class="chart chart-md" aria-label="内容域视频占比环形图"></div>
             <div id="type-center" class="donut-center" aria-hidden="true"><strong id="type-total">0</strong><span>条已归类</span></div>
           </div>
-          <p class="panel-note">环形图只统计命中内容域词表的条目；未归类条目不计入圆环，覆盖率见右上角徽章。</p>
+          <p class="panel-note">环形图只统计已判定内容域的条目；未归类条目不计入圆环，覆盖率与判定依据见右上角徽章。</p>
         </article>
         <article class="panel col-4">
           <div class="panel-head">
@@ -286,7 +286,7 @@
         </article>
       </div>
 
-      <p class="data-note">统计全部来自导入文件：日期筛选按快照时间；“累计观看次数”是备份里视频自带的累计字段，不等于所选区间内的实际播放次数；快照记录无法推算观看时长。内容域由本地词表规则判定，覆盖率见雷达图右上角。</p>
+      <p class="data-note">统计全部来自导入文件：日期筛选按快照时间；“累计观看次数”是备份里视频自带的累计字段，不等于所选区间内的实际播放次数；快照记录无法推算观看时长。内容域按平台标签、平台分区、标题关键词、作者名依次判定，覆盖率与依据分布见雷达图右上角徽章。</p>
     </section>
   </main>
 

@@ -211,6 +211,30 @@
         // 补齐按页推进：每页跑完让出主线程并刷新一次进度。
         // 一次几千条连着跑，界面会被 Promise 链和每条几次 DOM 更新拖住，看起来像卡死。
         COVER_FILL_PAGE: 120,
+        // 分区补齐与封面补齐节奏一致，但更保守：接口对未登录请求更敏感，
+        // 且分区一旦拿到就永久有效，慢一点不影响后续使用。
+        REGION_BATCH_CONCURRENCY: 8,
+        REGION_BATCH_INTERVAL: 200,
+        REGION_BATCH_MAX_FAIL: 5,
+        REGION_BATCH_CHUNK: 1000,
+        REGION_BATCH_REST: 90,
+        REGION_BATCH_COOL: 90,
+        REGION_BATCH_MAX_COOL: 3,
+        REGION_MISS_TTL_DAYS: 180,
+        REGION_MISS_MAX: 8000,
+        REGION_FILL_PAGE: 120,
+        // 标签补齐：接口对并发更敏感（实测并发 12 时成功率降到 5%，并发 8 稳定在 99%），
+        // 因此并发取得更小；标签取得后不需要再请求，慢一些没有后续代价。
+        TAG_BATCH_CONCURRENCY: 6,
+        TAG_BATCH_INTERVAL: 200,
+        TAG_BATCH_MAX_FAIL: 5,
+        TAG_BATCH_CHUNK: 1000,
+        TAG_BATCH_REST: 120,
+        TAG_BATCH_COOL: 90,
+        TAG_BATCH_MAX_COOL: 3,
+        TAG_MISS_TTL_DAYS: 90,
+        TAG_MISS_MAX: 8000,
+        TAG_FILL_PAGE: 120,
     };
 
     const COLOR_THEMES = {

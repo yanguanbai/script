@@ -1,21 +1,23 @@
 /**
  * 内容域词表（本地规则分类器）。
  *
- * 为什么需要它：B 站历史备份里大多数记录的 mediaType 就是“视频”，
- * mediaTags 也大多是空的，没有可直接用于雷达图的分类字段。
- * 这里用一份人工整理的中文内容域词表，对标题与标签做关键词打分，
- * 把每条记录归到六个固定内容域之一。
+ * 背景：B 站历史备份中多数记录的 mediaType 为“视频”，mediaTags 基本为空，
+ * 不存在可直接用于雷达图的分类字段。因此以人工整理的中文内容域词表对标题、
+ * 标签与作者名打分，将记录归入六个固定内容域之一。
  *
- * 2.0 起的三条改动（此前误判主要来自这里）：
- *   1. 词分两档：`keywords` 是能单独定性内容的强词，`weakKeywords` 是只作辅助的弱词。
- *      单字词（歌 / 曲 / 琴）和“现场 / 软件 / 梗 / 故事 / 角色”这类几乎命中一切的泛词
- *      一律清掉，它们以前会把任何标题都拽进某一类。
- *   2. 同一个词在一段文本里只计一次分（以前出现 3 次就累加 3 次，标题里重复写“音乐”
- *      就能把整个域顶到最高）。
- *   3. 加了两个门槛：最高分不到 MIN_SCORE 判为未归类；最高分领先次高分不到 MIN_MARGIN
- *      也判为未归类。宁可留空，也不硬塞进一个“差不多”的域。
+ * 判定规则的演进：
+ *   2.0：清除单字词与泛词；同一词只计一次；引入最低分与领先幅度两道门槛。
+ *   2.1：在 2.0 基础上提高判定覆盖面，改动集中在三处。
+ *     1. 排序时强词命中数优先于分数。此前若某域仅由弱词堆分超过仅含强词的域，
+ *        强词会被压成次高分并被领先幅度判据挡掉（如“原神角色预告”对“影视”）。
+ *     2. 领先幅度判据只在次高分同样含强词时生效；次高分全部来自弱词时，
+ *        其证据强度低于最高分，不再构成歧义。
+ *     3. 无强词命中时，允许由两个以上弱词共同成立（需同时满足最低分与弱词数量），
+ *        用于覆盖“英语听力为什么听不懂”这类缺少强词但领域明确的长标题。
+ *     4. 标题与标签均无法判定时，以作者名作为次级依据：B 站创作者领域相对固定，
+ *        “西木科普馆”“王者荣耀吕傲天”一类名称可直接给出领域。
  *
- * 分类是“规则打分”，不是模型推断；命中不了就标记为未归类，界面上显示覆盖率。
+ * 分类为规则打分而非模型推断；三条通道均无法判定时记为未归类，界面显示覆盖率。
  */
 
 export const DOMAINS = [
@@ -31,10 +33,13 @@ export const DOMAINS = [
       '女团', '男团', 'kpop', 'vocaloid', '初音', 'ost', '主题曲', '片尾曲', '插曲', '唱见', '调音',
       '混音', '华语', '粤语', '情歌', '老歌', '金曲', '专辑', '乐评', '和声', '音色', 'remix',
       '演奏会', '音乐现场', '歌单推荐', '单曲循环', '翻弹', '哼唱', '歌词版', '唱法', '唱功',
-      'dj版', '慢速版', '0.9x', '伴奏版', '翻唱版', '周杰伦', '填词', '编曲', '器乐'
+      'dj版', '慢速版', '0.9x', '伴奏版', '翻唱版', '周杰伦', '填词', '编曲', '器乐',
+      // 2.1：真实数据中高频出现、此前未覆盖的词
+      '小曲', 'の小曲', '林俊杰', '陈奕迅', '周深', '邓紫棋', '歌ってみた', '唱见翻唱'
     ],
     weakKeywords: [
-      'dj', 'mv', 'amv', 'live', '现场', '神曲', '热门歌曲', '纯享', 'beat', '鼓点', '小曲', '大合唱'
+      'dj', 'mv', 'amv', 'live', '现场', '神曲', '热门歌曲', '纯享', 'beat', '鼓点', '大合唱',
+      '纯享版', '完整版'
     ]
   },
   {
@@ -71,7 +76,10 @@ export const DOMAINS = [
       '民族', '语言', '文字', '高考', '课程', '讲义', '知识区', '深度解析', '病理', '诊断',
       '症状', '药理', '营养', '解剖', '急救', '演化', '心电图', '税费', '知识点', '方法论',
       '房颤', '早搏', '心内科', '世卫组织', '时政', '地缘', '国际关系', '历史学',
-      '马斯克', '荒野求生', '物理学家', '化学家', '数学家', '生物学家', '经济学'
+      '马斯克', '荒野求生', '物理学家', '化学家', '数学家', '生物学家', '经济学',
+      // 2.1：真实数据中高频出现的科普与时政词
+      '鱼博士', '偏口鱼', '俄乌', '北韩', '北棒', '四六级', '雅思', '托福', '教师资格',
+      '高血压', '糖尿病', '癌症', '中医', '养生', '睡眠障碍', '社会学'
     ],
     weakKeywords: [
       '知识', '战争', '军事', '健康', '心理', '经济', '财经', '英语', '学习', '教授', '博士',
@@ -118,7 +126,10 @@ export const DOMAINS = [
       '异人之下', '异人', '火影', '海贼', '咒术', '鬼灭', '柯南', '死神', '银魂', 'jojo',
       'mygo', 'mujica', '孤独摇滚', '芙莉莲', '间谍过家家', '电锯人', '国漫', '连载番',
       '第一季', '第二季', '第三季', '第四季', '若叶睦', '高松灯', '千早爱音', '爱音',
-      '二创', '角色pv', 'pv预告', '复联', '复仇者联盟', '超人', '迪迦', '小剧场', '崩坏3'
+      '二创', '角色pv', 'pv预告', '复联', '复仇者联盟', '超人', '迪迦', '小剧场', '崩坏3',
+      // 2.1：真实数据中高频出现的作品与角色名
+      '卡卡西', '佐助', '宇智波', '鸣人', '雏田', '陆玲珑', '一人之下',
+      '灌篮高手', '排球少年', '赛马娘', '蓝色监狱', '葬送的芙莉莲'
     ],
     weakKeywords: [
       '影视', '预告', '剪辑', '幕后', '导演', '演员', 'acg', 'cos', '男主', '女主', 'op', 'ed',
@@ -140,29 +151,36 @@ export const DOMAINS = [
       '零食', '快递', '水果', '拼多多', '拼夕夕', '淘宝', '团购', '哈基米', '真人秀',
       '直播回放', '单身', '暧昧', '情侣', '闺蜜', '侄女', '爸系男友', '职场', '入职',
       '期末', '复习', '樱花妹', '情商', '社交',
-      '猫咪', '狗狗', '好吃', '做法', '博主', '开盲盒', '小猫', '萌宠', '脆皮'
+      '猫咪', '狗狗', '好吃', '做法', '博主', '开盲盒', '小猫', '萌宠', '脆皮',
+      // 2.1：真实数据中高频出现的梗与生活类词
+      '凑企鹅', '表情包', '助眠', '哄睡', '睡前故事', '整点', '开箱视频', '合租', '相亲角'
     ],
     weakKeywords: [
       '生活', '日常', '运动', '猫', '狗', '孩子', '学生', '打工', '赚钱', '挑战', '意外',
       '牙齿', '睡眠', '家庭', '亲戚', '生日', '梗', '离谱', '逆天', '笑死', '父母', '男朋友',
       '女朋友', '直播', '主播', '神人', '企鹅', '小猪', '浣熊', '素颜', '免费', '体验',
       '颜值', '身材', '长相', '表情', '综艺感', '故事', '视角', '路人', '共鸣', '动物', '新手',
-      '烟花', '震撼'
+      '烟花', '震撼', 'belike'
     ]
   }
 ];
 
 /**
- * 判定的三个门槛（2.0 新增）。
- * MIN_SCORE：最高分低于它就算“没命中”，进未归类，不再“沾一个词就归类”。
- * MIN_MARGIN：最高分要领先次高分这么多倍才算有区分度；两个域分数咬得太近时，
- *             说明这条内容本来就是跨界的，硬选一个只会让雷达图更假。
- * 另外还要求至少命中一个强词：只靠“现场/直播/角色”这类弱词堆出来的分不算数。
+ * 判定门槛。
+ * MIN_SCORE：最高分低于该值记为未命中。
+ * MIN_MARGIN：最高分相对次高分的最小领先倍数；仅在次高分同样含强词时适用。
+ * MIN_WEAK_SCORE / MIN_WEAK_HITS：无强词命中时，由弱词组合成立所需的最低分与最少弱词命中数。
  */
 export const MIN_SCORE = 1.0;
 export const MIN_MARGIN = 1.15;
+export const MIN_WEAK_SCORE = 1.2;
+export const MIN_WEAK_HITS = 2;
 
-/** 强词 / 弱词的基础分；词越长越具体，再按长度加一点。 */
+/** 平台标签的权重倍数与领先倍数：标签由发布者逐条标注，噪声远小于标题。 */
+const TAG_BOOST = 2;
+const TAG_MARGIN = 1.1;
+
+/** 强词 / 弱词的基础分；词越长越具体，按长度递增。 */
 const STRONG_BASE = 1;
 const WEAK_BASE = 0.45;
 const LONG_BONUS = 0.35;
@@ -179,7 +197,7 @@ for (const domain of DOMAINS) {
     unique.push(key);
   }
   domain.keywords = unique;
-  // 弱词里去掉已经在强词表里的（同一个词不该被算两遍分）。
+  // 弱词中去掉已经出现在强词表里的词，同一个词不重复计分
   const weakSeen = new Set(domain.keywords);
   domain.weakKeywords = (domain.weakKeywords || []).filter(keyword => {
     const key = keyword.toLowerCase();
@@ -197,35 +215,34 @@ function termScore(weight, length) {
 }
 
 /**
- * 给文本打内容域分数。
- * 命中词越具体得分越高；同一个词重复出现只算一次；差不出区分度就不归类。
+ * 对文本按内容域打分。返回值按「是否含强词」优先、分数次序排列：
+ * 仅由弱词堆分的域不会排在含强词的域之前。
  *
- * @param {string} text 标题 + 标签
- * @returns {{id: string, name: string, color: string, score: number, hits: string[]}|null}
+ * @param {string} text 待判定文本（标题、标签或作者名）
+ * @returns {Array<{domain: object, score: number, strongHits: number, weakHits: number, hits: string[]}>|null}
  */
-export function classifyContent(text) {
+function scoreDomains(text, boost = 1) {
   const source = String(text || '').toLowerCase();
   if (source.length < 2) return null;
-  const scored = DOMAINS.map(domain => ({ domain, score: 0, strongHits: 0, hits: [] }));
+  const scored = DOMAINS.map(domain => ({ domain, score: 0, strongHits: 0, weakHits: 0, hits: [] }));
   for (const item of scored) {
-    const collect = (list, weight) => {
+    const collect = (list, weight, isStrong) => {
       for (const keyword of list) {
-        // 单字词一律不参与：它们几乎能命中任何标题。
+        // 单字词不参与判定：几乎可以命中任意标题
         if (keyword.length < 2 || keyword.length > source.length) continue;
         if (source.indexOf(keyword) === -1) continue;
-        item.score += termScore(weight, keyword.length);
-        if (weight === STRONG_BASE) item.strongHits++;
+        item.score += termScore(weight * boost, keyword.length);
+        if (isStrong) item.strongHits += 1; else item.weakHits += 1;
         item.hits.push(keyword);
       }
     };
-    collect(item.domain.keywords, STRONG_BASE);
-    collect(item.domain.weakKeywords, WEAK_BASE);
+    collect(item.domain.keywords, STRONG_BASE, true);
+    collect(item.domain.weakKeywords, WEAK_BASE, false);
   }
-  const ranked = scored.slice().sort((a, b) => b.score - a.score);
-  const best = ranked[0];
-  const second = ranked[1];
-  if (!best || best.score < MIN_SCORE || best.strongHits === 0) return null;
-  if (second && second.score > 0 && best.score < second.score * MIN_MARGIN) return null;
+  return scored.sort((a, b) => (Number(b.strongHits > 0) - Number(a.strongHits > 0)) || (b.score - a.score));
+}
+
+function toResult(best) {
   return {
     id: best.domain.id,
     name: best.domain.name,
@@ -233,6 +250,65 @@ export function classifyContent(text) {
     score: Number(best.score.toFixed(2)),
     hits: [...new Set(best.hits)]
   };
+}
+
+/**
+ * 按标题与标签判定内容域。
+ * 无强词命中时要求至少两个弱词共同成立；领先幅度仅在次高分同含强词时参与判定。
+ *
+ * @param {string} text 标题 + 标签
+ * @returns {{id: string, name: string, color: string, score: number, hits: string[]}|null}
+ */
+export function classifyContent(text) {
+  const ranked = scoreDomains(text);
+  if (!ranked) return null;
+  const best = ranked[0];
+  const second = ranked[1];
+  if (best.score < MIN_SCORE) return null;
+  if (best.strongHits === 0 && (best.weakHits < MIN_WEAK_HITS || best.score < MIN_WEAK_SCORE)) return null;
+  if (second && second.score > 0 && second.strongHits > 0 && best.score < second.score * MIN_MARGIN) return null;
+  return toResult(best);
+}
+
+/**
+ * 按平台标签判定内容域。
+ *
+ * 标签由发布者逐条标注，是比标题更强的证据：标题带情绪化修辞和标题党式省略，
+ * 标签则基本是名词或领域词（"汽车/自动挡/变速箱"、"蜘蛛侠/漫威/影视剪辑"）。
+ * 因此这一路把命中权重加倍，并在出现强词时直接采信，不再要求两个弱词凑数。
+ *
+ * @param {string[]} tags 平台标签列表
+ * @returns {{id: string, name: string, color: string, score: number, hits: string[]}|null}
+ */
+export function classifyTags(tags) {
+  const text = (Array.isArray(tags) ? tags : []).map(item => String(item || '').trim()).filter(Boolean).join(' ');
+  if (text.length < 2) return null;
+  const ranked = scoreDomains(text, TAG_BOOST);
+  if (!ranked) return null;
+  const best = ranked[0];
+  const second = ranked[1];
+  if (best.score < MIN_SCORE) return null;
+  if (best.strongHits === 0 && (best.weakHits < MIN_WEAK_HITS || best.score < MIN_WEAK_SCORE)) return null;
+  // 标签里两个域都出现强词时仍要求领先，只是倍数比标题宽松：标签噪声远小于标题。
+  if (second && second.score > 0 && second.strongHits > 0 && best.score < second.score * TAG_MARGIN) return null;
+  return toResult(best);
+}
+
+/**
+ * 按作者名判定内容域，作为标题与标签无法判定时的次级依据。
+ * 创作者更新内容领域相对固定，但作者名信息量低，因此只采信强词命中，不接受弱词组合。
+ *
+ * @param {string} authorName 作者名
+ * @returns {{id: string, name: string, color: string, score: number, hits: string[]}|null}
+ */
+export function classifyAuthor(authorName) {
+  const ranked = scoreDomains(authorName);
+  if (!ranked) return null;
+  const best = ranked[0];
+  const second = ranked[1];
+  if (best.strongHits === 0 || best.score < MIN_SCORE) return null;
+  if (second && second.score > 0 && second.strongHits > 0 && second.score > 0 && best.score < second.score * MIN_MARGIN) return null;
+  return toResult(best);
 }
 
 export function domainById(id) {
@@ -256,13 +332,15 @@ export function domainFromMediaType(mediaType) {
   return id ? domainById(id) : null;
 }
 
-/** 媒体类型优先，关键词兜底。两条入口（导入时补域、统计时算域）都走这里，避免口径不一。
- *  返回形状与 classifyContent 一致（id/name/color/score/hits），source 标出依据来自哪里。 */
-export function domainForRecord({ text, mediaType }) {
+/** 判定顺序：媒体类型 > 标题与标签 > 作者名。两条入口（导入时补域、统计时算域）统一走这里，
+ *  避免口径不一致。返回形状与 classifyContent 一致（id/name/color/score/hits），source 标明依据来源。 */
+export function domainForRecord({ text, mediaType, author }) {
   const byType = domainFromMediaType(mediaType);
   if (byType) return { id: byType.id, name: byType.name, color: byType.color, score: 0, hits: [], source: 'mediaType' };
   const byText = classifyContent(text);
-  return byText ? { ...byText, source: 'keyword' } : null;
+  if (byText) return { ...byText, source: 'keyword' };
+  const byAuthor = classifyAuthor(author);
+  return byAuthor ? { ...byAuthor, source: 'author' } : null;
 }
 
 export const DOMAIN_KEYWORD_COUNT = DOMAINS.reduce((sum, domain) => sum + domain.keywords.length + domain.weakKeywords.length, 0);

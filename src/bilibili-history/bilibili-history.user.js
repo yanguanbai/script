@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.0.0
+// @version      6.1.0
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,23 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.0：记录新增平台元数据（视频标签、稿件分区），供观看报告端做内容域判定。
+//        一、字段
+//         - 记录新增 mediaTags（标签数组）与 mediaTid（分区编号），只在取到值时写入，
+//           老备份结构不变；容器、分集、季与合并逻辑一并对齐。
+//         - 字段只存平台给出的原始值，不存分区名与内容域：名称对照与判定规则随报告端版本演进，
+//           规则升级时不必回写历史记录；一万条记录合计约 70 KB。
+//        二、补齐流程
+//         - 设置页新增「平台标签与分区」分组：列出缺少元数据的条数，先取标签、再取分区，
+//           分页推进并在页间让出主线程，连续失败触发冷却后放回重试，可随时中止。
+//         - 与补齐封面同一套节奏与写入口：热层走 updateCommitted（静默），
+//           归档条目经冷库 updateMergedRecord 同步，两处不会出现版本差。
+//         - 稿件删除、私密或不可见的结论记入负缓存（标签 90 天、分区 180 天），
+//           到期前不再重复请求；负缓存有容量上限，超限按最早记录淘汰。
+//        三、已知限制
+//         - 未登录状态下接口对并发敏感：实测并发 12 时成功率不足 5%，并发 8 稳定在 99% 以上，
+//           因此标签并发默认为 6；请求过快会返回 412，触发后需等待冷却，面板会显示冷却秒数。
+//         - 番剧（ep/ss）与直播（live）没有分区字段，只补标签，报告端按媒体类型归类。
 // 6.0.0：长列表稳定性大版本 —— 封面按需出图、列表不再自己刷新、滚动位置不再被打掉。
 //        这版把 5.16.20 ~ 5.16.24 的连续修补合成一条主线，对外算一次大更新。
 //        一、封面按需加载
@@ -617,6 +634,30 @@
         // 补齐按页推进：每页跑完让出主线程并刷新一次进度。
         // 一次几千条连着跑，界面会被 Promise 链和每条几次 DOM 更新拖住，看起来像卡死。
         COVER_FILL_PAGE: 120,
+        // 分区补齐与封面补齐节奏一致，但更保守：接口对未登录请求更敏感，
+        // 且分区一旦拿到就永久有效，慢一点不影响后续使用。
+        REGION_BATCH_CONCURRENCY: 8,
+        REGION_BATCH_INTERVAL: 200,
+        REGION_BATCH_MAX_FAIL: 5,
+        REGION_BATCH_CHUNK: 1000,
+        REGION_BATCH_REST: 90,
+        REGION_BATCH_COOL: 90,
+        REGION_BATCH_MAX_COOL: 3,
+        REGION_MISS_TTL_DAYS: 180,
+        REGION_MISS_MAX: 8000,
+        REGION_FILL_PAGE: 120,
+        // 标签补齐：接口对并发更敏感（实测并发 12 时成功率降到 5%，并发 8 稳定在 99%），
+        // 因此并发取得更小；标签取得后不需要再请求，慢一些没有后续代价。
+        TAG_BATCH_CONCURRENCY: 6,
+        TAG_BATCH_INTERVAL: 200,
+        TAG_BATCH_MAX_FAIL: 5,
+        TAG_BATCH_CHUNK: 1000,
+        TAG_BATCH_REST: 120,
+        TAG_BATCH_COOL: 90,
+        TAG_BATCH_MAX_COOL: 3,
+        TAG_MISS_TTL_DAYS: 90,
+        TAG_MISS_MAX: 8000,
+        TAG_FILL_PAGE: 120,
     };
 
     const COLOR_THEMES = {
@@ -1642,6 +1683,13 @@
         return `${url}${CONFIG.COVER_THUMB_SUFFIX}`;
     }
 
+    // 分区号规范化（2.1）：只收正整数。缺失时不落字段，
+    // 未补齐分区的记录存出来的结构与 5.16.x 完全一致，不产生空字段。
+    function normalizeMediaTid(value) {
+        const tid = Number(value);
+        return Number.isFinite(tid) && tid > 0 ? Math.floor(tid) : 0;
+    }
+
     const RecordNormalizer = {
         // 优先用有效时间戳生成标准时间文本；时间戳无效时保留原始文本。
         normalizeWatchTime(ts, original) {
@@ -1745,7 +1793,8 @@
                 mediaSubtitle: typeof rec.mediaSubtitle === 'string' ? rec.mediaSubtitle : '',
                 mediaTags: Array.isArray(rec.mediaTags)
                 ? [...new Set(rec.mediaTags.map(v => String(v || '').trim()).filter(Boolean))]
-                : []
+                : [],
+                ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {})
             };
 
             // 封面：只有拿到了合法地址才落字段，没封面时结构不变。
@@ -1835,6 +1884,7 @@
                 title: safeTitle,
                 authorName: typeof rec.authorName === 'string' ? rec.authorName : (typeof rec.author === 'string' ? rec.author : ''),
                 mediaType: typeof rec.mediaType === 'string' && rec.mediaType.trim() ? rec.mediaType.trim() : '视频',
+                ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {}),
                 collectionKey: typeof rec.collectionKey === 'string' ? rec.collectionKey : '',
                 smallCollections: Array.isArray(rec.smallCollections)
                     ? rec.smallCollections.map(sc => ({ title: String(sc?.title || '').trim(), order: Number.isFinite(Number(sc?.order)) && Number(sc.order) >= 0 ? Math.floor(Number(sc.order)) : 0 })).filter(sc => sc.title)
@@ -1895,6 +1945,7 @@
                 snapshots,
                 hasReachedWatchThreshold: part.hasReachedWatchThreshold === true,
                 officialHistorySeen: part.officialHistorySeen === true,
+                ...(normalizeMediaTid(part.mediaTid) ? { mediaTid: normalizeMediaTid(part.mediaTid) } : {}),
                 emptyRecord: false
             };
             // 分集封面：番剧每一集封面不同，必须落在分集上，不能只存容器级。
@@ -1960,6 +2011,7 @@
                     mediaType: rec.mediaType,
                     mediaSubtitle: '',
                     mediaTags: [],
+                    ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {}),
                     parts: rec.parts,
                     hasReachedWatchThreshold: anyThreshold,
                     ...(rec.pic ? { pic: rec.pic } : {})
@@ -1983,6 +2035,7 @@
                 mediaType: rec.mediaType,
                 mediaSubtitle: rec.mediaSubtitle,
                 mediaTags: rec.mediaTags,
+                ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {}),
                 ...(rec.pic ? { pic: rec.pic } : {})
             };
         },
@@ -2040,6 +2093,8 @@
                         watchCount: part.watchCount || 0,
                         snapshots: part.snapshots || [],
                         hasReachedWatchThreshold: part.hasReachedWatchThreshold === true,
+                        // 分集自己的分区优先，没有就用容器的。
+                        ...(normalizeMediaTid(part.mediaTid) || normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(part.mediaTid) || normalizeMediaTid(rec.mediaTid) } : {}),
                         // 分集自己的封面优先，没有就用容器的（多 P 视频每一 P 共用主封面）。
                         ...(part.pic || rec.pic ? { pic: part.pic || rec.pic } : {})
                     };
@@ -2103,6 +2158,7 @@
             title: record.title || record.collectionTitle || '',
             authorName: record.authorName || '',
             mediaType: record.mediaType && record.mediaType !== '视频' ? record.mediaType : '番剧',
+            ...(normalizeMediaTid(record.mediaTid) ? { mediaTid: normalizeMediaTid(record.mediaTid) } : {}),
             collectionKey: record.collectionKey || `season:${seasonId || key}`,
             parts: [],
             ...(aggregate ? { legacyAggregate: aggregate } : {}),
@@ -2249,6 +2305,7 @@
             ...(CONTAINER_TITLE_SOURCES.includes(mergedTitleSource) ? { titleSource: mergedTitleSource } : {}),
             authorName: target.authorName || incoming.authorName || '',
             mediaType: target.mediaType && target.mediaType !== '视频' ? target.mediaType : (incoming.mediaType || '视频'),
+            ...(normalizeMediaTid(target.mediaTid) || normalizeMediaTid(incoming.mediaTid) ? { mediaTid: normalizeMediaTid(target.mediaTid) || normalizeMediaTid(incoming.mediaTid) } : {}),
             collectionKey: target.collectionKey || incoming.collectionKey || '',
             smallCollections: [...(target.smallCollections || []), ...(incoming.smallCollections || [])],
             parts: (target.parts || []).map(p => ({ ...p, snapshots: [...(p.snapshots || [])] })),
@@ -15717,6 +15774,13 @@
                             </div>
                             <p class="bvh-setting-note" data-cover-status>补齐封面用于处理开启采集之前留下的记录：面板先列出所有缺封面的条目，可逐条勾选；请求按并发 2、间隔 350ms 限速执行，连续失败达到阈值自动中止。开关改动后需点“保存设置”生效。</p>
                         </div>
+                        <div class="bvh-setting-group" id="bvh-group-region"><h4>平台标签与分区</h4>
+                            <p class="bvh-setting-note">这一组管理记录里的平台元数据：视频标签与分区编号。标签是发布者逐条标注的内容描述（单条约 5~6 个词，估 60 字节），分区编号是整数（单条约 12 字节）；两者都不保存名称对照，名称与内容域的映射由观看报告端按版本维护，脚本只采集平台给出的原始值，规则调整时不必回写历史记录。报告端判定顺序为平台标签、平台分区、标题关键词、作者名。</p>
+                            <div class="bvh-cold-management">
+                                <button type="button" data-enrich-fill>补齐标签与分区…</button>
+                            </div>
+                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。</p>
+                        </div>
                         <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
                             <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
                             <label class="bvh-setting-row"><span>本次同步明细 <small title="开启后，官方历史同步结束会在历史页顶部插入这张卡片（新增 N · 更新 M，可展开逐条看、可复制）；关闭则不插卡片，同步照常进行。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-sync-card><span class="bvh-toggle-track" aria-hidden="true"></span></label>
@@ -17384,6 +17448,7 @@
         // 封面（5.16.0）：开关提示 + 补齐入口。
         bindCoverToggles(overlay);
         SettingsOperations.bind(overlay.querySelector('[data-cover-fill]'), 'click', () => openCoverFillPanel(overlay));
+        SettingsOperations.bind(overlay.querySelector('[data-enrich-fill]'), 'click', () => openEnrichFillPanel(overlay));
     }
 
     // 封面开关的状态说明：说明开启后的实际行为与代价，而不是只报“已开启”。
@@ -17782,6 +17847,149 @@
                     }
                 }
             }
+        }
+    }
+
+    // 补齐平台元数据面板（2.1）。
+    // 候选取自热层索引中缺少标签或分区号的 BV 键，执行顺序先标签、后分区：
+    // 标签是内容域判定的第一级证据（发布者逐条标注），分区只作兜底，先拿价值更高的那一份。
+    // 不列逐条勾选清单：两项都是平台给出的事实，没有取舍空间，只报进度与结果。
+    // 已归档条目只要热层副本还在，写入时由对应服务同步冷库副本，避免两处不一致。
+    let enrichFillOpening = false;
+    async function openEnrichFillPanel(overlay = null) {
+        if (enrichFillOpening) return;
+        if (TagService.isBusy() || RegionService.isBusy()) {
+            alert('上一批补齐还没结束，请等它跑完，或先回到面板点「停止」。');
+            return;
+        }
+        enrichFillOpening = true;
+        const button = overlay?.querySelector ? overlay.querySelector('[data-enrich-fill]') : null;
+        const restoreButton = () => { if (button) { button.disabled = false; button.textContent = '补齐标签与分区…'; } };
+        if (button) { button.disabled = true; button.textContent = '正在收集…'; }
+        // 进面板等于"这次想再试一次"：上一轮被限流中止的条目放回候选；
+        // 已确认取不到的（稿件已删、不可见）留在负缓存，不再请求。
+        TagService.resetFailures('throttled');
+        RegionService.resetFailures('throttled');
+
+        try {
+            const index = HistoryViewIndex._index;
+            const indexReady = !!(index && HistoryViewIndex._ready);
+            const itemsByKey = indexReady ? (index.itemsByKey || {}) : {};
+            const coldIdsOf = new Map();
+            const tagKeys = [];
+            const regionKeys = [];
+            for (const key of Object.keys(itemsByKey)) {
+                const item = itemsByKey[key];
+                if (!item || !RegionService.endpointOf(key)) continue;
+                const ids = (item._coldDatabaseIds || (item._coldDatabaseId ? [item._coldDatabaseId] : [])).filter(Boolean);
+                if (ids.length) coldIdsOf.set(key, ids);
+                if (!(Array.isArray(item.mediaTags) && item.mediaTags.length) && !TagService.isKnownMiss(key)) tagKeys.push(key);
+                if (!(Number(item.mediaTid) > 0) && !RegionService.isKnownMiss(key)) regionKeys.push(key);
+            }
+            const missTags = TagService.missCount();
+            const missRegions = RegionService.missCount();
+
+            const mask = document.createElement('div');
+            mask.className = 'bvh-cover-fill-mask';
+            const panel = document.createElement('div');
+            panel.className = 'bvh-cover-fill-panel';
+            panel.innerHTML = `
+                <div class="bvh-cover-fill-head">
+                    <span>补齐标签与分区</span>
+                    <button type="button" data-close aria-label="关闭">✕</button>
+                </div>
+                <p class="bvh-cover-fill-note" data-note></p>
+                <div class="bvh-cover-fill-actions">
+                    <button type="button" data-start disabled>开始补齐</button>
+                    <button type="button" data-stop hidden>停止</button>
+                </div>
+                <div class="bvh-cover-fill-progress" data-progress hidden></div>
+            `;
+            const noteDom = panel.querySelector('[data-note]');
+            const progressDom = panel.querySelector('[data-progress]');
+            const startBtn = panel.querySelector('[data-start]');
+            const stopBtn = panel.querySelector('[data-stop]');
+            const close = () => {
+                if (TagService.isBusy() || RegionService.isBusy()) {
+                    const ok = confirm('补齐还在进行，关闭面板会中止这一批。确定关闭吗？');
+                    if (!ok) return;
+                    TagService.abort();
+                    RegionService.abort();
+                }
+                mask.remove();
+                restoreButton();
+            };
+            panel.querySelector('[data-close]').addEventListener('click', close);
+            mask.addEventListener('click', event => { if (event.target === mask) close(); });
+            mask.appendChild(panel);
+            document.body.appendChild(mask);
+
+            const fmtSeconds = value => {
+                const seconds = Math.max(0, Math.round(Number(value) || 0));
+                if (seconds < 60) return `${seconds} 秒`;
+                const minutes = Math.floor(seconds / 60);
+                const rest = seconds % 60;
+                return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+            };
+
+            if (!tagKeys.length && !regionKeys.length) {
+                noteDom.innerHTML = `没有缺少元数据的记录`
+                    + `${missTags ? `；另有 <b>${missTags}</b> 条已确认取不到标签` : ''}`
+                    + `${missRegions ? `；<b>${missRegions}</b> 条已确认取不到分区` : ''}`
+                    + `。这类条目对应稿件删除或不可见，负缓存到期前不再请求。`
+                    + `${indexReady ? '' : '热层索引未就绪，刷新历史页后重试。'}`;
+                return;
+            }
+
+            noteDom.innerHTML = `缺少标签 <b>${tagKeys.length}</b> 条、缺少分区号 <b>${regionKeys.length}</b> 条`
+                + `${missTags || missRegions ? `；已确认取不到：标签 <b>${missTags}</b>、分区 <b>${missRegions}</b>` : ''}。`
+                + `先取标签、再取分区。标签并发 <b>${Math.max(1, Math.min(8, Number(CONFIG.TAG_BATCH_CONCURRENCY) || 6))}</b>、间隔 <b>${Math.max(0, Number(CONFIG.TAG_BATCH_INTERVAL) || 0)}</b>ms，`
+                + `分区并发 <b>${Math.max(1, Math.min(16, Number(CONFIG.REGION_BATCH_CONCURRENCY) || 8))}</b>、间隔 <b>${Math.max(0, Number(CONFIG.REGION_BATCH_INTERVAL) || 0)}</b>ms；`
+                + `连续失败先冷却 ${fmtSeconds(Number(CONFIG.TAG_BATCH_COOL) || 0)} 后放回重试，三次仍被拒才停。`
+                + `标签与分区都不会变动，取得一次后长期有效。`;
+            startBtn.disabled = false;
+
+            startBtn.addEventListener('click', async () => {
+                startBtn.disabled = true;
+                startBtn.hidden = true;
+                stopBtn.hidden = false;
+                stopBtn.disabled = false;
+                progressDom.hidden = false;
+                const render = (stage, info) => {
+                    const pages = info.pageTotal > 1 ? `（第 ${info.pageIndex}/${info.pageTotal} 页）` : '';
+                    let head = `${stage}：已处理 ${info.done} / ${info.total}，成功 ${info.filled}，失败 ${info.failed}${pages}`;
+                    if (info.coolingSeconds) head += `；被限流，冷却 ${info.coolingSeconds} 秒后重试（第 ${info.coolingAttempt} 次）`;
+                    else if (info.resting) head += '；分段休整中';
+                    else if (info.stopped) head += `；已中止${info.stopReason === 'throttled' ? '（连续失败触发冷却）' : ''}`;
+                    const last = info.reasons && info.reasons.length ? info.reasons[info.reasons.length - 1] : '';
+                    progressDom.textContent = `${head}${last ? `；最近错误：${last}` : ''}`;
+                };
+                const runStage = async (label, service, keys) => {
+                    if (!keys.length) return { filled: 0, stopped: false };
+                    return service.fillMany(keys, { onProgress: info => render(label, info), coldIdsOf: key => coldIdsOf.get(key) || [] });
+                };
+                try {
+                    const tagResult = await runStage('标签', TagService, tagKeys);
+                    if (!tagResult.stopped) await runStage('分区', RegionService, regionKeys);
+                    if (tagResult.filled) {
+                        try { HistoryViewIndex.refresh?.(); } catch (_) { /* 索引刷新失败不影响已写入的数据 */ }
+                    }
+                } finally {
+                    stopBtn.hidden = true;
+                    startBtn.hidden = false;
+                    startBtn.disabled = false;
+                    startBtn.textContent = '再补一次';
+                    restoreButton();
+                }
+            });
+            stopBtn.addEventListener('click', () => {
+                TagService.abort();
+                RegionService.abort();
+                stopBtn.disabled = true;
+            });
+        } finally {
+            enrichFillOpening = false;
+            if (!TagService.isBusy() && !RegionService.isBusy()) restoreButton();
         }
     }
 
@@ -18363,6 +18571,868 @@
         },
     };
 
+    // ── 分区服务（2.1）──
+    // 【模块 M39 · 采集层：视频所属分区的获取与批量补齐】
+    //
+    // 只处理"分区号"这一个整数（tid），不在这里翻译分区名，也不做内容域判定：
+    // 分区名对照表与域映射随报告端版本演进，写进记录的只留平台给出的原始事实，
+    // 规则升级时不必回写历史数据。
+    //
+    // 接口与封面一致（x/web-interface/view 返回 tid 与 pic），因此复用 CoverService.endpointOf
+    // 拼接地址，不重复维护一套端点解析。与封面的差别有两处：
+    //   1. 分区不会变动，拿到一次即永久有效，写入时不做覆盖；
+    //   2. 稿件已删、私密、不可见时接口稳定返回 62002 / 62012 / -404，
+    //      这类结论记入负缓存，避免每次重扫重复请求。
+    //
+    // 只对 BV 号键采集：番剧（ep/ss）与直播（live）没有 tid，报告端按 mediaType 归类。
+
+    const REGION_MISS_KEY = 'bvh_region_miss_v1';
+
+    const RegionMissStore = {
+        _map: null,
+        _dirty: false,
+        _timer: null,
+        _ttlMs() {
+            const days = Number(CONFIG.REGION_MISS_TTL_DAYS);
+            return (Number.isFinite(days) && days > 0 ? days : 180) * 24 * 60 * 60 * 1000;
+        },
+        _load() {
+            if (this._map) return this._map;
+            const map = new Map();
+            try {
+                const raw = GM_getValue(REGION_MISS_KEY, null);
+                if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                    for (const [key, ts] of Object.entries(raw)) {
+                        const when = Number(ts) || 0;
+                        if (key && when) map.set(String(key), when);
+                    }
+                }
+            } catch (_) { /* 读不到按空表处理 */ }
+            this._map = map;
+            return map;
+        },
+        isMiss(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            const when = map.get(id);
+            if (!when) return false;
+            if (Date.now() - when > this._ttlMs()) {
+                map.delete(id);
+                this._dirty = true;
+                this._schedule();
+                return false;
+            }
+            return true;
+        },
+        mark(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            if (map.has(id)) return false;
+            map.set(id, Date.now());
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        forget(key) {
+            const id = String(key || '').trim();
+            const map = this._load();
+            if (!map.delete(id)) return false;
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        clear() {
+            const map = this._load();
+            const had = map.size;
+            map.clear();
+            this._dirty = true;
+            this.flush(true);
+            return had;
+        },
+        count() { return this._load().size; },
+        flush(force = false) {
+            if (!this._dirty && !force) return false;
+            const map = this._load();
+            const now = Date.now();
+            const ttl = this._ttlMs();
+            for (const [key, when] of [...map]) if (now - when > ttl) map.delete(key);
+            const max = Math.max(0, Number(CONFIG.REGION_MISS_MAX) || 0);
+            if (max && map.size > max) {
+                const entries = [...map.entries()].sort((a, b) => a[1] - b[1]);
+                for (let index = 0; index < entries.length - max; index += 1) map.delete(entries[index][0]);
+            }
+            const plain = {};
+            for (const [key, when] of map) plain[key] = when;
+            this._dirty = false;
+            try { GM_setValue(REGION_MISS_KEY, plain); } catch (_) { this._dirty = true; }
+            return true;
+        },
+        _schedule() {
+            if (this._timer) return;
+            this._timer = setTimeout(() => {
+                this._timer = null;
+                this.flush();
+            }, 1500);
+        },
+    };
+
+    const RegionService = {
+        _failed: new Set(),
+        _lastError: new Map(),
+        _lastKind: new Map(),
+        _inflight: new Map(),
+        _aborted: false,
+        _batching: false,
+
+        isBusy() { return this._batching; },
+
+        // 只处理 BV 号：ep / ss / live 没有分区字段。
+        endpointOf(key) {
+            const raw = String(key || '').trim();
+            if (!/^BV[0-9A-Za-z]+(?:\?p=\d+)?$/.test(raw)) return '';
+            return CoverService.endpointOf(raw);
+        },
+
+        async fetchRegion(key) {
+            const url = this.endpointOf(key);
+            if (!url) return 0;
+            const response = await fetch(url, { credentials: 'include', cache: 'no-store' });
+            if (!response.ok) {
+                const error = new Error(`HTTP ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            const json = await response.json();
+            // 62002 稿件不可见、62012 稿件已删、-404 稿件不存在：都属于"这条没有分区可用"。
+            if (!json || Number(json.code) !== 0) {
+                const error = new Error(`接口返回 ${json?.code ?? '未知'} ${json?.message || ''}`.trim());
+                error.code = Number(json?.code) || 0;
+                throw error;
+            }
+            const tid = Math.floor(Number(json.data?.tid) || 0);
+            return tid > 0 ? tid : 0;
+        },
+
+        // 把分区号写进记录副本；与现有值相同则不写，避免每次渲染都重写存储。
+        // 现值不同时以接口返回为准覆盖：记录里的旧值可能来自过期缓存或旧版接口。
+        _patchTid(raw, tid, target) {
+            if (!raw || typeof raw !== 'object') return null;
+            if (Array.isArray(raw.parts)) {
+                let hitPart = false;
+                const parts = raw.parts.map(part => {
+                    if (!part || typeof part !== 'object') return part;
+                    const ident = String(part.epKey || part.bv || part.key || '').toLowerCase();
+                    if (ident !== target && ident !== target.split('?')[0]) return part;
+                    if (Number(part.mediaTid) === tid) return part;
+                    hitPart = true;
+                    return { ...part, mediaTid: tid };
+                });
+                if (hitPart) return { ...raw, parts };
+                return Number(raw.mediaTid) === tid ? null : { ...raw, mediaTid: tid };
+            }
+            return Number(raw.mediaTid) === tid ? null : { ...raw, mediaTid: tid };
+        },
+
+        async writeRegion(key, tid) {
+            const target = String(key || '').toLowerCase();
+            if (!target || !tid) return false;
+            for (const storageKey of CoverService.storageKeysOf(key)) {
+                if (!CoverService.hasRecord(storageKey)) continue;
+                let changed = false;
+                // silent：补齐分区是批量任务，逐条重画列表会让整页持续闪动。
+                await RecordStore.updateCommitted(storageKey, raw => {
+                    const patched = this._patchTid(raw, tid, target);
+                    if (!patched) return raw;
+                    changed = true;
+                    return patched;
+                }, [], { silent: true });
+                if (changed) return true;
+            }
+            return false;
+        },
+
+        async writeRegionToCold(coldIds, key, tid, { silent = true } = {}) {
+            const list = Array.isArray(coldIds) ? coldIds.filter(Boolean) : [];
+            if (!list.length || !tid) return false;
+            const target = String(key || '').toLowerCase();
+            let changed = false;
+            try {
+                await ColdArchiveStore.updateMergedRecord(list, key, data => {
+                    const patched = this._patchTid(data, tid, target);
+                    if (!patched) return data;
+                    changed = true;
+                    return patched;
+                }, { silent });
+            } catch (_) {
+                return false;
+            }
+            return changed;
+        },
+
+        _giveUp(id, reason, kind = 'unknown') {
+            this._failed.add(id);
+            this._lastKind.set(id, kind);
+            if (reason) this._lastError.set(id, String(reason).slice(0, 80));
+            if (kind === 'gone') RegionMissStore.mark(id);
+            return false;
+        },
+
+        isKnownMiss(key) { return RegionMissStore.isMiss(key); },
+        forgetMiss(key) { return RegionMissStore.forget(key); },
+        clearMiss() { return RegionMissStore.clear(); },
+        missCount() { return RegionMissStore.count(); },
+        flushMiss() { return RegionMissStore.flush(true); },
+
+        // 补一条。同一键并发调用共享同一个请求。
+        fillOne(key, coldIds = []) {
+            const id = String(key || '').trim();
+            if (!id || this._failed.has(id)) return Promise.resolve(false);
+            if (!this.endpointOf(id)) return Promise.resolve(false);
+            if (RegionMissStore.isMiss(id)) return Promise.resolve(false);
+            if (this._inflight.has(id)) return this._inflight.get(id);
+            const task = (async () => {
+                try {
+                    const tid = await this.fetchRegion(id);
+                    if (!tid) return this._giveUp(id, '接口未返回分区号', 'gone');
+                    let ok = await this.writeRegion(id, tid);
+                    if (!ok) ok = await this.writeRegionToCold(coldIds, id, tid);
+                    if (ok) {
+                        this._lastError.delete(id);
+                        this._lastKind.delete(id);
+                        return true;
+                    }
+                    return this._giveUp(id, '记录不在热层也没有可用的冷库副本', 'gone');
+                } catch (error) {
+                    const status = Number(error?.status) || 0;
+                    const code = Number(error?.code) || 0;
+                    const gone = status === 404 || code === 62002 || code === 62012 || code === -404;
+                    const throttled = !gone && (!status || status === 412 || status === 403 || status === 429 || status >= 500);
+                    const reason = String(error?.message || error || '请求失败');
+                    if (devModeCached()) {
+                        try { console.debug(`${TAG} [分区] 取不到 ${id}：`, reason); } catch (_) {}
+                    }
+                    return this._giveUp(id, reason, gone ? 'gone' : throttled ? 'throttled' : 'gone');
+                } finally {
+                    this._inflight.delete(id);
+                }
+            })();
+            this._inflight.set(id, task);
+            return task;
+        },
+
+        // 列表渲染时按需补：一次最多 limit 条，批量补齐期间不接。
+        backfillFromList(entries, limit = 4) {
+            if (this._batching) return [];
+            const pending = (Array.isArray(entries) ? entries : [])
+                .map(entry => (entry && typeof entry === 'object'
+                    ? { key: String(entry.key || '').trim(), coldIds: entry.coldIds || entry._coldDatabaseIds || [] }
+                    : { key: String(entry || '').trim(), coldIds: [] }))
+                .filter(item => item.key && this.endpointOf(item.key)
+                    && !this._failed.has(item.key) && !RegionMissStore.isMiss(item.key))
+                .slice(0, Math.max(0, limit));
+            pending.forEach(item => { this.fillOne(item.key, item.coldIds); });
+            return pending.map(item => item.key);
+        },
+
+        // 批量补齐：与封面补齐同一套节奏（分页让出主线程、分段休整、冷却退让、可中断）。
+        async fillMany(keys, { onProgress = null, coldIdsOf = null } = {}) {
+            const list = [...new Set((Array.isArray(keys) ? keys : [])
+                .map(key => String(key || '').trim())
+                .filter(key => key && this.endpointOf(key)))];
+            if (this._batching) {
+                return { total: list.length, done: 0, filled: 0, failed: 0, filledKeys: [], cooled: 0, stopped: true, stopReason: 'busy', reasons: ['上一批补齐还没结束'] };
+            }
+            this._aborted = false;
+            this._batching = true;
+            this._stopReason = '';
+            const total = list.length;
+            let done = 0, filled = 0, failed = 0, consecutiveFail = 0;
+            const filledKeys = [];
+            const gap = Math.max(0, Number(CONFIG.REGION_BATCH_INTERVAL) || 0);
+            const width = Math.max(1, Math.min(16, Number(CONFIG.REGION_BATCH_CONCURRENCY) || 8));
+            const maxFail = Math.max(1, Number(CONFIG.REGION_BATCH_MAX_FAIL) || 5);
+            const chunk = Math.max(0, Number(CONFIG.REGION_BATCH_CHUNK) || 0);
+            const restSeconds = Math.max(0, Number(CONFIG.REGION_BATCH_REST) || 0);
+            const coolSeconds = Math.max(0, Number(CONFIG.REGION_BATCH_COOL) || 0);
+            const maxCool = Math.max(0, Number(CONFIG.REGION_BATCH_MAX_COOL) || 0);
+            let coolCount = 0;
+            const state = { coolingUntil: 0, coolingAttempt: 0, resting: false };
+            const pageSize = Math.max(1, Number(CONFIG.REGION_FILL_PAGE) || 120);
+            const pageTotal = Math.max(1, Math.ceil(total / pageSize));
+            let pageIndex = 0;
+            let lastReportAt = 0;
+            const report = (force = false) => {
+                const now = Date.now();
+                if (!force && now - lastReportAt < 200) return;
+                lastReportAt = now;
+                try {
+                    const left = state.coolingUntil ? Math.max(1, Math.ceil((state.coolingUntil - Date.now()) / 1000)) : 0;
+                    onProgress?.({
+                        done, total, filled, failed,
+                        stopped: this._aborted,
+                        stopReason: this._stopReason,
+                        coolingSeconds: left,
+                        coolingAttempt: state.coolingAttempt,
+                        resting: state.resting,
+                        pageIndex, pageTotal,
+                        reasons: [...this._lastError.values()].slice(-3)
+                    });
+                } catch (_) {}
+            };
+            report(true);
+
+            const wait = ms => new Promise(resolve => {
+                const until = Date.now() + Math.max(0, ms);
+                const tick = () => {
+                    if (this._aborted || Date.now() >= until) { resolve(); return; }
+                    setTimeout(tick, Math.min(500, Math.max(0, until - Date.now())));
+                };
+                tick();
+            });
+
+            const queue = [];
+            let restedAt = 0;
+            let restGate = null;
+            const restIfNeeded = async () => {
+                if (!chunk || !restSeconds || done - restedAt < chunk) return;
+                if (restGate) { await restGate; return; }
+                restedAt = done;
+                state.resting = true;
+                report(true);
+                restGate = wait(restSeconds * 1000).then(() => {
+                    state.resting = false;
+                    restGate = null;
+                    report(true);
+                });
+                await restGate;
+            };
+
+            const throttledKeys = [];
+            let coolGate = null;
+            const coolDown = async () => {
+                if (coolGate) { await coolGate; return true; }
+                if (coolCount >= maxCool || !coolSeconds) return false;
+                coolCount += 1;
+                const ms = coolSeconds * 1000 * Math.pow(2, coolCount - 1);
+                state.coolingUntil = Date.now() + ms;
+                state.coolingAttempt = coolCount;
+                report(true);
+                coolGate = wait(ms).then(() => {
+                    state.coolingUntil = 0;
+                    coolGate = null;
+                });
+                await coolGate;
+                if (this._aborted) return false;
+                consecutiveFail = 0;
+                this.resetFailures('throttled');
+                const retry = throttledKeys.splice(0);
+                if (retry.length) {
+                    done = Math.max(0, done - retry.length);
+                    failed = Math.max(0, failed - retry.length);
+                    queue.push(...retry);
+                }
+                report(true);
+                return true;
+            };
+
+            const worker = async () => {
+                while (queue.length && !this._aborted) {
+                    const key = queue.shift();
+                    let ok = false;
+                    try {
+                        ok = await this.fillOne(key, typeof coldIdsOf === 'function' ? (coldIdsOf(key) || []) : []);
+                    } catch (_) {
+                        ok = false;
+                    }
+                    done += 1;
+                    if (ok) { filled += 1; filledKeys.push(key); consecutiveFail = 0; } else {
+                        failed += 1;
+                        if (this._lastKind.get(key) !== 'gone') {
+                            consecutiveFail += 1;
+                            throttledKeys.push(key);
+                        }
+                    }
+                    report();
+                    if (consecutiveFail >= maxFail) {
+                        if (await coolDown()) continue;
+                        this._stopReason = 'throttled';
+                        this._aborted = true;
+                        break;
+                    }
+                    await restIfNeeded();
+                    if (queue.length && !this._aborted && gap) await wait(gap);
+                }
+            };
+
+            try {
+                try { setHistoryListRefreshHold(true); } catch (_) {}
+                for (let start = 0; start < total && !this._aborted; start += pageSize) {
+                    pageIndex += 1;
+                    queue.push(...list.slice(start, start + pageSize));
+                    await Promise.all(Array.from({ length: width }, () => worker()));
+                    report(true);
+                    if (this._aborted) break;
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
+            } finally {
+                try { setHistoryListRefreshHold(false); } catch (_) {}
+                this._batching = false;
+                try { RegionMissStore.flush(true); } catch (_) {}
+            }
+            report();
+            return {
+                total, done, filled, failed,
+                stopped: this._aborted,
+                stopReason: this._stopReason,
+                cooled: coolCount,
+                filledKeys,
+                reasons: [...this._lastError.values()].slice(-3)
+            };
+        },
+
+        abort() { this._aborted = true; },
+
+        resetFailures(kind = null) {
+            if (!kind) {
+                this._failed.clear();
+                this._lastError.clear();
+                this._lastKind.clear();
+                return;
+            }
+            for (const id of [...this._failed]) {
+                if (this._lastKind.get(id) === kind) {
+                    this._failed.delete(id);
+                    this._lastError.delete(id);
+                    this._lastKind.delete(id);
+                }
+            }
+        },
+    };
+
+    // ── 标签服务（2.1）──
+    // 【模块 M40 · 采集层：平台标签的获取与批量补齐】
+    //
+    // 标签是发布者逐条标注的内容描述，比标题干净、比分区准确，作为内容域判定的第一级证据。
+    // 历史记录本身不带标签字段（备份里只有 2% 的条目有值），所以这里补的是采集缺口。
+    //
+    // 与分区服务的差别：接口不同（x/tag/archive/tags），返回的是字符串数组而不是整数；
+    // 标签可能随发布者改稿变化，写入时按并集合并，不做整组覆盖。
+
+    const TAG_MISS_KEY = 'bvh_tag_miss_v1';
+
+    const TagMissStore = {
+        _map: null,
+        _dirty: false,
+        _timer: null,
+        _ttlMs() {
+            const days = Number(CONFIG.TAG_MISS_TTL_DAYS);
+            return (Number.isFinite(days) && days > 0 ? days : 90) * 24 * 60 * 60 * 1000;
+        },
+        _load() {
+            if (this._map) return this._map;
+            const map = new Map();
+            try {
+                const raw = GM_getValue(TAG_MISS_KEY, null);
+                if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                    for (const [key, ts] of Object.entries(raw)) {
+                        const when = Number(ts) || 0;
+                        if (key && when) map.set(String(key), when);
+                    }
+                }
+            } catch (_) { /* 读不到按空表处理 */ }
+            this._map = map;
+            return map;
+        },
+        isMiss(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            const when = map.get(id);
+            if (!when) return false;
+            if (Date.now() - when > this._ttlMs()) {
+                map.delete(id);
+                this._dirty = true;
+                this._schedule();
+                return false;
+            }
+            return true;
+        },
+        mark(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            if (map.has(id)) return false;
+            map.set(id, Date.now());
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        forget(key) {
+            const id = String(key || '').trim();
+            const map = this._load();
+            if (!map.delete(id)) return false;
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        clear() {
+            const map = this._load();
+            const had = map.size;
+            map.clear();
+            this._dirty = true;
+            this.flush(true);
+            return had;
+        },
+        count() { return this._load().size; },
+        flush(force = false) {
+            if (!this._dirty && !force) return false;
+            const map = this._load();
+            const now = Date.now();
+            const ttl = this._ttlMs();
+            for (const [key, when] of [...map]) if (now - when > ttl) map.delete(key);
+            const max = Math.max(0, Number(CONFIG.TAG_MISS_MAX) || 0);
+            if (max && map.size > max) {
+                const entries = [...map.entries()].sort((a, b) => a[1] - b[1]);
+                for (let index = 0; index < entries.length - max; index += 1) map.delete(entries[index][0]);
+            }
+            const plain = {};
+            for (const [key, when] of map) plain[key] = when;
+            this._dirty = false;
+            try { GM_setValue(TAG_MISS_KEY, plain); } catch (_) { this._dirty = true; }
+            return true;
+        },
+        _schedule() {
+            if (this._timer) return;
+            this._timer = setTimeout(() => {
+                this._timer = null;
+                this.flush();
+            }, 1500);
+        },
+    };
+
+    const TagService = {
+        _failed: new Set(),
+        _lastError: new Map(),
+        _lastKind: new Map(),
+        _inflight: new Map(),
+        _aborted: false,
+        _batching: false,
+        _stopReason: '',
+
+        isBusy() { return this._batching; },
+
+        endpointOf(key) {
+            const raw = String(key || '').trim().split('?')[0];
+            if (!/^BV[0-9A-Za-z]+$/.test(raw)) return '';
+            return `https://api.bilibili.com/x/tag/archive/tags?bvid=${raw}`;
+        },
+
+        async fetchTags(key) {
+            const url = this.endpointOf(key);
+            if (!url) return [];
+            const response = await fetch(url, { credentials: 'include', cache: 'no-store' });
+            if (!response.ok) {
+                const error = new Error(`HTTP ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            const json = await response.json();
+            if (!json || Number(json.code) !== 0) {
+                const error = new Error(`接口返回 ${json?.code ?? '未知'} ${json?.message || ''}`.trim());
+                error.code = Number(json?.code) || 0;
+                throw error;
+            }
+            return (Array.isArray(json.data) ? json.data : [])
+                .map(item => String(item?.tag_name || '').trim())
+                .filter(Boolean);
+        },
+
+        // 标签按并集合并：发布者可能改标签，已有记录保留旧值同时补进新值，
+        // 报告端按并集判定，不会因为一次改稿丢掉原有关键词。
+        _patchTags(raw, tags, target) {
+            if (!raw || typeof raw !== 'object' || !Array.isArray(tags) || !tags.length) return null;
+            const apply = source => {
+                const own = Array.isArray(source.mediaTags) ? source.mediaTags : (Array.isArray(source.tags) ? source.tags : []);
+                const merged = [...new Set([...own, ...tags].map(item => String(item || '').trim()).filter(Boolean))];
+                if (merged.length === own.length && merged.every((item, index) => item === own[index])) return null;
+                return { ...source, mediaTags: merged };
+            };
+            if (Array.isArray(raw.parts)) {
+                let hitPart = false;
+                const parts = raw.parts.map(part => {
+                    if (!part || typeof part !== 'object') return part;
+                    const ident = String(part.epKey || part.bv || part.key || '').toLowerCase();
+                    if (ident !== target && ident !== target.split('?')[0]) return part;
+                    const patched = apply(part);
+                    if (!patched) return part;
+                    hitPart = true;
+                    return patched;
+                });
+                if (hitPart) return { ...raw, parts };
+                return apply(raw);
+            }
+            return apply(raw);
+        },
+
+        async writeTags(key, tags) {
+            const target = String(key || '').toLowerCase();
+            if (!target || !Array.isArray(tags) || !tags.length) return false;
+            for (const storageKey of CoverService.storageKeysOf(key)) {
+                if (!CoverService.hasRecord(storageKey)) continue;
+                let changed = false;
+                await RecordStore.updateCommitted(storageKey, raw => {
+                    const patched = this._patchTags(raw, tags, target);
+                    if (!patched) return raw;
+                    changed = true;
+                    return patched;
+                }, [], { silent: true });
+                if (changed) return true;
+            }
+            return false;
+        },
+
+        async writeTagsToCold(coldIds, key, tags, { silent = true } = {}) {
+            const list = Array.isArray(coldIds) ? coldIds.filter(Boolean) : [];
+            if (!list.length || !Array.isArray(tags) || !tags.length) return false;
+            const target = String(key || '').toLowerCase();
+            let changed = false;
+            try {
+                await ColdArchiveStore.updateMergedRecord(list, key, data => {
+                    const patched = this._patchTags(data, tags, target);
+                    if (!patched) return data;
+                    changed = true;
+                    return patched;
+                }, { silent });
+            } catch (_) {
+                return false;
+            }
+            return changed;
+        },
+
+        _giveUp(id, reason, kind = 'unknown') {
+            this._failed.add(id);
+            this._lastKind.set(id, kind);
+            if (reason) this._lastError.set(id, String(reason).slice(0, 80));
+            if (kind === 'gone') TagMissStore.mark(id);
+            return false;
+        },
+
+        isKnownMiss(key) { return TagMissStore.isMiss(key); },
+        forgetMiss(key) { return TagMissStore.forget(key); },
+        clearMiss() { return TagMissStore.clear(); },
+        missCount() { return TagMissStore.count(); },
+        flushMiss() { return TagMissStore.flush(true); },
+
+        fillOne(key, coldIds = []) {
+            const id = String(key || '').trim();
+            if (!id || this._failed.has(id)) return Promise.resolve(false);
+            if (!this.endpointOf(id)) return Promise.resolve(false);
+            if (TagMissStore.isMiss(id)) return Promise.resolve(false);
+            if (this._inflight.has(id)) return this._inflight.get(id);
+            const task = (async () => {
+                try {
+                    const tags = await this.fetchTags(id);
+                    if (!tags.length) return this._giveUp(id, '接口未返回标签', 'gone');
+                    let ok = await this.writeTags(id, tags);
+                    if (!ok) ok = await this.writeTagsToCold(coldIds, id, tags);
+                    if (ok) {
+                        this._lastError.delete(id);
+                        this._lastKind.delete(id);
+                        return true;
+                    }
+                    return this._giveUp(id, '记录不在热层也没有可用的冷库副本', 'gone');
+                } catch (error) {
+                    const status = Number(error?.status) || 0;
+                    const code = Number(error?.code) || 0;
+                    const gone = status === 404 || code === 62002 || code === 62012 || code === -404;
+                    const reason = String(error?.message || error || '请求失败');
+                    if (devModeCached()) {
+                        try { console.debug(`${TAG} [标签] 取不到 ${id}：`, reason); } catch (_) {}
+                    }
+                    return this._giveUp(id, reason, gone ? 'gone' : 'throttled');
+                } finally {
+                    this._inflight.delete(id);
+                }
+            })();
+            this._inflight.set(id, task);
+            return task;
+        },
+
+        async fillMany(keys, { onProgress = null, coldIdsOf = null } = {}) {
+            const list = [...new Set((Array.isArray(keys) ? keys : [])
+                .map(key => String(key || '').trim())
+                .filter(key => key && this.endpointOf(key)))];
+            if (this._batching) {
+                return { total: list.length, done: 0, filled: 0, failed: 0, filledKeys: [], stopped: true, stopReason: 'busy', reasons: ['上一批补齐还没结束'] };
+            }
+            this._aborted = false;
+            this._batching = true;
+            this._stopReason = '';
+            const total = list.length;
+            let done = 0, filled = 0, failed = 0, consecutiveFail = 0, coolCount = 0;
+            const filledKeys = [];
+            const gap = Math.max(0, Number(CONFIG.TAG_BATCH_INTERVAL) || 0);
+            const width = Math.max(1, Math.min(8, Number(CONFIG.TAG_BATCH_CONCURRENCY) || 6));
+            const maxFail = Math.max(1, Number(CONFIG.TAG_BATCH_MAX_FAIL) || 5);
+            const chunk = Math.max(0, Number(CONFIG.TAG_BATCH_CHUNK) || 0);
+            const restSeconds = Math.max(0, Number(CONFIG.TAG_BATCH_REST) || 0);
+            const coolSeconds = Math.max(0, Number(CONFIG.TAG_BATCH_COOL) || 0);
+            const maxCool = Math.max(0, Number(CONFIG.TAG_BATCH_MAX_COOL) || 0);
+            const state = { coolingUntil: 0, coolingAttempt: 0, resting: false };
+            const pageSize = Math.max(1, Number(CONFIG.TAG_FILL_PAGE) || 120);
+            const pageTotal = Math.max(1, Math.ceil(total / pageSize));
+            let pageIndex = 0;
+            let lastReportAt = 0;
+            let restedAt = 0;
+            let restGate = null;
+            let coolGate = null;
+            const throttledKeys = [];
+
+            const report = (force = false) => {
+                const now = Date.now();
+                if (!force && now - lastReportAt < 200) return;
+                lastReportAt = now;
+                try {
+                    const left = state.coolingUntil ? Math.max(1, Math.ceil((state.coolingUntil - Date.now()) / 1000)) : 0;
+                    onProgress?.({
+                        done, total, filled, failed,
+                        stopped: this._aborted,
+                        stopReason: this._stopReason,
+                        coolingSeconds: left,
+                        coolingAttempt: state.coolingAttempt,
+                        resting: state.resting,
+                        pageIndex, pageTotal,
+                        reasons: [...this._lastError.values()].slice(-3)
+                    });
+                } catch (_) {}
+            };
+            report(true);
+
+            const wait = ms => new Promise(resolve => {
+                const until = Date.now() + Math.max(0, ms);
+                const tick = () => {
+                    if (this._aborted || Date.now() >= until) { resolve(); return; }
+                    setTimeout(tick, Math.min(500, Math.max(0, until - Date.now())));
+                };
+                tick();
+            });
+
+            const restIfNeeded = async () => {
+                if (!chunk || !restSeconds || done - restedAt < chunk) return;
+                if (restGate) { await restGate; return; }
+                restedAt = done;
+                state.resting = true;
+                report(true);
+                restGate = wait(restSeconds * 1000).then(() => {
+                    state.resting = false;
+                    restGate = null;
+                    report(true);
+                });
+                await restGate;
+            };
+
+            const coolDown = async () => {
+                if (coolGate) { await coolGate; return true; }
+                if (coolCount >= maxCool || !coolSeconds) return false;
+                coolCount += 1;
+                const ms = coolSeconds * 1000 * Math.pow(2, coolCount - 1);
+                state.coolingUntil = Date.now() + ms;
+                state.coolingAttempt = coolCount;
+                report(true);
+                coolGate = wait(ms).then(() => {
+                    state.coolingUntil = 0;
+                    coolGate = null;
+                });
+                await coolGate;
+                if (this._aborted) return false;
+                consecutiveFail = 0;
+                this.resetFailures('throttled');
+                const retry = throttledKeys.splice(0);
+                if (retry.length) {
+                    done = Math.max(0, done - retry.length);
+                    failed = Math.max(0, failed - retry.length);
+                    queue.push(...retry);
+                }
+                report(true);
+                return true;
+            };
+
+            const queue = [];
+            const worker = async () => {
+                while (queue.length && !this._aborted) {
+                    const key = queue.shift();
+                    let ok = false;
+                    try {
+                        ok = await this.fillOne(key, typeof coldIdsOf === 'function' ? (coldIdsOf(key) || []) : []);
+                    } catch (_) {
+                        ok = false;
+                    }
+                    done += 1;
+                    if (ok) { filled += 1; filledKeys.push(key); consecutiveFail = 0; } else {
+                        failed += 1;
+                        if (this._lastKind.get(key) !== 'gone') {
+                            consecutiveFail += 1;
+                            throttledKeys.push(key);
+                        }
+                    }
+                    report();
+                    if (consecutiveFail >= maxFail) {
+                        if (await coolDown()) continue;
+                        this._stopReason = 'throttled';
+                        this._aborted = true;
+                        break;
+                    }
+                    await restIfNeeded();
+                    if (queue.length && !this._aborted && gap) await wait(gap);
+                }
+            };
+
+            try {
+                try { setHistoryListRefreshHold(true); } catch (_) {}
+                for (let start = 0; start < total && !this._aborted; start += pageSize) {
+                    pageIndex += 1;
+                    queue.push(...list.slice(start, start + pageSize));
+                    await Promise.all(Array.from({ length: width }, () => worker()));
+                    report(true);
+                    if (this._aborted) break;
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
+            } finally {
+                try { setHistoryListRefreshHold(false); } catch (_) {}
+                this._batching = false;
+                try { TagMissStore.flush(true); } catch (_) {}
+            }
+            report();
+            return {
+                total, done, filled, failed,
+                stopped: this._aborted,
+                stopReason: this._stopReason,
+                cooled: coolCount,
+                filledKeys,
+                reasons: [...this._lastError.values()].slice(-3)
+            };
+        },
+
+        abort() { this._aborted = true; },
+
+        resetFailures(kind = null) {
+            if (!kind) {
+                this._failed.clear();
+                this._lastError.clear();
+                this._lastKind.clear();
+                return;
+            }
+            for (const id of [...this._failed]) {
+                if (this._lastKind.get(id) === kind) {
+                    this._failed.delete(id);
+                    this._lastError.delete(id);
+                    this._lastKind.delete(id);
+                }
+            }
+        },
+    };
     function normalizeAllLocalRecords() {
         let fixed = 0;
         GM_listValues().filter(k => RecordKey.isRecordKey(k)).forEach(key => {

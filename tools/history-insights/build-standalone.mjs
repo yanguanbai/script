@@ -19,6 +19,7 @@ function unbundle(code) {
 
 const segmentit = unbundle(read('vendor/segmentit.mjs'));
 const domains = unbundle(read('content-domains.mjs'));
+const regions = unbundle(read('region-domains.mjs'));
 const analytics = unbundle(read('analytics.mjs'));
 const workerBody = unbundle(read('worker.js'));
 
@@ -27,13 +28,17 @@ const { Segment, useDefault } = (function () {
 ${segmentit}
 return { Segment, useDefault };
 })();
-const { DOMAINS, classifyContent, domainFromMediaType, domainForRecord } = (function () {
+const { DOMAINS, classifyContent, classifyTags, domainById, domainFromMediaType, domainForRecord } = (function () {
 ${domains}
-return { DOMAINS, classifyContent, domainFromMediaType, domainForRecord };
+return { DOMAINS, classifyContent, classifyTags, domainById, domainFromMediaType, domainForRecord };
 })();
-const { analyze, loadHistory, mergeHistories } = (function () {
+const { analyze, loadHistory, mergeHistories, setRegionLookup, setTagLookup } = (function () {
+const { regionDomainOf, REGION_DICT, regionNameOf } = (function () {
+${regions}
+return { regionDomainOf, REGION_DICT, regionNameOf };
+})();
 ${analytics}
-return { analyze, loadHistory, mergeHistories };
+return { analyze, loadHistory, mergeHistories, setRegionLookup, setTagLookup };
 })();
 ${workerBody}
 `;

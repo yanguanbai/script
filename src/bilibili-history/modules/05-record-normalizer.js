@@ -19,6 +19,13 @@
         return `${url}${CONFIG.COVER_THUMB_SUFFIX}`;
     }
 
+    // 分区号规范化（2.1）：只收正整数。缺失时不落字段，
+    // 未补齐分区的记录存出来的结构与 5.16.x 完全一致，不产生空字段。
+    function normalizeMediaTid(value) {
+        const tid = Number(value);
+        return Number.isFinite(tid) && tid > 0 ? Math.floor(tid) : 0;
+    }
+
     const RecordNormalizer = {
         // 优先用有效时间戳生成标准时间文本；时间戳无效时保留原始文本。
         normalizeWatchTime(ts, original) {
@@ -122,7 +129,8 @@
                 mediaSubtitle: typeof rec.mediaSubtitle === 'string' ? rec.mediaSubtitle : '',
                 mediaTags: Array.isArray(rec.mediaTags)
                 ? [...new Set(rec.mediaTags.map(v => String(v || '').trim()).filter(Boolean))]
-                : []
+                : [],
+                ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {})
             };
 
             // 封面：只有拿到了合法地址才落字段，没封面时结构不变。
@@ -212,6 +220,7 @@
                 title: safeTitle,
                 authorName: typeof rec.authorName === 'string' ? rec.authorName : (typeof rec.author === 'string' ? rec.author : ''),
                 mediaType: typeof rec.mediaType === 'string' && rec.mediaType.trim() ? rec.mediaType.trim() : '视频',
+                ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {}),
                 collectionKey: typeof rec.collectionKey === 'string' ? rec.collectionKey : '',
                 smallCollections: Array.isArray(rec.smallCollections)
                     ? rec.smallCollections.map(sc => ({ title: String(sc?.title || '').trim(), order: Number.isFinite(Number(sc?.order)) && Number(sc.order) >= 0 ? Math.floor(Number(sc.order)) : 0 })).filter(sc => sc.title)
@@ -272,6 +281,7 @@
                 snapshots,
                 hasReachedWatchThreshold: part.hasReachedWatchThreshold === true,
                 officialHistorySeen: part.officialHistorySeen === true,
+                ...(normalizeMediaTid(part.mediaTid) ? { mediaTid: normalizeMediaTid(part.mediaTid) } : {}),
                 emptyRecord: false
             };
             // 分集封面：番剧每一集封面不同，必须落在分集上，不能只存容器级。
@@ -337,6 +347,7 @@
                     mediaType: rec.mediaType,
                     mediaSubtitle: '',
                     mediaTags: [],
+                    ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {}),
                     parts: rec.parts,
                     hasReachedWatchThreshold: anyThreshold,
                     ...(rec.pic ? { pic: rec.pic } : {})
@@ -360,6 +371,7 @@
                 mediaType: rec.mediaType,
                 mediaSubtitle: rec.mediaSubtitle,
                 mediaTags: rec.mediaTags,
+                ...(normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(rec.mediaTid) } : {}),
                 ...(rec.pic ? { pic: rec.pic } : {})
             };
         },
@@ -417,6 +429,8 @@
                         watchCount: part.watchCount || 0,
                         snapshots: part.snapshots || [],
                         hasReachedWatchThreshold: part.hasReachedWatchThreshold === true,
+                        // 分集自己的分区优先，没有就用容器的。
+                        ...(normalizeMediaTid(part.mediaTid) || normalizeMediaTid(rec.mediaTid) ? { mediaTid: normalizeMediaTid(part.mediaTid) || normalizeMediaTid(rec.mediaTid) } : {}),
                         // 分集自己的封面优先，没有就用容器的（多 P 视频每一 P 共用主封面）。
                         ...(part.pic || rec.pic ? { pic: part.pic || rec.pic } : {})
                     };
@@ -480,6 +494,7 @@
             title: record.title || record.collectionTitle || '',
             authorName: record.authorName || '',
             mediaType: record.mediaType && record.mediaType !== '视频' ? record.mediaType : '番剧',
+            ...(normalizeMediaTid(record.mediaTid) ? { mediaTid: normalizeMediaTid(record.mediaTid) } : {}),
             collectionKey: record.collectionKey || `season:${seasonId || key}`,
             parts: [],
             ...(aggregate ? { legacyAggregate: aggregate } : {}),
@@ -626,6 +641,7 @@
             ...(CONTAINER_TITLE_SOURCES.includes(mergedTitleSource) ? { titleSource: mergedTitleSource } : {}),
             authorName: target.authorName || incoming.authorName || '',
             mediaType: target.mediaType && target.mediaType !== '视频' ? target.mediaType : (incoming.mediaType || '视频'),
+            ...(normalizeMediaTid(target.mediaTid) || normalizeMediaTid(incoming.mediaTid) ? { mediaTid: normalizeMediaTid(target.mediaTid) || normalizeMediaTid(incoming.mediaTid) } : {}),
             collectionKey: target.collectionKey || incoming.collectionKey || '',
             smallCollections: [...(target.smallCollections || []), ...(incoming.smallCollections || [])],
             parts: (target.parts || []).map(p => ({ ...p, snapshots: [...(p.snapshots || [])] })),

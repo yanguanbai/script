@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.0.0
+// @version      6.1.0
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,23 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.0：记录新增平台元数据（视频标签、稿件分区），供观看报告端做内容域判定。
+//        一、字段
+//         - 记录新增 mediaTags（标签数组）与 mediaTid（分区编号），只在取到值时写入，
+//           老备份结构不变；容器、分集、季与合并逻辑一并对齐。
+//         - 字段只存平台给出的原始值，不存分区名与内容域：名称对照与判定规则随报告端版本演进，
+//           规则升级时不必回写历史记录；一万条记录合计约 70 KB。
+//        二、补齐流程
+//         - 设置页新增「平台标签与分区」分组：列出缺少元数据的条数，先取标签、再取分区，
+//           分页推进并在页间让出主线程，连续失败触发冷却后放回重试，可随时中止。
+//         - 与补齐封面同一套节奏与写入口：热层走 updateCommitted（静默），
+//           归档条目经冷库 updateMergedRecord 同步，两处不会出现版本差。
+//         - 稿件删除、私密或不可见的结论记入负缓存（标签 90 天、分区 180 天），
+//           到期前不再重复请求；负缓存有容量上限，超限按最早记录淘汰。
+//        三、已知限制
+//         - 未登录状态下接口对并发敏感：实测并发 12 时成功率不足 5%，并发 8 稳定在 99% 以上，
+//           因此标签并发默认为 6；请求过快会返回 412，触发后需等待冷却，面板会显示冷却秒数。
+//         - 番剧（ep/ss）与直播（live）没有分区字段，只补标签，报告端按媒体类型归类。
 // 6.0.0：长列表稳定性大版本 —— 封面按需出图、列表不再自己刷新、滚动位置不再被打掉。
 //        这版把 5.16.20 ~ 5.16.24 的连续修补合成一条主线，对外算一次大更新。
 //        一、封面按需加载

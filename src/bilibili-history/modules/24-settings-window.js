@@ -197,6 +197,13 @@
                             </div>
                             <p class="bvh-setting-note" data-cover-status>补齐封面用于处理开启采集之前留下的记录：面板先列出所有缺封面的条目，可逐条勾选；请求按并发 2、间隔 350ms 限速执行，连续失败达到阈值自动中止。开关改动后需点“保存设置”生效。</p>
                         </div>
+                        <div class="bvh-setting-group" id="bvh-group-region"><h4>平台标签与分区</h4>
+                            <p class="bvh-setting-note">这一组管理记录里的平台元数据：视频标签与分区编号。标签是发布者逐条标注的内容描述（单条约 5~6 个词，估 60 字节），分区编号是整数（单条约 12 字节）；两者都不保存名称对照，名称与内容域的映射由观看报告端按版本维护，脚本只采集平台给出的原始值，规则调整时不必回写历史记录。报告端判定顺序为平台标签、平台分区、标题关键词、作者名。</p>
+                            <div class="bvh-cold-management">
+                                <button type="button" data-enrich-fill>补齐标签与分区…</button>
+                            </div>
+                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。</p>
+                        </div>
                         <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
                             <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
                             <label class="bvh-setting-row"><span>本次同步明细 <small title="开启后，官方历史同步结束会在历史页顶部插入这张卡片（新增 N · 更新 M，可展开逐条看、可复制）；关闭则不插卡片，同步照常进行。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-sync-card><span class="bvh-toggle-track" aria-hidden="true"></span></label>
@@ -1864,6 +1871,7 @@
         // 封面（5.16.0）：开关提示 + 补齐入口。
         bindCoverToggles(overlay);
         SettingsOperations.bind(overlay.querySelector('[data-cover-fill]'), 'click', () => openCoverFillPanel(overlay));
+        SettingsOperations.bind(overlay.querySelector('[data-enrich-fill]'), 'click', () => openEnrichFillPanel(overlay));
     }
 
     // 封面开关的状态说明：说明开启后的实际行为与代价，而不是只报“已开启”。
@@ -2262,6 +2270,149 @@
                     }
                 }
             }
+        }
+    }
+
+    // 补齐平台元数据面板（2.1）。
+    // 候选取自热层索引中缺少标签或分区号的 BV 键，执行顺序先标签、后分区：
+    // 标签是内容域判定的第一级证据（发布者逐条标注），分区只作兜底，先拿价值更高的那一份。
+    // 不列逐条勾选清单：两项都是平台给出的事实，没有取舍空间，只报进度与结果。
+    // 已归档条目只要热层副本还在，写入时由对应服务同步冷库副本，避免两处不一致。
+    let enrichFillOpening = false;
+    async function openEnrichFillPanel(overlay = null) {
+        if (enrichFillOpening) return;
+        if (TagService.isBusy() || RegionService.isBusy()) {
+            alert('上一批补齐还没结束，请等它跑完，或先回到面板点「停止」。');
+            return;
+        }
+        enrichFillOpening = true;
+        const button = overlay?.querySelector ? overlay.querySelector('[data-enrich-fill]') : null;
+        const restoreButton = () => { if (button) { button.disabled = false; button.textContent = '补齐标签与分区…'; } };
+        if (button) { button.disabled = true; button.textContent = '正在收集…'; }
+        // 进面板等于"这次想再试一次"：上一轮被限流中止的条目放回候选；
+        // 已确认取不到的（稿件已删、不可见）留在负缓存，不再请求。
+        TagService.resetFailures('throttled');
+        RegionService.resetFailures('throttled');
+
+        try {
+            const index = HistoryViewIndex._index;
+            const indexReady = !!(index && HistoryViewIndex._ready);
+            const itemsByKey = indexReady ? (index.itemsByKey || {}) : {};
+            const coldIdsOf = new Map();
+            const tagKeys = [];
+            const regionKeys = [];
+            for (const key of Object.keys(itemsByKey)) {
+                const item = itemsByKey[key];
+                if (!item || !RegionService.endpointOf(key)) continue;
+                const ids = (item._coldDatabaseIds || (item._coldDatabaseId ? [item._coldDatabaseId] : [])).filter(Boolean);
+                if (ids.length) coldIdsOf.set(key, ids);
+                if (!(Array.isArray(item.mediaTags) && item.mediaTags.length) && !TagService.isKnownMiss(key)) tagKeys.push(key);
+                if (!(Number(item.mediaTid) > 0) && !RegionService.isKnownMiss(key)) regionKeys.push(key);
+            }
+            const missTags = TagService.missCount();
+            const missRegions = RegionService.missCount();
+
+            const mask = document.createElement('div');
+            mask.className = 'bvh-cover-fill-mask';
+            const panel = document.createElement('div');
+            panel.className = 'bvh-cover-fill-panel';
+            panel.innerHTML = `
+                <div class="bvh-cover-fill-head">
+                    <span>补齐标签与分区</span>
+                    <button type="button" data-close aria-label="关闭">✕</button>
+                </div>
+                <p class="bvh-cover-fill-note" data-note></p>
+                <div class="bvh-cover-fill-actions">
+                    <button type="button" data-start disabled>开始补齐</button>
+                    <button type="button" data-stop hidden>停止</button>
+                </div>
+                <div class="bvh-cover-fill-progress" data-progress hidden></div>
+            `;
+            const noteDom = panel.querySelector('[data-note]');
+            const progressDom = panel.querySelector('[data-progress]');
+            const startBtn = panel.querySelector('[data-start]');
+            const stopBtn = panel.querySelector('[data-stop]');
+            const close = () => {
+                if (TagService.isBusy() || RegionService.isBusy()) {
+                    const ok = confirm('补齐还在进行，关闭面板会中止这一批。确定关闭吗？');
+                    if (!ok) return;
+                    TagService.abort();
+                    RegionService.abort();
+                }
+                mask.remove();
+                restoreButton();
+            };
+            panel.querySelector('[data-close]').addEventListener('click', close);
+            mask.addEventListener('click', event => { if (event.target === mask) close(); });
+            mask.appendChild(panel);
+            document.body.appendChild(mask);
+
+            const fmtSeconds = value => {
+                const seconds = Math.max(0, Math.round(Number(value) || 0));
+                if (seconds < 60) return `${seconds} 秒`;
+                const minutes = Math.floor(seconds / 60);
+                const rest = seconds % 60;
+                return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+            };
+
+            if (!tagKeys.length && !regionKeys.length) {
+                noteDom.innerHTML = `没有缺少元数据的记录`
+                    + `${missTags ? `；另有 <b>${missTags}</b> 条已确认取不到标签` : ''}`
+                    + `${missRegions ? `；<b>${missRegions}</b> 条已确认取不到分区` : ''}`
+                    + `。这类条目对应稿件删除或不可见，负缓存到期前不再请求。`
+                    + `${indexReady ? '' : '热层索引未就绪，刷新历史页后重试。'}`;
+                return;
+            }
+
+            noteDom.innerHTML = `缺少标签 <b>${tagKeys.length}</b> 条、缺少分区号 <b>${regionKeys.length}</b> 条`
+                + `${missTags || missRegions ? `；已确认取不到：标签 <b>${missTags}</b>、分区 <b>${missRegions}</b>` : ''}。`
+                + `先取标签、再取分区。标签并发 <b>${Math.max(1, Math.min(8, Number(CONFIG.TAG_BATCH_CONCURRENCY) || 6))}</b>、间隔 <b>${Math.max(0, Number(CONFIG.TAG_BATCH_INTERVAL) || 0)}</b>ms，`
+                + `分区并发 <b>${Math.max(1, Math.min(16, Number(CONFIG.REGION_BATCH_CONCURRENCY) || 8))}</b>、间隔 <b>${Math.max(0, Number(CONFIG.REGION_BATCH_INTERVAL) || 0)}</b>ms；`
+                + `连续失败先冷却 ${fmtSeconds(Number(CONFIG.TAG_BATCH_COOL) || 0)} 后放回重试，三次仍被拒才停。`
+                + `标签与分区都不会变动，取得一次后长期有效。`;
+            startBtn.disabled = false;
+
+            startBtn.addEventListener('click', async () => {
+                startBtn.disabled = true;
+                startBtn.hidden = true;
+                stopBtn.hidden = false;
+                stopBtn.disabled = false;
+                progressDom.hidden = false;
+                const render = (stage, info) => {
+                    const pages = info.pageTotal > 1 ? `（第 ${info.pageIndex}/${info.pageTotal} 页）` : '';
+                    let head = `${stage}：已处理 ${info.done} / ${info.total}，成功 ${info.filled}，失败 ${info.failed}${pages}`;
+                    if (info.coolingSeconds) head += `；被限流，冷却 ${info.coolingSeconds} 秒后重试（第 ${info.coolingAttempt} 次）`;
+                    else if (info.resting) head += '；分段休整中';
+                    else if (info.stopped) head += `；已中止${info.stopReason === 'throttled' ? '（连续失败触发冷却）' : ''}`;
+                    const last = info.reasons && info.reasons.length ? info.reasons[info.reasons.length - 1] : '';
+                    progressDom.textContent = `${head}${last ? `；最近错误：${last}` : ''}`;
+                };
+                const runStage = async (label, service, keys) => {
+                    if (!keys.length) return { filled: 0, stopped: false };
+                    return service.fillMany(keys, { onProgress: info => render(label, info), coldIdsOf: key => coldIdsOf.get(key) || [] });
+                };
+                try {
+                    const tagResult = await runStage('标签', TagService, tagKeys);
+                    if (!tagResult.stopped) await runStage('分区', RegionService, regionKeys);
+                    if (tagResult.filled) {
+                        try { HistoryViewIndex.refresh?.(); } catch (_) { /* 索引刷新失败不影响已写入的数据 */ }
+                    }
+                } finally {
+                    stopBtn.hidden = true;
+                    startBtn.hidden = false;
+                    startBtn.disabled = false;
+                    startBtn.textContent = '再补一次';
+                    restoreButton();
+                }
+            });
+            stopBtn.addEventListener('click', () => {
+                TagService.abort();
+                RegionService.abort();
+                stopBtn.disabled = true;
+            });
+        } finally {
+            enrichFillOpening = false;
+            if (!TagService.isBusy() && !RegionService.isBusy()) restoreButton();
         }
     }
 

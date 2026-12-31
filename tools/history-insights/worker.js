@@ -1,10 +1,22 @@
-import { analyze, loadHistory, mergeHistories } from './analytics.mjs';
+import { analyze, loadHistory, mergeHistories, setRegionLookup, setTagLookup } from './analytics.mjs';
 
 let records = [];
 
 self.onmessage = async event => {
-  const { type, file, text, filename, files, start, end, requestId } = event.data || {};
+  const { type, file, text, filename, files, start, end, requestId, regions, tags } = event.data || {};
   try {
+    if (type === 'regions') {
+      // 本地分区缓存（BV → tid）：脚本补全过的记录自带 mediaTid，没补过的靠这份缓存兜底。
+      const map = regions && typeof regions === 'object' ? regions : {};
+      setRegionLookup(key => Number(map[key]) || 0);
+      return;
+    }
+    if (type === 'tags') {
+      // 本地标签缓存（BV → 标签数组）：记录里通常没有标签字段，判定依赖这份缓存。
+      const map = tags && typeof tags === 'object' ? tags : {};
+      setTagLookup(key => (Array.isArray(map[key]) ? map[key] : null));
+      return;
+    }
     if (type === 'load') {
       // 支持一次读多个备份：逐个解析后在主线程之外合并，同一视频的快照取并集、次数取最大。
       const list = Array.isArray(files) && files.length
