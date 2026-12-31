@@ -612,12 +612,22 @@
             .bvh-cover-fill-list li { padding: 3px 6px; border-radius: 7px; }
             .bvh-cover-fill-list li:hover { background: rgba(0, 0, 0, .035); }
             .bvh-cover-fill-list li.is-done { opacity: .45; }
-            .bvh-cover-fill-list label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
-            .bvh-cover-fill-key { font-variant-numeric: tabular-nums; color: var(--bvh-theme-muted, #77717c); min-width: 78px; }
+            .bvh-cover-fill-list label { display: flex; align-items: center; gap: 7px; cursor: pointer; min-width: 0; }
+            /* 键与「冷库」标记都不可压缩：flex 默认会把过长的键压到内容宽度以下，
+               文字溢出就会压到相邻标记上，看起来像两块重叠。键超长时自己省略。 */
+            .bvh-cover-fill-list input[type="checkbox"] { flex: 0 0 auto; margin: 0; }
+            .bvh-cover-fill-key {
+                flex: 0 0 auto; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                font-variant-numeric: tabular-nums; color: var(--bvh-theme-muted, #77717c);
+            }
             .bvh-cover-fill-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            /* 补齐进行中：设置窗口整体不可交互，避免任务跑着还去改开关/导出/清理，
+               两边的写入与索引刷新撞在一起就会出现列表乱跳、界面卡住。 */
+            #bvh-settings-overlay.bvh-cover-busy { pointer-events: none; }
+            #bvh-settings-overlay.bvh-cover-busy .bvh-settings-dialog { opacity: .6; filter: saturate(.6); }
             /* 冷库来源标记：这条热层已经没有副本，补写要走数据库那条路径。 */
             .bvh-cover-fill-cold {
-                flex: 0 0 auto; margin-right: 6px; padding: 1px 5px; border-radius: 5px;
+                flex: 0 0 auto; margin-right: 0; padding: 1px 5px; border-radius: 5px;
                 border: 1px solid color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 45%, transparent);
                 background: color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 12%, transparent);
                 color: var(--bvh-theme-accent, #fb7299); font-size: .86em; white-space: nowrap;

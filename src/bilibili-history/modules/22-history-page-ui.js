@@ -94,13 +94,23 @@
                 setHistoryPanelOpen(false);
             };
 
-            document.getElementById('hp-settings').onclick = openSettingsWindow;
+            // 补齐封面期间挡掉会批量写记录或改配置的入口：两条写库路径叠在一起，
+            // 索引刷新与写入互相触发，表现就是列表一直跳、界面卡住。
+            // 导出是只读的，照常放行。
+            const guardWhileCoverFilling = fn => function (...args) {
+                if (typeof CoverService !== 'undefined' && CoverService.isBusy && CoverService.isBusy()) {
+                    alert('正在补齐封面，先到补全面板点「停止」再做这一步。');
+                    return undefined;
+                }
+                return fn.apply(this, args);
+            };
+            document.getElementById('hp-settings').onclick = guardWhileCoverFilling(openSettingsWindow);
             document.getElementById('hp-export').onclick = () => StorageApi.exportAllRecords();
             document.getElementById('hp-export-csv').onclick = StorageApi.exportCSVRecords;
-            document.getElementById('hp-import').onclick = StorageApi.importRecords;
+            document.getElementById('hp-import').onclick = guardWhileCoverFilling(StorageApi.importRecords);
             // “清理已备份过期记录”和“清空全部”只在设置页保留：它们不可恢复，
             // 而历史页面板是随手打开就能点的入口，容易误触，因此这里不再放按钮。
-            document.getElementById('hp-sync').onclick = () => OfficialHistorySync.sync(false);
+            document.getElementById('hp-sync').onclick = guardWhileCoverFilling(() => OfficialHistorySync.sync(false));
 
             const renderHistoryPageSearch = debounce(value => {
                 HistoryListRenderer.renderInto(document.getElementById('bvh-hp-list'), value, 'history-page');

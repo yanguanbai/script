@@ -1886,6 +1886,11 @@
     let coverFillOpening = false;
     async function openCoverFillPanel(overlay = null) {
         if (coverFillOpening) return;
+        // 已经有批量任务在跑，就别再开第二个面板：两批同时写库会让列表和进度乱掉。
+        if (CoverService.isBusy()) {
+            alert('正在补齐封面，请等这一批跑完，或先回到面板点「停止」。');
+            return;
+        }
         // 打开面板就等于"这次想再试一次"：把上一轮被限流（throttled）的失败记忆放掉，
         // 那些条目还能重新进候选；而确认没封面（gone）的继续记住，不再反复请求。
         CoverService.resetFailures('throttled');
@@ -1970,12 +1975,19 @@
 
         if (!missing.length) {
             const knownMiss = CoverService.missCount();
-            if (knownMiss && confirm(`热层与冷库里都没有待补的记录了。另有 ${knownMiss} 条此前已确认没有封面（已删、私密或接口不返回封面）而被跳过。要清除这些记忆、重新扫一遍吗？`)) {
-                CoverService.clearMiss();
-                CoverService.resetFailures();
-                restoreButton();
-                openCoverFillPanel(overlay);
-                return;
+            if (knownMiss) {
+                const warning = `热层与冷库里都没有待补的记录了。\n\n`
+                    + `另有 ${knownMiss} 条此前已确认没有封面（已删、私密，或番剧/直播接口不返回封面）而被跳过。\n\n`
+                    + `清除这份记忆后，这 ${knownMiss} 条会重新请求一次接口：配额按累计量算，多出来的请求会挤占以后能补的名额，`
+                    + `其中大部分大概仍然取不到，还可能因此更早撞上 412 限流。\n\n`
+                    + `只在确认某些稿件重新公开、值得再试一次时清除。要清除吗？`;
+                if (confirm(warning) && confirm(`二次确认：清掉这 ${knownMiss} 条「确认无封面」的记忆并重新扫描？`)) {
+                    CoverService.clearMiss();
+                    CoverService.resetFailures();
+                    restoreButton();
+                    openCoverFillPanel(overlay);
+                    return;
+                }
             }
             alert(databases.length
                 ? '热层与冷库里都没有需要补齐的记录了。'
@@ -2004,7 +2016,7 @@
                 <span>补齐封面</span>
                 <button type="button" data-close aria-label="关闭">✕</button>
             </div>
-            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出。接口回答"这条没有封面"（已删、私密、番剧/直播接口不返回封面）的条目会被记成「无封面」并长期保存，有效期 ${Math.max(1, Number(CONFIG.COVER_MISS_TTL_DAYS) || 30)} 天，期间不扫描、不请求${missSkipped ? `，本次已跳过 <b>${missSkipped}</b> 条` : ''}；想再试一次用上面的「重扫」按钮清掉这份记忆。网络异常与限流不算「无封面」，不写入这份记忆。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}补齐速度由并发与间隔决定，当前同时跑 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b> 条、每条之间停 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b> 毫秒。接口配额按账号的<b>累计请求量</b>算，不是按瞬时速度算，所以每补 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条会主动休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；一旦连续失败到 5 次，会先冷却再继续（第 1/2/3 次冷却依次约 ${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}），三次冷却后仍被拒才停下。已写入的条目不会再请求一次，下次打开本面板只列还缺封面的。</p>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条缺封面${coldCount ? `，冷库 <b>${coldCount}</b> 条` : ''}${databases.length ? `（扫 ${databases.length} 个库、${coldScanned} 行）` : ''}。取消勾选即跳过，已补到的不再列出${missSkipped ? `；另有 <b>${missSkipped}</b> 条<b>确认无封面</b>，${Math.max(1, Number(CONFIG.COVER_MISS_TTL_DAYS) || 30)} 天内不再请求，要重试就点「重扫」` : ''}。<br>并发 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b>、间隔 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b>ms，每 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；连续失败先冷却 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}</b> / <b>${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}</b> / <b>${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}</b>，三次仍被拒才停。配额按账号<b>累计请求量</b>算，撞墙就停一会儿再「再补一次」。${indexReady ? '' : '热层索引未就绪，本次只列冷库记录。'}${coldNotes.length ? ` 冷库提示：${coldNotes.join('；')}。` : ''}</p>
             <div class="bvh-cover-fill-actions">
                 <button type="button" data-all>全选</button>
                 <button type="button" data-none>全不选</button>
@@ -2061,14 +2073,48 @@
         });
         syncPicked();
 
-        const close = () => mask.remove();
+        // 关面板：任务在跑时不许关。关掉就没有「停止」按钮了，
+        // 后台还在写库、用户却以为已经停了，这是最容易出问题的一条路。
+        const close = () => {
+            if (CoverService.isBusy()) {
+                alert('正在补齐封面，先点「停止」再关闭。');
+                return;
+            }
+            mask.remove();
+        };
         panel.querySelector('[data-close]')?.addEventListener('click', close);
         mask.addEventListener('click', event => { if (event.target === mask) close(); });
+
+        // 任务期间把面板与设置窗口一起按下：面板里只留「停止」可点，
+        // 设置窗口整体不可交互（见样式 [族 D · 封面补齐面板] 的 .bvh-cover-busy）。
+        const setLocked = locked => {
+            const controls = [panel.querySelector('[data-all]'), panel.querySelector('[data-none]'),
+                panel.querySelector('[data-rescan]'), panel.querySelector('[data-close]'), startBtn];
+            controls.forEach(el => { if (el) el.disabled = !!locked; });
+            listDom.querySelectorAll('input[type="checkbox"]').forEach(box => {
+                if (locked) box.disabled = true;
+                // 已经补到的条目保持禁用，解锁时不要把它重新打开。
+                else if (!box.closest('li')?.classList.contains('is-done')) box.disabled = false;
+            });
+            if (overlay && overlay.classList) overlay.classList.toggle('bvh-cover-busy', !!locked);
+        };
         // 重扫：先放掉「确认无封面」的记忆，再重新走一遍候选枚举。
         // 这条出口是必要的 —— 稿件重新公开后封面会变回可取，没有它那些条目就永远补不上。
+        // 但它会把一份有用的负缓存清空，代价是真实的请求量，所以必须让用户看清代价再决定：
+        // 一次说明代价、一次确认动作，两道都过才执行。
         panel.querySelector('[data-rescan]')?.addEventListener('click', () => {
+            if (CoverService.isBusy()) { alert('正在补齐封面，先点「停止」再重扫。'); return; }
             const had = CoverService.missCount();
-            if (!confirm(`将清除 ${had} 条「确认无封面」的记录并重新扫描，这些条目会再请求一次接口。继续？`)) return;
+            if (!had) { alert('现在没有「确认无封面」的记录，不需要重扫。'); return; }
+            const warning = `重扫会把 ${had} 条「确认没有封面」的记录全部作废，让它们重新进入候选。\n\n`
+                + `会有这些后果：\n`
+                + `· 这 ${had} 条会重新请求一次接口。账号配额按累计请求量算，多出来的请求会直接挤占本轮能补的名额；\n`
+                + `· 它们大多是已经删掉、设为私密、或接口本来就不返回封面的稿件（番剧与直播也是），大概率白跑；\n`
+                + `· 请求量上去了，更容易更早撞上 412 限流，冷却与休整也会跟着变多；\n`
+                + `· 重扫只是重新列一遍候选，不会自动开始补齐 —— 之后要你自己勾选再点「开始补齐」。\n\n`
+                + `只在确认某些稿件重新公开、值得再试一次的时候用。继续吗？`;
+            if (!confirm(warning)) return;
+            if (!confirm(`二次确认：现在清掉这 ${had} 条记忆并重新扫描？\n记忆一旦清除不会自动恢复（除非那些条目再次被确认没有封面）。`)) return;
             CoverService.clearMiss();
             CoverService.resetFailures();
             close();
@@ -2090,16 +2136,19 @@
         startBtn?.addEventListener('click', async () => {
             const keys = [...picked];
             if (!keys.length) { alert('一条都没选，没法补。'); return; }
+            // 已有任务在跑就不再开新的一批；正常路径下面板已经锁住了，这里是兜底。
+            if (CoverService.isBusy()) { alert('上一批还没结束，先点「停止」。'); return; }
             const width = Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
             const gap = Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0);
             const estimatedSeconds = keys.length * (gap + 220) / width / 1000;
             const startedAt = Date.now();
+            setLocked(true);
             startBtn.disabled = true;
             startBtn.textContent = '补齐中…';
             stopBtn.hidden = false;
             progressDom.hidden = false;
             progressDom.textContent = `0 / ${keys.length} · 预计 ${fmtSeconds(estimatedSeconds)}`
-                + `（并发 ${width}、间隔 ${gap}ms，可随时停止）`;
+                + `（并发 ${width}、间隔 ${gap}ms，可随时停止；补齐期间设置窗口已锁定，改配置请先停）`;
             const result = await CoverService.fillMany(keys, {
                 coldIdsOf: key => coldIdsByKey.get(key) || [],
                 onProgress: ({ done, total, filled, failed, stopped, stopReason, coolingSeconds, coolingAttempt, resting, reasons }) => {
@@ -2118,9 +2167,14 @@
                         + why;
                 }
             });
+            setLocked(false);
             startBtn.disabled = false;
-            startBtn.textContent = '再补一次';
+            startBtn.textContent = result.stopReason === 'busy' ? '开始补齐' : '再补一次';
             stopBtn.hidden = true;
+            if (result.stopReason === 'busy') {
+                progressDom.textContent = '上一批还在跑，本次没有启动。等它结束再点。';
+                return;
+            }
             progressDom.textContent = `完成：成功 ${result.filled} 条，失败 ${result.failed} 条，共 ${result.total} 条。`
                 + (result.cooled ? `期间被限流冷却 ${result.cooled} 次。` : '')
                 + (result.stopped && result.stopReason === 'throttled'

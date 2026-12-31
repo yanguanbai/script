@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.6
+// @version      5.16.7
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.7：补齐任务期间上锁，避免一边扫描一边乱点导致卡死与乱跳。
+//         - 互斥：fillMany 见到 _batching 直接返回 stopReason='busy'，
+//           两批共用同一份失败记忆、休整闸门和冷却计数，同时跑会互相打架。
+//         - 面板：开始后禁掉全选/全不选/重扫/关闭与逐条勾选，只留「停止」；
+//           任务在跑时关面板会提示先停止（关掉就没有停止按钮，后台还在写库）。
+//         - 设置窗口：任务期间加 .bvh-cover-busy，整体 pointer-events:none 并变暗；
+//           历史面板的「同步官方历史」「导入JSON」「设置」也一并挡下，导出只读照常。
+//         - 已补到的条目在解锁后仍保持禁用，不会被重新勾上。
 // 5.16.6：把"确认没有封面"记成持久记录，不再一遍遍重新扫。
 //         - 接口明确答没有封面的条目（已删、私密、接口不返回封面、记录不在本地）
 //           写进 bvh_cover_miss_v1，有效期 COVER_MISS_TTL_DAYS（默认 30 天），

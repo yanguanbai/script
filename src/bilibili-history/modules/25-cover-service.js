@@ -129,6 +129,10 @@
         // 批量补齐进行中的标记：这期间不接列表渲染的自动补，避免刷新与排队互相触发。
         _batching: false,
 
+        // 批量任务是否在跑。补全面板和设置窗口用它上锁：
+        // 任务期间不允许改配置、改开关、重开面板、再点一次开始。
+        isBusy() { return this._batching; },
+
         // 记录键 → 官方接口。不认识的键返回空串，调用方直接跳过。
         endpointOf(key) {
             const raw = String(key || '').trim();
@@ -355,6 +359,14 @@
             const list = [...new Set((Array.isArray(keys) ? keys : [])
                 .map(key => String(key || '').trim())
                 .filter(Boolean))];
+            // 互斥：同一时刻只允许一批在跑。两批共用同一份失败记忆、同一个休整闸门与冷却计数，
+            // 同时跑会重复请求同一键、冷却互相打架，界面那边也会各写各的进度，表现就是卡住或乱跳。
+            if (this._batching) {
+                return {
+                    total: list.length, done: 0, filled: 0, failed: 0, filledKeys: [],
+                    cooled: 0, stopped: true, stopReason: 'busy', reasons: ['上一批补齐还没结束']
+                };
+            }
             this._aborted = false;
             this._batching = true;
             this._stopReason = '';

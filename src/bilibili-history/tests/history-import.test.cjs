@@ -1039,6 +1039,43 @@ async function verifyCoverMissMemory() {
   console.log('Cover miss memory persistence passed');
 }
 
+// 补齐任务的互斥锁：一批在跑时不许再开第二批，跑完必须解锁。
+async function verifyCoverTaskLock() {
+  const { CoverService, CONFIG } = ctx.bvhTest;
+  const saved = { ...CONFIG };
+  const savedFetch = CoverService.fetchCover;
+  const savedWrite = CoverService.writeCover;
+  const savedCold = CoverService.writeCoverToCold;
+  try {
+    CONFIG.COVER_BATCH_CONCURRENCY = 2;
+    CONFIG.COVER_BATCH_INTERVAL = 0;
+    CONFIG.COVER_BATCH_CHUNK = 0;
+    CoverService.fetchCover = async () => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return 'https://i0.hdslb.com/bfs/archive/lock.jpg';
+    };
+    CoverService.writeCover = async () => true;
+    CoverService.writeCoverToCold = async () => true;
+    CoverService.resetFailures();
+
+    assert.equal(CoverService.isBusy(), false, '没有任务时不该是锁定状态');
+    const keys = Array.from({ length: 6 }, (unused, index) => `BV1lock${index}`);
+    const first = CoverService.fillMany(keys, {});
+    const second = await CoverService.fillMany(keys, {});
+    assert.equal(second.stopReason, 'busy', '第二批必须被互斥挡下');
+    assert.equal(second.filled, 0);
+    await first;
+    assert.equal(CoverService.isBusy(), false, '一批跑完必须解锁，否则面板会一直锁着');
+  } finally {
+    Object.assign(CONFIG, saved);
+    CoverService.fetchCover = savedFetch;
+    CoverService.writeCover = savedWrite;
+    CoverService.writeCoverToCold = savedCold;
+    CoverService.resetFailures();
+  }
+  console.log('Cover task lock cases passed');
+}
+
 await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
@@ -1049,5 +1086,6 @@ verifySiblingCollectionTitleRepair();
 await verifyCoverWrite();
 await verifyCoverBatchBackoff();
 await verifyCoverMissMemory();
+await verifyCoverTaskLock();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });
