@@ -175,3 +175,29 @@ test('aggregates a season as one work instead of ranking single episodes', () =>
   assert.equal(row.parts, 2);
   assert.equal(row.partTotal, 2);
 });
+
+test('keeps the cover when merging backups where only one side has it', () => {
+  const withCover = { records: { a: { data: { key: 'BV1cover', title: '有封面的记录', authorName: 'UP', mediaType: '视频', watchCount: 2, lastTs: 1700000000, pic: 'https://i1.hdslb.com/bfs/archive/abc.jpg', snapshots: [{ ts: 1700000000 }] } } } };
+  const oldNoCover = { records: { a: { data: { key: 'BV1cover', title: '有封面的记录', authorName: 'UP', mediaType: '视频', watchCount: 3, lastTs: 1700000100, snapshots: [{ ts: 1700000100 }] } } } };
+  const first = loadHistory(JSON.stringify(withCover), 'a.json').records;
+  const second = loadHistory(JSON.stringify(oldNoCover), 'b.json').records;
+  // 老备份在后：空 pic 不能把已有的封面覆盖掉
+  const merged = mergeHistories([{ records: first }, { records: second }]);
+  assert.equal(merged.records.length, 1);
+  assert.equal(merged.records[0].pic, 'https://i1.hdslb.com/bfs/archive/abc.jpg');
+  // 顺序反过来同样不能丢
+  const reversed = mergeHistories([{ records: second }, { records: first }]);
+  assert.equal(reversed.records[0].pic, 'https://i1.hdslb.com/bfs/archive/abc.jpg');
+  // 两边都没有就是空串，渲染端据此不画图
+  const plain = mergeHistories([{ records: loadHistory(JSON.stringify(oldNoCover), 'c.json').records }]);
+  assert.equal(plain.records[0].pic, '');
+});
+
+test('keeps the cover when the same work is merged from CSV into JSON', () => {
+  const json = loadHistory(JSON.stringify({ records: { a: { data: { key: 'BV1mix', title: '混合来源', authorName: 'UP', mediaType: '视频', watchCount: 1, lastTs: 1700000000, pic: 'https://i0.hdslb.com/bfs/archive/mix.jpg', snapshots: [{ ts: 1700000000 }] } } } }), 'a.json').records;
+  const csv = 'bv_key,title,author_name,media_type,watch_count,last_ts,bv_key\nBV1mix,混合来源,UP,视频,2,1700000100,BV1mix\n';
+  const merged = mergeHistories([{ records: json }, { records: loadHistory(csv, 'b.csv').records }]);
+  assert.equal(merged.records.length, 1);
+  assert.equal(merged.records[0].pic, 'https://i0.hdslb.com/bfs/archive/mix.jpg');
+  assert.equal(merged.records[0].count, 2);
+});

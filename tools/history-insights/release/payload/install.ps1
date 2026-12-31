@@ -1,10 +1,10 @@
-﻿# History Insights 安装脚本（由安装包自动调用，也可手动运行）
+# History Insights 安装脚本（由安装包自动调用，也可手动运行）
 # 装到用户目录，不需要管理员权限；快捷方式、开始菜单、卸载项都在当前用户下。
 # 覆盖安装即升级：先停掉正在跑的服务、清掉旧的程序文件，再装新的；用户配置（备份目录）不动。
 param(
   [string]$Source = $PSScriptRoot,
   [string]$Dir = '',
-  [string]$Version = '1.0.2',
+  [string]$Version = '1.0.3',
   [switch]$NoShortcut,
   [switch]$NoLaunch,
   [switch]$NoAsk

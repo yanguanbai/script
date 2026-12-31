@@ -150,7 +150,7 @@ function uniqueRecords(records) {
       [snapshot.ts, snapshot.pos, snapshot.progress || '', snapshot.source || '', snapshot.author || '', snapshot.watchTimeStr || '', snapshot.completed ? 1 : 0].join('|'),
       snapshot
     ]));
-    byKey.set(record.key, { ...current, ...record, count: Math.max(current.count, record.count), lastTs: Math.max(current.lastTs, record.lastTs), snapshots: [...snapshots.values()] });
+    byKey.set(record.key, { ...current, ...record, count: Math.max(current.count, record.count), lastTs: Math.max(current.lastTs, record.lastTs), pic: record.pic || current.pic || '', snapshots: [...snapshots.values()] });
   }
   return [...byKey.values()];
 }
