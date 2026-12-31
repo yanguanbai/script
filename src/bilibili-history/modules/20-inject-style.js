@@ -180,6 +180,15 @@
             .bvh-settings-nav button { padding:6px 12px; border:1px solid var(--bvh-theme-border,#eadfe5); border-radius:999px; background:var(--bvh-theme-card,#fff); color:var(--bvh-theme-muted,#77717c); font-size:12px; cursor:pointer; transition:color .2s,border-color .2s,background .2s; }
             .bvh-settings-nav button:hover { color:var(--bvh-theme-accent,#fb7299); border-color:var(--bvh-theme-accent,#fb7299); background:color-mix(in srgb,var(--bvh-theme-accent,#fb7299) 10%,var(--bvh-theme-card,#fff)); }
             .bvh-setting-group h5 { margin:14px 0 8px; color:var(--bvh-theme-settings-text,#624b54); font-size:13px; letter-spacing:.6px; }
+            /* 二级目录：点一级分组后在导航下方列出该组小节，滚动时同步高亮当前小节。 */
+            .bvh-settings-nav button.is-active { color:#fff; border-color:var(--bvh-theme-accent,#fb7299); background:var(--bvh-theme-accent,#fb7299); }
+            .bvh-settings-subnav { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; padding:0 0 8px; border-bottom:1px dashed var(--bvh-theme-border,#eadfe5); }
+            .bvh-settings-subnav[hidden] { display:none; }
+            .bvh-settings-subnav button { padding:4px 10px; border:1px solid transparent; border-radius:8px; background:var(--bvh-theme-panel,#f7f7f9); color:var(--bvh-theme-muted,#77717c); font-size:12px; cursor:pointer; transition:color .2s,background .2s; }
+            .bvh-settings-subnav button:hover { color:var(--bvh-theme-accent,#fb7299); }
+            .bvh-settings-subnav button.is-active { color:var(--bvh-theme-accent,#fb7299); background:color-mix(in srgb,var(--bvh-theme-accent,#fb7299) 12%,var(--bvh-theme-panel,#f7f7f9)); }
+            .bvh-setting-group h5.bvh-sub { display:flex; align-items:center; gap:7px; margin:18px 0 6px; padding-top:10px; border-top:1px solid var(--bvh-theme-border,#eadfe5); scroll-margin-top:12px; }
+            .bvh-setting-group h5.bvh-sub:before { content:""; width:6px; height:6px; border-radius:2px; background:var(--bvh-theme-accent,#fb7299); opacity:.75; }
             .bvh-setting-date-range { display:flex; flex-wrap:wrap; gap:8px; }
             .bvh-setting-date-range input { flex:1 1 120px; min-width:0; padding:7px 9px; border:1px solid var(--bvh-theme-border,#eadfe5); border-radius:9px; background:var(--bvh-theme-card,#fff); color:var(--bvh-theme-settings-text,#624b54); font:inherit; }
             /* 默认保存目录：目录名 + 两个小按钮，放在与日期范围相同的控件列里。 */

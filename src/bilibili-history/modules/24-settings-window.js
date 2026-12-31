@@ -101,7 +101,7 @@
                     <div class="bvh-settings-body">
                         <section class="bvh-settings-intro">
                             <div class="bvh-settings-intro-mark">✦</div>
-                            <div><strong>按你的观看习惯精细调整</strong><p>设置分九组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据与元数据、维护工具、运行日志、开发者模式。滑轨节点为常用值，右侧数字框可输入精确值。</p></div>
+                            <div><strong>按你的观看习惯精细调整</strong><p>设置分九组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据与元数据、维护工具、运行日志、开发者模式。点上方分组后，导航下方会列出该组的小节目录，滚动时两级目录同步高亮。滑轨节点为常用值，右侧数字框可输入精确值。</p></div>
                         </section>
                         <nav class="bvh-settings-nav" aria-label="设置分组导航">
                             <button type="button" data-nav="bvh-group-theme">界面配色</button>
@@ -114,7 +114,9 @@
                             <button type="button" data-nav="bvh-group-log">运行日志</button>
                             <button type="button" data-nav="bvh-group-dev">开发者模式</button>
                         </nav>
+                        <div class="bvh-settings-subnav" data-subnav hidden aria-label="当前分组的次级目录"></div>
                         <div class="bvh-setting-group bvh-theme-settings" id="bvh-group-theme"><h4>界面配色</h4>
+                            <h5 class="bvh-sub" id="bvh-sub-theme-basic">主题与字号</h5>
                             <label class="bvh-setting-row"><span>界面字号 <small title="调整设置窗口、历史列表、搜索规则卡和设置说明卡的主要文字字号。建议值：标准（16 px）。">ⓘ</small></span><select id="bvh-setting-font-size"><option value="14">较小（14px）</option><option value="16">标准（16px）</option><option value="18">较大（18px）</option><option value="20">特大（20px）</option></select></label>
                             <div class="bvh-theme-presets" role="group" aria-label="预设主题">
                                 <div class="bvh-theme-option" data-theme-option="pink">
@@ -127,6 +129,7 @@
                                     <button type="button" data-theme-preset="dark"><i style="background:linear-gradient(135deg,#a47a2d,#e3c774)"></i><span>黑金</span></button>
                                 </div>
                             </div>
+                            <h5 class="bvh-sub" id="bvh-sub-theme-colors">高级颜色</h5>
                             <details class="bvh-theme-advanced"><summary>高级颜色选择</summary>
                                 <section class="bvh-theme-color-section"><h5>设置界面</h5><div class="bvh-theme-color-grid">
                                     <label>主色<input type="color" data-theme-color="accent"></label>
@@ -180,9 +183,12 @@
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-retain"><h4>记录与保留</h4>
                             <p class="bvh-setting-note">这一组决定什么算同一次观看、多久算过期、面板显示多少条、同步读多少页。改动只影响之后的行为，不会主动删除已有记录；“过期天数”只决定何时标记为可清理。</p>
+                            <h5 class="bvh-sub" id="bvh-sub-retain-expire">保留与过期</h5>
                             <label class="bvh-setting-row"><span>长期记录过期天数 <b id="bvh-setting-expire-value"></b><small title="超过该天数且已备份的长期未更新记录会被标记为可清理，不会自动删除。建议值：60 天；记录约达 2,000 条时建议导出备份。观看越频繁，越应缩短导出和清理间隔。">ⓘ</small></span><input id="bvh-setting-expire" type="range" min="1" max="365" step="1"></label>
+                            <h5 class="bvh-sub" id="bvh-sub-retain-sync">官方历史同步与标签补齐</h5>
                             <label class="bvh-setting-row"><span>官方历史同步页数 <b id="bvh-setting-pages-value"></b><small title="每次同步最多加载的官方历史页数；页数越多读取越多，也越耗时。建议值：30 页。">ⓘ</small></span><input id="bvh-setting-pages" type="range" min="1" max="100" step="1"></label>
                             <label class="bvh-setting-row"><span>标签补齐间隔 <b id="bvh-setting-tag-interval-value"></b><small title="历史页按该间隔补一轮存量标签，每轮条数随间隔放大；只有页面前台时才跑，撞限流自动阶梯暂停。范围 5 分钟–2 天，默认 1 小时。">ⓘ</small></span><input id="bvh-setting-tag-interval" type="range" min="5" max="2880" step="1"></label>
+                            <h5 class="bvh-sub" id="bvh-sub-retain-snapshot">快照显示与短观看</h5>
                             <label class="bvh-setting-row"><span>最近快照显示条数 <b id="bvh-setting-recent-value"></b><small title="player 与 official 各最多保留 N 条候选（合计最多 2N）；历史页读满前 N 条后固定 official 候选，player 候选继续更新。修改 N 后刷新历史页生效。不改变每条记录保存的快照上限。建议值：5 条。">ⓘ</small></span><input id="bvh-setting-recent" type="range" min="1" max="50" step="1"></label>
                             <label class="bvh-setting-row"><span>自动获取来源占比 <b id="bvh-setting-quota-value"></b><small title="player 至少占展示名额的该比例；剩余名额从 player 与 official 的未选候选中按观看时间排序补齐。0% 不会排除较新的 player 快照。建议值：0%。">ⓘ</small></span><input id="bvh-setting-quota" type="range" min="0" max="100" step="5"></label>
                             <label class="bvh-setting-row"><span>短观看阈值 <b id="bvh-setting-short-value"></b><small title="播放位置严格小于该秒数的记录会被视为短观看，按下面的保留天数清理。建议值：5 秒。">ⓘ</small></span><input id="bvh-setting-short" type="range" min="0" max="120" step="1"></label>
@@ -191,11 +197,13 @@
                         <div class="bvh-setting-group" id="bvh-group-cold"><h4>冷库与存储</h4>
                             <p class="bvh-setting-note bvh-primary-note" data-primary-note hidden></p>
                             <p class="bvh-setting-note">这一组管理 IndexedDB 冷库。归档会把超过“归档年龄”的记录从油猴热层搬进冷库，热层副本再按“热层保留天数”延迟删除：宽限期内两边都在，到期时先按当时的热层内容重新归档一次、回读校验通过才删，所以这段时间里新增的观看不会丢。归档年龄设为 0 会启用 DB 主存模式（全部记录只写数据库、更快也更省油猴存储）。该模式可以用下面的“退出主存模式”回到油猴存储：当前库整份转为归档，热层从零开始记录。导出与导入在下一组，这里只负责归档与库本身。</p>
+                            <h5 class="bvh-sub" id="bvh-sub-cold-policy">归档策略</h5>
                             <label class="bvh-setting-row"><span>归档年龄 <b id="bvh-setting-cold-age-value"></b><small title="大于 0 天时，旧记录从 GM 迁入 IndexedDB。设为 0 会启用 DB 主存模式（全部记录只写数据库），开始前会连续确认三步；之后可用“退出主存模式”回到油猴存储。建议值：30 天。">ⓘ</small></span><input id="bvh-setting-cold-age" type="range" min="0" max="180" step="1"></label>
                             <label class="bvh-setting-row"><span>自动归档周期 <b id="bvh-setting-cold-interval-value"></b><small title="history 页面按周期检查并归档达到年龄的记录；检查周期从上次成功检查后计算。建议值：7 天。年龄设为 0 后不再归档。">ⓘ</small></span><input id="bvh-setting-cold-interval" type="range" min="1" max="90" step="1"></label>
                             <label class="bvh-setting-row"><span>热层保留天数 <b id="bvh-setting-hot-retain-value"></b><small title="归档成功后热层副本再保留多少天。到期时会按当时的热层内容重新归档一次、回读校验通过才删除，保留期内的新观看因此不会丢。设为 0 等于归档后立刻删除。建议值：45 天，通常要比归档年龄长。">ⓘ</small></span><input id="bvh-setting-hot-retain" type="range" min="0" max="365" step="1"></label>
                             <label class="bvh-setting-row"><span>自动归档 <small title="开启后按上方周期在打开 history 页面时执行；年龄为 0 的 DB 主存模式不需归档。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cold-auto><span class="bvh-toggle-track" aria-hidden="true"></span></label>
                             <label class="bvh-setting-row"><span>无结果自动查冷库 <small title="开启后，只有搜索词未命中油猴热层记录时才扫描 IndexedDB。会增加这类搜索的等待时间；本地记录较少时建议开启。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cold-search-auto><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                            <h5 class="bvh-sub" id="bvh-sub-cold-manage">冷库维护</h5>
                             <div class="bvh-cold-management">
                                 <button type="button" class="bvh-danger" data-cold-delete-empty>⚠ 删除空白冷库</button>
                                 <button type="button" data-cold-archive>立即归档</button>
@@ -212,6 +220,7 @@
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-transfer"><h4>数据与元数据</h4>
                             <p class="bvh-setting-note">导出、导入记录，以及补齐封面与平台标签、分区。JSON 是唯一能登记“已备份”的格式，CSV 只供查看。</p>
+                            <h5 class="bvh-sub" id="bvh-sub-transfer-io">导入与导出</h5>
                             <div class="bvh-cold-management">
                                 <button type="button" data-cold-export-all data-backup-export>导出完整备份</button>
                                 <button type="button" data-backup-csv>导出热层 CSV</button>
@@ -237,7 +246,7 @@
                                 <p class="bvh-setting-note" data-backup-pending-buttons hidden>三个按钮的区别：①“用系统对话框另存”＝重新弹一次保存对话框把这份备份写到指定位置，写入完成即自动登记，适合第一次被浏览器拦下的情况；②“我已在下载列表确认过文件”＝仅表示你亲眼确认过文件已落盘，由你为这次保存背书，脚本不会去写盘；③“取消这次备份”＝丢弃这份待确认内容，什么都不登记。</p>
                                 <p class="bvh-setting-note" data-backup-pending-hint hidden></p>
                             </div>
-                            <h5>视频封面</h5>
+                            <h5 class="bvh-sub" id="bvh-sub-transfer-cover">视频封面</h5>
                             <p class="bvh-setting-note">记录只存封面地址、不存图片本体，每条约 100 字节。列表按需从图床加载 16:9 缩略图，失败退回纯文字、不留空位。采集需打开对应的视频页、番剧页、直播页或官方历史页。</p>
                             <label class="bvh-setting-row"><span>记录封面 <small title="在视频播放页、番剧页、直播页与官方历史卡片上采集封面地址并写入对应记录。关闭后停止新增采集，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-record><span class="bvh-toggle-track" aria-hidden="true"></span></label>
                             <label class="bvh-setting-row"><span>显示封面 <small title="在历史列表与分组标题中渲染封面缩略图。关闭后只停用渲染，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-show><span class="bvh-toggle-track" aria-hidden="true"></span></label>
@@ -245,7 +254,7 @@
                                 <button type="button" data-cover-fill>补齐封面…</button>
                             </div>
                             <p class="bvh-setting-note" data-cover-status>补齐封面只处理缺封面的记录，可逐条勾选；并发 2、间隔 350ms，连续失败达阈值自动中止。开关改动需点保存生效。</p>
-                            <h5>平台标签与分区</h5>
+                            <h5 class="bvh-sub" id="bvh-sub-transfer-tags">平台标签与分区</h5>
                             <p class="bvh-setting-note">标签（约 60 字节/条）与分区编号（12 字节/条）只存平台原值，不存名称对照；名称与内容域映射由报告端维护，规则调整不必回写记录。报告端判定顺序为标签、分区、标题关键词、作者名。</p>
                             <div class="bvh-cold-management">
                                 <button type="button" data-enrich-fill>补齐标签与分区…</button>
@@ -254,6 +263,7 @@
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-maint"><h4>维护工具</h4>
                             <p class="bvh-setting-note bvh-danger-note">⚠ 本组含改写、合并与删除操作，“清空全部记录”不可恢复，开始前先完成一次已确认备份。执行结果写在下方并记入运行日志。</p>
+                            <h5 class="bvh-sub" id="bvh-sub-maint-repair">修复与迁移</h5>
                             <div class="bvh-cold-management">
                                 <button type="button" class="bvh-danger" data-maint="reset-counts">⚠ 重置所有观看次数为 1</button>
                                 <button type="button" class="bvh-danger" data-maint="merge-ep">⚠ 归并单集到整季</button>
@@ -262,7 +272,7 @@
                                 <button type="button" data-maint="reconcile-titles">对齐同合集容器标题</button>
                             </div>
                             <p class="bvh-setting-note">重置所有观看次数：把每条记录改回 1 次，快照与进度保留。<br>归并单集到整季：把散落的 ep 记录并进所属 ss 季，合并后单集键消失。<br>修复分集身份：按本地数据重新推断分集归属与完整键。<br>迁移到合集容器：把旧扁平记录迁成合集结构，未确认备份时会直接中止。<br>对齐同合集容器标题：跨 BV 合集本来是一 BV 一个容器，这里按 collectionKey 分组，用“合集级名称”统一那些标题其实等于自身分集视频名的容器；只改标题，不动观看数据与快照，判定不确定时保持原值。</p>
-                            <h5>清理</h5>
+                            <h5 class="bvh-sub" id="bvh-sub-maint-clean">清理</h5>
                             <div class="bvh-cold-management">
                                 <button type="button" class="bvh-danger" data-maint="clean-expire">⚠ 清理已备份过期记录</button>
                                 <button type="button" data-maint="clean-short">清理短观看快照</button>
@@ -486,6 +496,9 @@
         // 重新刷新窗口前先收起上一次的面板预览，避免旧状态（提上层/临时位置）残留。
         endHistoryPanelPreview(overlay._bvhHpPreview || null);
         overlay._bvhHpPreview = null;
+        // 打开时按当前滚动位置重置两级目录高亮：窗口是复用的，上一次留下的高亮不该带到这次。
+        overlay._bvhNavGroup = null;
+        try { overlay._bvhSyncNav?.(); } catch (_) { /* 目录高亮失败不影响设置项本身 */ }
         const values = {
             'bvh-setting-dedup-mode': CONFIG.CONTINUOUS_DEDUP_MODE,
             'bvh-setting-gap': CONFIG.CONTINUOUS_GAP_MIN,
@@ -1574,13 +1587,78 @@
             }
         });
 
-        // ── 分组导航：点击直接滚到对应分组，解决设置页太长找不到入口 ──
+        // ── 分组导航：两级目录 ──
+        // 一级是分组，二级是该组的小节（h5.bvh-sub）。二级在点到某个分组后出现在导航下方，
+        // 滚动时两级都跟着高亮；只有一节或没有小节的组不显示二级条，不造空目录。
+        const navDom = overlay.querySelector('.bvh-settings-nav');
+        const subnavDom = overlay.querySelector('[data-subnav]');
+        const groupDoms = [...overlay.querySelectorAll('.bvh-setting-group')];
+        const subsOf = group => [...group.querySelectorAll('h5.bvh-sub')];
+
+        overlay._bvhRenderSubnav = group => {
+            if (!subnavDom) return;
+            subnavDom.innerHTML = '';
+            const subs = group ? subsOf(group) : [];
+            subnavDom.hidden = subs.length < 2;
+            if (subs.length < 2) return;
+            for (const sub of subs) {
+                const item = document.createElement('button');
+                item.type = 'button';
+                item.dataset.sub = sub.id;
+                item.textContent = sub.textContent;
+                item.addEventListener('click', () => sub.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+                subnavDom.appendChild(item);
+            }
+        };
+
+        overlay._bvhSetNavGroup = group => {
+            if (!group || group === overlay._bvhNavGroup) return;
+            overlay._bvhNavGroup = group;
+            const activeButton = navDom?.querySelector(`[data-nav="${group.id}"]`);
+            navDom?.querySelectorAll('[data-nav]').forEach(item => item.classList.toggle('is-active', item === activeButton));
+            overlay._bvhRenderSubnav(group);
+        };
+
+        // 按当前滚动位置反推所在分组与小节：两级高亮都从这里出，点击与滚动共用一套判定。
+        overlay._bvhSyncNav = () => {
+            const body = overlay.querySelector('.bvh-settings-body');
+            if (!body || !groupDoms.length) return;
+            const top = body.getBoundingClientRect().top;
+            let current = groupDoms[0];
+            for (const group of groupDoms) {
+                if (group.getBoundingClientRect().top - top <= 24) current = group;
+                else break;
+            }
+            overlay._bvhSetNavGroup(current);
+            const subs = subsOf(current);
+            if (subs.length >= 2 && subnavDom && !subnavDom.hidden) {
+                let currentSub = subs[0];
+                for (const sub of subs) if (sub.getBoundingClientRect().top - top <= 40) currentSub = sub;
+                subnavDom.querySelectorAll('button').forEach(item => item.classList.toggle('is-active', item.dataset.sub === currentSub.id));
+            }
+        };
+
         overlay.querySelectorAll('[data-nav]').forEach(button => {
             SettingsOperations.bind(button, 'click', () => {
                 const target = overlay.querySelector(`#${button.dataset.nav}`);
-                target?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                if (!target) return;
+                overlay._bvhSetNavGroup(target);
+                target.scrollIntoView({ block: 'start', behavior: 'smooth' });
             });
         });
+
+        if (!overlay._bvhNavScrollBound) {
+            overlay._bvhNavScrollBound = true;
+            const body = overlay.querySelector('.bvh-settings-body');
+            let frame = 0;
+            body?.addEventListener('scroll', () => {
+                if (frame) return;
+                frame = window.requestAnimationFrame(() => {
+                    frame = 0;
+                    overlay._bvhSyncNav();
+                });
+            });
+        }
         const coldAutoControl = overlay.querySelector('[data-cold-auto]');
         const fontSizeControl = overlay.querySelector('#bvh-setting-font-size');
         if (!fontSizeControl.dataset.bvhPreviewBound) {

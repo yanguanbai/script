@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.9
+// @version      6.1.10
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.10：设置窗口改为两级目录。
+//         - 一级仍是九个分组；点分组后，导航下方列出该组的小节（保留与过期、官方历史同步与标签补齐、
+//           快照显示与短观看、归档策略、冷库维护、导入与导出、视频封面、平台标签与分区、修复与迁移、清理等）。
+//         - 小节由组内标题自动生成，不另维护清单；小节不足两个的组不显示二级条。
+//         - 滚动时两级目录同步高亮，按当前视口位置反推所在分组与小节。
 // 6.1.9：补齐改为按时间间隔驱动，并修正两处字段覆盖。
 //        - 定时补齐：历史页按设置的间隔补一轮存量标签，不再只依赖同步收尾。间隔 5 分钟至 2 天，
 //          设置面板用滑动条选择；单轮条数随间隔放大（5 分钟 10 条、60 分钟 80 条、更长固定 100 条）。
