@@ -24,11 +24,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # 只查语法，不执行；单文件构建产物不在仓库里，用 --check 扫源码即可。
+          # 只查语法，不执行。
+          # src/*/modules/*.js 是拼接片段：一个 IIFE 按功能拆成多个文件，单独解析必然报
+          # "Unexpected end of input"，所以这里排除；它们的正确性由下一步检查整份产物来保证。
           # vendor/ 是第三方原样文件（1MB ECharts + 3.8MB segmentit），不在检查范围内。
-          git ls-files '*.js' '*.mjs' '*.cjs' ':!tools/history-insights/vendor/*' | while read -r f; do
+          git ls-files '*.js' '*.mjs' '*.cjs' ':!tools/history-insights/vendor/*' ':!src/*/modules/*' | while read -r f; do
             node --check "$f"
           done
+
+      - name: Userscript bundle up to date and syntactically valid
+        run: |
+          # 模块拼出来的整份产物才是真正会跑的东西：先确认它和模块一致，再对它做语法检查。
+          node tools/build-userjs.mjs --check
+          node --check src/bilibili-history/bilibili-history.user.js
 
       - name: Userscript metadata sanity
         shell: bash
