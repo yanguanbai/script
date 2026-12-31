@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.6
-// @description  本地记录 B 站观看历史；完善番剧分季导入合并与分集过期清理。
+// @version      5.15.7
+// @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
 // @match        https://www.bilibili.com/video/*
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.7：整季卡片不再带续播秒数。
+//         - 季记录（ss）的快照 pos 属于某一具体集，拼成 /bangumi/play/ssN?t=秒 后，
+//           B 站落地的集与这个秒数不是同一集，点进去会先跳到别的集再 seek，看着像乱跳。
+//           buildUrl 对 ss 键不再追加 t；单集 ep、多 P 视频、普通视频不受影响。
+//         - @description 同步为当前实际功能（点击续播、冷库归档与检索）。
 // 5.15.5：修“长时间闲置后第一次进页面仍是默认粉、要再刷新一次才对”。浏览器闲置后油猴扩展被挂起，
 //         扩展刚唤醒时首次 GM_getValue 可能拿到空值，主题就先落在 CSS 默认粉。
 //         - 新增页面级配色镜像（localStorage，key=bvh_color_theme_mirror_v1，只存配色）：首屏同步读镜像上色，
@@ -940,7 +945,13 @@
             const value = String(key || '');
             const rawStart = Number(options.startSeconds);
             const resumeQuery = Number.isFinite(rawStart) && rawStart > 0 ? `t=${Math.floor(rawStart)}` : '';
-            if (this.isBangumiKey(value)) return this.withQuery(`https://www.bilibili.com/bangumi/play/${value}`, resumeQuery);
+            if (this.isBangumiKey(value)) {
+                // 整季 ss 不带 t：季记录的快照 pos 属于某一具体集，套在季地址上，
+                // B 站落地的集与这个秒数不是同一集，点进去会跳到别的集再 seek，看着像乱跳。
+                // 单集 ep 的秒数就是那一集的，可以续播。
+                const query = this.isSeasonKey(value) ? '' : resumeQuery;
+                return this.withQuery(`https://www.bilibili.com/bangumi/play/${value}`, query);
+            }
             // 直播没有"看到第几秒"的概念，不续播。
             if (this.isLiveKey(value)) return `https://live.bilibili.com/${value.slice(4)}`;
             const bv = value.match(/BV[a-zA-Z0-9]+/);

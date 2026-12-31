@@ -173,6 +173,9 @@ assert.equal(recordKey.buildUrl('BV1xx411c7mD?p=3', { startSeconds: 90 }), 'http
   '分 P 键自带 ? 时用 & 追加，p 与 t 同时生效');
 assert.equal(recordKey.buildUrl('ep1234', { startSeconds: 90 }), 'https://www.bilibili.com/bangumi/play/ep1234?t=90',
   '番剧单集也带 t');
+assert.equal(recordKey.buildUrl('ss1234', { startSeconds: 90 }), 'https://www.bilibili.com/bangumi/play/ss1234',
+  '整季不带 t：季记录的快照秒数属于某一集，套在季地址上会与落地的集错位');
+assert.equal(recordKey.buildUrl('ss1234'), 'https://www.bilibili.com/bangumi/play/ss1234', '整季没有秒数时仍是裸链接');
 assert.equal(recordKey.buildUrl('live12345', { startSeconds: 90 }), 'https://live.bilibili.com/12345',
   '直播没有秒数概念，不续播');
 assert.equal(recordKey.buildUrl('BV1xx411c7mD', { startSeconds: 0 }), 'https://www.bilibili.com/video/BV1xx411c7mD',
