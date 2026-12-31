@@ -4,6 +4,9 @@
 /private/
 /src/bilibili-keyboard/
 
+# 勘探/ 是独立 git 仓库（自管版本，不推送），外层不跟踪
+/勘探/
+
 # Python caches
 __pycache__/
 *.py[cod]
