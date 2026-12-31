@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.4
+// @version      6.1.5
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.5：撤掉离线导入平台元数据的界面入口。
+//        - 设置面板不再提供「导入平台元数据」按钮与文件选择：常规场景用「补齐标签与分区…」
+//          即可，浏览器内在线补齐已覆盖全部记录，额外入口徒增歧义。
+//        - PlatformImport.importTable 服务保留、不挂任何入口，迁移到新浏览器或换档案时再临时挂回。
+//        - 组说明与 README 同步删除该入口的描述。
 // 6.1.4：平台元数据建索引，设置面板按数据域重组。
 //        一、索引
 //         - HistoryViewIndex 新增 metaIndex()：标签名与分区号到记录键的反查表；
@@ -16037,12 +16042,10 @@
                                 <button type="button" data-backup-csv>导出热层 CSV</button>
                                 <button type="button" data-backup-csv-all>导出全部 CSV</button>
                                 <button type="button" data-backup-import>导入到当前存储</button>
-                                <button type="button" data-meta-import>导入平台元数据…</button>
-                                <input type="file" accept=".json,application/json" data-meta-file hidden>
                                 <button type="button" data-backup-sync>同步官方历史</button>
                             </div>
                             <p class="bvh-setting-note" data-backup-sync-note hidden></p>
-                            <p class="bvh-setting-note">导出完整备份：把热层与全部冷库合并成一份 JSON，可登记为“已备份”，也是唯一能让清理生效的导出。范围选“只导出油猴存储”时只包含热层记录，冷库里的记录不会被导出、也不会被放行为可清理。<br>导出热层 CSV：只展开油猴热层里的记录。DB 主存模式下热层就是当前库，内容与“导出全部 CSV”完全相同，因此该按钮会置灰，请直接用“导出全部 CSV”。<br>导出全部 CSV：把热层与所有冷库合并后展开，已归档的记录也会出现在表里，用于整体核对。<br>两者都只读不写，不会登记为备份，也不会放行清理。</p>导入到当前存储：按同键取较新的规则合并进当前记录，不覆盖更新的本地记录；无法确认归属的番剧分集会被跳过。<br>导入平台元数据：读取以 BV 号为键的标签与分区表（形如 { "BV号": { "tags": [...], "tid": 183 } }），只给已有记录补字段，不新建记录、不删除字段、不发起网络请求；标签取并集，分区以文件为准。适合先用别的设备或外部采集的数据把记录补齐，再逐条核对。<br>导入到冷库（在“冷库与存储”组）：只写进一个冷库，不合并到当前记录，用来单独保存一份外部备份。<br>同步官方历史：按“记录与保留”里的同步页数读取官方历史页并合并到本地，不会删除本地已有记录；离开历史页时该操作无效。</p>
+                            <p class="bvh-setting-note">导出完整备份：把热层与全部冷库合并成一份 JSON，可登记为“已备份”，也是唯一能让清理生效的导出。范围选“只导出油猴存储”时只包含热层记录，冷库里的记录不会被导出、也不会被放行为可清理。<br>导出热层 CSV：只展开油猴热层里的记录。DB 主存模式下热层就是当前库，内容与“导出全部 CSV”完全相同，因此该按钮会置灰，请直接用“导出全部 CSV”。<br>导出全部 CSV：把热层与所有冷库合并后展开，已归档的记录也会出现在表里，用于整体核对。<br>两者都只读不写，不会登记为备份，也不会放行清理。</p>导入到当前存储：按同键取较新的规则合并进当前记录，不覆盖更新的本地记录；无法确认归属的番剧分集会被跳过。<br>导入到冷库（在“冷库与存储”组）：只写进一个冷库，不合并到当前记录，用来单独保存一份外部备份。<br>同步官方历史：按“记录与保留”里的同步页数读取官方历史页并合并到本地，不会删除本地已有记录；离开历史页时该操作无效。</p>
                             <label class="bvh-setting-row"><span>导出范围 <small title="只导出所选类型的记录。只导出油猴存储：跳过已归档进冷库的记录，适合只想备份热层的情况。范围外的记录不会被登记为已备份，清理时也不会被删除。">ⓘ</small></span><select data-backup-scope><option value="all">全部记录</option><option value="video">只要视频</option><option value="bangumi">只要番剧</option><option value="live">只要直播</option><option value="collection">只要合集</option><option value="gm">只导出油猴存储</option></select></label>
                             <label class="bvh-setting-row"><span>时间范围 <small title="留空表示不限。只导出在该时间段内有观看记录的条目；合集按分集的最早/最晚时间判断。">ⓘ</small></span><span class="bvh-setting-date-range"><input type="date" data-backup-since aria-label="导出起始日期"><input type="date" data-backup-until aria-label="导出结束日期"></span></label>
                             <div class="bvh-setting-row"><span>默认保存目录 <small title="选定一个目录后，之后每次导出都直接写进这里，不再弹保存对话框；目录授权只保存在本机浏览器，不会上传。">ⓘ</small></span><span class="bvh-backup-dir"><b data-backup-dir-name>未设置</b><button type="button" data-backup-dir-pick>选择目录</button><button type="button" data-backup-dir-clear>清除</button></span></div>
@@ -16071,7 +16074,7 @@
                             <div class="bvh-cold-management">
                                 <button type="button" data-enrich-fill>补齐标签与分区…</button>
                             </div>
-                            <p class="bvh-setting-note" data-enrich-status>补齐先标签后分区，并发受限，连续失败冷却后放回重试，可随时中止；稿件已失效的条目记入负缓存，标签 90 天、分区 180 天内不再请求。外部已采集的数据走上方「导入平台元数据」。</p>
+                            <p class="bvh-setting-note" data-enrich-status>补齐先标签后分区，并发受限，连续失败冷却后放回重试，可随时中止；稿件已失效的条目记入负缓存，标签 90 天、分区 180 天内不再请求。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-maint"><h4>维护工具</h4>
                             <p class="bvh-setting-note bvh-danger-note">⚠ 本组含改写、合并与删除操作，“清空全部记录”不可恢复，开始前先完成一次已确认备份。执行结果写在下方并记入运行日志。</p>
@@ -17689,13 +17692,6 @@
         bindCoverToggles(overlay);
         SettingsOperations.bind(overlay.querySelector('[data-cover-fill]'), 'click', () => openCoverFillPanel(overlay));
         SettingsOperations.bind(overlay.querySelector('[data-enrich-fill]'), 'click', () => openEnrichFillPanel(overlay));
-        SettingsOperations.bind(overlay.querySelector('[data-meta-import]'), 'click', () => pickMetaImportFile(overlay));
-        const metaFile = overlay.querySelector('[data-meta-file]');
-        metaFile?.addEventListener('change', () => {
-            const file = metaFile.files && metaFile.files[0];
-            if (!file) return;
-            runMetaImport(overlay, file).catch(() => alert('导入失败：文件读取或写入过程中出错。'));
-        });
     }
 
     // 封面开关的状态说明：说明开启后的实际行为与代价，而不是只报“已开启”。
@@ -18237,69 +18233,6 @@
         } finally {
             enrichFillOpening = false;
             if (!TagService.isBusy() && !RegionService.isBusy()) restoreButton();
-        }
-    }
-
-    // 离线导入平台元数据（2.1）。
-    // 输入为 { BV: { tags, tid } }（或 BV: [tags] / BV: tid 两种简写），只写本地记录、不联网。
-    // 写入前必须给出条数与代价：这是一次会改动大量记录的批量操作，键对不上时也只会计入未命中，
-    // 不会新建记录，也不会删除既有字段。
-    let metaImportBusy = false;
-    function pickMetaImportFile(overlay = null) {
-        if (metaImportBusy) { alert('上一批导入还没结束，请等它跑完。'); return; }
-        if (PlatformImport.isBusy() || TagService.isBusy() || RegionService.isBusy()) {
-            alert('补齐或导入正在进行，请等它结束后再导入。');
-            return;
-        }
-        const input = overlay?.querySelector ? overlay.querySelector('[data-meta-file]') : null;
-        if (!input) return;
-        input.value = '';
-        input.click();
-    }
-
-    async function runMetaImport(overlay, file) {
-        const status = overlay?.querySelector ? overlay.querySelector('[data-enrich-status]') : null;
-        const say = text => { if (status) status.textContent = text; };
-        metaImportBusy = true;
-        try {
-            const text = await file.text();
-            let table = null;
-            try {
-                table = JSON.parse(text);
-            } catch (_) {
-                alert('文件不是合法 JSON。');
-                return;
-            }
-            if (!table || typeof table !== 'object' || Array.isArray(table)) {
-                alert('文件结构不对：顶层应为以 BV 号为键的对象。');
-                return;
-            }
-            const keys = Object.keys(table).filter(key => /^BV[0-9A-Za-z]+$/i.test(String(key || '').trim()));
-            if (!keys.length) {
-                alert('文件里没有可用的 BV 号。');
-                return;
-            }
-            const confirmed = confirm(`即将把 ${keys.length} 条平台元数据写入本地记录。\n\n`
-                + '写入只更新已有记录，不新建、不删除；键对不上的条目会计入未命中。'
-                + '标签按并集合并，分区以文件为准，不会发起任何网络请求。\n\n继续导入？');
-            if (!confirmed) return;
-
-            say(`导入中：0 / ${keys.length}`);
-            const result = await PlatformImport.importTable(table, {
-                onProgress: info => say(`导入中：${info.done} / ${info.total}，已写入 ${info.written}，未命中 ${info.missing}`),
-                coldIdsOf: key => {
-                    const item = HistoryViewIndex._index?.itemsByKey?.[key];
-                    if (!item) return [];
-                    return (item._coldDatabaseIds || (item._coldDatabaseId ? [item._coldDatabaseId] : [])).filter(Boolean);
-                }
-            });
-            say(`导入完成：文件 ${keys.length} 条，写入 ${result.written} 条，未命中 ${result.missing} 条`
-                + `${result.stopped ? '（已中止）' : ''}。列表刷新后可核对条目标签。`);
-            if (result.written) {
-                try { HistoryViewIndex.refresh?.(); } catch (_) { /* 索引刷新失败不影响已写入的数据 */ }
-            }
-        } finally {
-            metaImportBusy = false;
         }
     }
 

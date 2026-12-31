@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.4
+// @version      6.1.5
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.5：撤掉离线导入平台元数据的界面入口。
+//        - 设置面板不再提供「导入平台元数据」按钮与文件选择：常规场景用「补齐标签与分区…」
+//          即可，浏览器内在线补齐已覆盖全部记录，额外入口徒增歧义。
+//        - PlatformImport.importTable 服务保留、不挂任何入口，迁移到新浏览器或换档案时再临时挂回。
+//        - 组说明与 README 同步删除该入口的描述。
 // 6.1.4：平台元数据建索引，设置面板按数据域重组。
 //        一、索引
 //         - HistoryViewIndex 新增 metaIndex()：标签名与分区号到记录键的反查表；

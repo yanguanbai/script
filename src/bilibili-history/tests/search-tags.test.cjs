@@ -145,12 +145,10 @@ test('CSV 导出带上平台分区号，导入合并保留字段', () => {
     assert.match(storageSource, /media_tid: Number\(normalized\.mediaTid\) > 0 \? Number\(normalized\.mediaTid\) : ''/);
 });
 
-test('导入平台元数据的入口在数据导入导出组，与记录导入并列', () => {
-    const transferStart = settingsSource.indexOf('id="bvh-group-transfer"');
-    const transferEnd = settingsSource.indexOf('bvh-group-cold-archive', transferStart);
-    assert.ok(transferStart > 0, '找不到数据导入导出组');
-    const transferBlock = settingsSource.slice(transferStart, transferEnd > transferStart ? transferEnd : transferStart + 4000);
-    assert.match(transferBlock, /data-meta-import/);
-    assert.match(transferBlock, /data-backup-import/);
-    assert.match(transferBlock, /导入平台元数据/);
+test('离线导入平台元数据的界面入口已撤，服务代码保留', () => {
+    assert.equal(settingsSource.includes('data-meta-import'), false);
+    assert.equal(settingsSource.includes('导入平台元数据'), false);
+    const serviceSource = fs.readFileSync(path.join(modulesDir, '26-platform-service.js'), 'utf8');
+    assert.match(serviceSource, /const PlatformImport = \{/);
+    assert.match(serviceSource, /importTable\(/);
 });
