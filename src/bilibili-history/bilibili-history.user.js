@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.10
+// @version      5.16.11
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.11：紧凑组头把「按观看」「展开合集」也收进悬停浮层，组头整行只留图、标题、数量。
+//         - 组头不再渲染按钮，宽度全给图与文字；展开/收起靠点组头或浮层里的按钮。
+//         - 浮层新增分集行（前 6 条，标题单行省略 + 进度），点一条便按原记录的续播位置打开；
+//           浮层底部按钮可在列表内展开/收起、切换按观看或按合集排序，文案按当前状态更新。
+//         - 无封面组头仍保留原来的两个按钮与四行完整排版。
 // 5.16.10：合集组头收成和普通条目一样的紧凑形态；列表刷新不再反复从头重画。
 //         - 组头：有封面时面上只留标题（两行封顶）+「[总观看N次] · N 个视频有记录」一行，
 //           UP、最新快照、第几集、进度都挪进悬停 500ms 的浮层，浮层里还能直接展开/收起。
@@ -8527,7 +8532,6 @@
         <div class="bvh-group-title">${this._escapeHtml(title)}</div>
         <div class="bvh-group-meta"><span class="bvh-count-mark">[总观看${totalCount}次]</span> · ${countLine}</div>
     </div>
-    ${actionsHtml}
 `
             : `
     ${groupCoverTag}
@@ -8545,8 +8549,9 @@
             li.appendChild(head);
             if (groupCoverTag) this._bindCoverFallback(head, head.querySelector('.bvh-cover'));
             if (compactGroup) {
-                // 组头面上只剩标题与数量，其余信息（UP、最新快照、分集与进度）在浮层里给全，
-                // 浮层里还能直接展开/收起，不用再回到组头找按钮。
+                // 组头面上只留标题与数量：两个按钮（按观看、展开合集）一并收进浮层，
+                // 让整行宽度全给图与文字。浮层里直接列出前几条分集，点一条就带续播位置打开，
+                // 想看全部分集就点浮层里的展开按钮，在列表内展开。
                 this._bindHoverDetail(head, {
                     title,
                     rows: [
@@ -8555,13 +8560,46 @@
                         [isCollectionGroup ? '有记录' : '分 P 数', countLine],
                         ['最新快照', `${latestTime} · ${latestPart || '—'} · ${latestProgress}`]
                     ],
-                    actions: [{
-                        label: expanded ? (isCollectionGroup ? '收起合集' : '收起分 P') : (isCollectionGroup ? '展开合集' : '展开分 P'),
-                        run: () => {
-                            const btn = head.querySelector('.bvh-group-expand');
-                            if (btn) btn.click();
+                    entries: matchedParts.slice(0, 6).map(part => {
+                        const decision = RecordKey.describeResume(part.snapshots);
+                        return {
+                            label: `${this._partLabel(part)} ${part.title || '无标题'}`,
+                            meta: part.lastProgress || '',
+                            onPick: () => {
+                                const url = RecordKey.buildUrl(String(part.key || ''), { startSeconds: decision.second });
+                                if (url) window.open(url, '_blank');
+                            }
+                        };
+                    }),
+                    actions: [
+                        {
+                            label: expanded ? '收起' : (isCollectionGroup ? '展开合集' : '展开分 P'),
+                            run: () => toggle()
+                        },
+                        {
+                            label: this._groupSortMode === 'watch' ? '排序改成按合集' : '排序改成按观看',
+                            run: () => {
+                                this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
+                                refreshOpenHistoryLists(true);
+                            }
                         }
-                    }]
+                    ],
+                    hint: matchedParts.length > 6
+                    ? `共 ${matchedParts.length} 条，浮层只列前 6 条；点组头可在列表内展开全部`
+                    : '点组头可在列表内展开'
+                });
+                // 浮层是每次悬停新建的，按钮文案按当时的展开状态与排序模式更新。
+                head.addEventListener('mouseenter', () => {
+                    const payload = head._bvhDetailPayload;
+                    if (!payload || !Array.isArray(payload.actions)) return;
+                    if (payload.actions[0]) {
+                        payload.actions[0].label = children.hidden
+                        ? (isCollectionGroup ? '展开合集' : '展开分 P')
+                        : '收起';
+                    }
+                    if (payload.actions[1]) {
+                        payload.actions[1].label = this._groupSortMode === 'watch' ? '排序改成按合集' : '排序改成按观看';
+                    }
                 });
             }
 
@@ -8688,16 +8726,20 @@
             li.appendChild(children);
 
             const groupKey = stableGroupKey;
+            // 紧凑组头（有封面）没有按钮，展开/收起完全靠点组头或浮层里的按钮。
             const expandBtn = head.querySelector('.bvh-group-expand');
             const toggle = () => {
                 const nextExpanded = children.hidden;
                 children.hidden = !nextExpanded;
-                expandBtn.textContent = nextExpanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼');
-                expandBtn.setAttribute('aria-expanded', String(nextExpanded));
+                if (expandBtn) {
+                    expandBtn.textContent = nextExpanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼');
+                    expandBtn.setAttribute('aria-expanded', String(nextExpanded));
+                }
                 if (nextExpanded) this._expandedGroups.add(groupKey);
                 else this._expandedGroups.delete(groupKey);
             };
-            head.querySelector('.bvh-group-sort').addEventListener('click', event => {
+            const sortBtn = head.querySelector('.bvh-group-sort');
+            if (sortBtn) sortBtn.addEventListener('click', event => {
                 event.stopPropagation();
                 this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
                 refreshOpenHistoryLists(true);
@@ -8839,6 +8881,36 @@
                 row.append(key, val);
                 node.appendChild(row);
             });
+
+            // entries：浮层里可直接点开的分集行（合集组头用）。每条是一行按钮，
+            // 左侧标题单行省略、右侧带上进度，点一下就走原来的打开逻辑（含续播秒数）。
+            if ((payload.entries || []).length) {
+                const box = document.createElement('div');
+                box.className = 'bvh-item-detail-entries';
+                payload.entries.forEach(entry => {
+                    const row = document.createElement('button');
+                    row.type = 'button';
+                    row.className = 'bvh-item-detail-entry';
+                    const label = document.createElement('span');
+                    label.className = 'bvh-item-detail-entry-label';
+                    label.textContent = entry.label || '';
+                    row.appendChild(label);
+                    if (entry.meta) {
+                        const meta = document.createElement('span');
+                        meta.className = 'bvh-item-detail-entry-meta';
+                        meta.textContent = entry.meta;
+                        row.appendChild(meta);
+                    }
+                    row.addEventListener('click', event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this._hideItemDetail();
+                        if (typeof entry.onPick === 'function') entry.onPick();
+                    });
+                    box.appendChild(row);
+                });
+                node.appendChild(box);
+            }
 
             if ((payload.actions || []).length) {
                 const bar = document.createElement('div');
@@ -12999,6 +13071,28 @@
             }
             #bvh-item-detail .bvh-item-detail-hint {
                 margin-top: 9px; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
+            }
+            /* 浮层里的分集行（合集组头）：一行一条，标题单行省略、右侧进度，点击直接打开。
+               必须排在 #bvh-item-detail button 之后才能盖掉通用的"撑满一行"按钮样式。 */
+            #bvh-item-detail .bvh-item-detail-entries {
+                margin-top: 9px; padding-top: 7px;
+                border-top: 1px dashed var(--bvh-theme-border, #eadfe5);
+                display: flex; flex-direction: column; gap: 1px;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry {
+                display: flex; flex: 0 0 auto; align-items: baseline; gap: 8px; width: 100%;
+                min-height: 0; padding: 4px 5px; text-align: left;
+                border: 0; border-radius: 7px; background: transparent; font-size: inherit; line-height: 1.5;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry:hover {
+                background: color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 12%, transparent);
+                border: 0; color: var(--bvh-theme-accent, #fb7299);
+            }
+            #bvh-item-detail .bvh-item-detail-entry-label {
+                flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
+            #bvh-item-detail .bvh-item-detail-entry-meta {
+                flex: 0 0 auto; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
             }
             /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
             .bvh-cover-fill-mask {

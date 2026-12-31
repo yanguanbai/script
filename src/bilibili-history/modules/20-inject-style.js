@@ -596,6 +596,28 @@
             #bvh-item-detail .bvh-item-detail-hint {
                 margin-top: 9px; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
             }
+            /* 浮层里的分集行（合集组头）：一行一条，标题单行省略、右侧进度，点击直接打开。
+               必须排在 #bvh-item-detail button 之后才能盖掉通用的"撑满一行"按钮样式。 */
+            #bvh-item-detail .bvh-item-detail-entries {
+                margin-top: 9px; padding-top: 7px;
+                border-top: 1px dashed var(--bvh-theme-border, #eadfe5);
+                display: flex; flex-direction: column; gap: 1px;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry {
+                display: flex; flex: 0 0 auto; align-items: baseline; gap: 8px; width: 100%;
+                min-height: 0; padding: 4px 5px; text-align: left;
+                border: 0; border-radius: 7px; background: transparent; font-size: inherit; line-height: 1.5;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry:hover {
+                background: color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 12%, transparent);
+                border: 0; color: var(--bvh-theme-accent, #fb7299);
+            }
+            #bvh-item-detail .bvh-item-detail-entry-label {
+                flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
+            #bvh-item-detail .bvh-item-detail-entry-meta {
+                flex: 0 0 auto; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
+            }
             /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
             .bvh-cover-fill-mask {
                 position: fixed; inset: 0; z-index: 999999; display: flex;

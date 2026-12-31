@@ -655,7 +655,6 @@
         <div class="bvh-group-title">${this._escapeHtml(title)}</div>
         <div class="bvh-group-meta"><span class="bvh-count-mark">[总观看${totalCount}次]</span> · ${countLine}</div>
     </div>
-    ${actionsHtml}
 `
             : `
     ${groupCoverTag}
@@ -673,8 +672,9 @@
             li.appendChild(head);
             if (groupCoverTag) this._bindCoverFallback(head, head.querySelector('.bvh-cover'));
             if (compactGroup) {
-                // 组头面上只剩标题与数量，其余信息（UP、最新快照、分集与进度）在浮层里给全，
-                // 浮层里还能直接展开/收起，不用再回到组头找按钮。
+                // 组头面上只留标题与数量：两个按钮（按观看、展开合集）一并收进浮层，
+                // 让整行宽度全给图与文字。浮层里直接列出前几条分集，点一条就带续播位置打开，
+                // 想看全部分集就点浮层里的展开按钮，在列表内展开。
                 this._bindHoverDetail(head, {
                     title,
                     rows: [
@@ -683,13 +683,46 @@
                         [isCollectionGroup ? '有记录' : '分 P 数', countLine],
                         ['最新快照', `${latestTime} · ${latestPart || '—'} · ${latestProgress}`]
                     ],
-                    actions: [{
-                        label: expanded ? (isCollectionGroup ? '收起合集' : '收起分 P') : (isCollectionGroup ? '展开合集' : '展开分 P'),
-                        run: () => {
-                            const btn = head.querySelector('.bvh-group-expand');
-                            if (btn) btn.click();
+                    entries: matchedParts.slice(0, 6).map(part => {
+                        const decision = RecordKey.describeResume(part.snapshots);
+                        return {
+                            label: `${this._partLabel(part)} ${part.title || '无标题'}`,
+                            meta: part.lastProgress || '',
+                            onPick: () => {
+                                const url = RecordKey.buildUrl(String(part.key || ''), { startSeconds: decision.second });
+                                if (url) window.open(url, '_blank');
+                            }
+                        };
+                    }),
+                    actions: [
+                        {
+                            label: expanded ? '收起' : (isCollectionGroup ? '展开合集' : '展开分 P'),
+                            run: () => toggle()
+                        },
+                        {
+                            label: this._groupSortMode === 'watch' ? '排序改成按合集' : '排序改成按观看',
+                            run: () => {
+                                this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
+                                refreshOpenHistoryLists(true);
+                            }
                         }
-                    }]
+                    ],
+                    hint: matchedParts.length > 6
+                    ? `共 ${matchedParts.length} 条，浮层只列前 6 条；点组头可在列表内展开全部`
+                    : '点组头可在列表内展开'
+                });
+                // 浮层是每次悬停新建的，按钮文案按当时的展开状态与排序模式更新。
+                head.addEventListener('mouseenter', () => {
+                    const payload = head._bvhDetailPayload;
+                    if (!payload || !Array.isArray(payload.actions)) return;
+                    if (payload.actions[0]) {
+                        payload.actions[0].label = children.hidden
+                        ? (isCollectionGroup ? '展开合集' : '展开分 P')
+                        : '收起';
+                    }
+                    if (payload.actions[1]) {
+                        payload.actions[1].label = this._groupSortMode === 'watch' ? '排序改成按合集' : '排序改成按观看';
+                    }
                 });
             }
 
@@ -816,16 +849,20 @@
             li.appendChild(children);
 
             const groupKey = stableGroupKey;
+            // 紧凑组头（有封面）没有按钮，展开/收起完全靠点组头或浮层里的按钮。
             const expandBtn = head.querySelector('.bvh-group-expand');
             const toggle = () => {
                 const nextExpanded = children.hidden;
                 children.hidden = !nextExpanded;
-                expandBtn.textContent = nextExpanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼');
-                expandBtn.setAttribute('aria-expanded', String(nextExpanded));
+                if (expandBtn) {
+                    expandBtn.textContent = nextExpanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼');
+                    expandBtn.setAttribute('aria-expanded', String(nextExpanded));
+                }
                 if (nextExpanded) this._expandedGroups.add(groupKey);
                 else this._expandedGroups.delete(groupKey);
             };
-            head.querySelector('.bvh-group-sort').addEventListener('click', event => {
+            const sortBtn = head.querySelector('.bvh-group-sort');
+            if (sortBtn) sortBtn.addEventListener('click', event => {
                 event.stopPropagation();
                 this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
                 refreshOpenHistoryLists(true);
@@ -967,6 +1004,36 @@
                 row.append(key, val);
                 node.appendChild(row);
             });
+
+            // entries：浮层里可直接点开的分集行（合集组头用）。每条是一行按钮，
+            // 左侧标题单行省略、右侧带上进度，点一下就走原来的打开逻辑（含续播秒数）。
+            if ((payload.entries || []).length) {
+                const box = document.createElement('div');
+                box.className = 'bvh-item-detail-entries';
+                payload.entries.forEach(entry => {
+                    const row = document.createElement('button');
+                    row.type = 'button';
+                    row.className = 'bvh-item-detail-entry';
+                    const label = document.createElement('span');
+                    label.className = 'bvh-item-detail-entry-label';
+                    label.textContent = entry.label || '';
+                    row.appendChild(label);
+                    if (entry.meta) {
+                        const meta = document.createElement('span');
+                        meta.className = 'bvh-item-detail-entry-meta';
+                        meta.textContent = entry.meta;
+                        row.appendChild(meta);
+                    }
+                    row.addEventListener('click', event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this._hideItemDetail();
+                        if (typeof entry.onPick === 'function') entry.onPick();
+                    });
+                    box.appendChild(row);
+                });
+                node.appendChild(box);
+            }
 
             if ((payload.actions || []).length) {
                 const bar = document.createElement('div');

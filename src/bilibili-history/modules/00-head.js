@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.10
+// @version      5.16.11
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.11：紧凑组头把「按观看」「展开合集」也收进悬停浮层，组头整行只留图、标题、数量。
+//         - 组头不再渲染按钮，宽度全给图与文字；展开/收起靠点组头或浮层里的按钮。
+//         - 浮层新增分集行（前 6 条，标题单行省略 + 进度），点一条便按原记录的续播位置打开；
+//           浮层底部按钮可在列表内展开/收起、切换按观看或按合集排序，文案按当前状态更新。
+//         - 无封面组头仍保留原来的两个按钮与四行完整排版。
 // 5.16.10：合集组头收成和普通条目一样的紧凑形态；列表刷新不再反复从头重画。
 //         - 组头：有封面时面上只留标题（两行封顶）+「[总观看N次] · N 个视频有记录」一行，
 //           UP、最新快照、第几集、进度都挪进悬停 500ms 的浮层，浮层里还能直接展开/收起。
