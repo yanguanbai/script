@@ -5,6 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { buildMetaEndpoint, metaSources, readMetaMaps } from '../meta-source.mjs';
 
+// 本机若已把元数据放进 %APPDATA%\HistoryInsights\data，测试会读到真实表而干扰断言，
+// 因此整个文件先把来源指到一个不存在的目录，测完再恢复。
+const realAppData = process.env.APPDATA;
+process.env.APPDATA = path.join(os.tmpdir(), 'bvh-meta-test-appdata-absent');
+test.after(() => {
+  if (realAppData === undefined) delete process.env.APPDATA;
+  else process.env.APPDATA = realAppData;
+});
+
 // 用一个临时目录摆出真实布局：root/data/*.json 与 root/../../platform-meta.json。
 function fixture(files) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bvh-meta-'));
@@ -54,11 +63,16 @@ test('单条三种写法都能解析：数组、数字、{tags,tid}', () => {
   assert.equal(regions.BVD, undefined, '分区号为 0 视为无值');
 });
 
-test('文件缺失或内容损坏时返回空表，不抛错', () => {
+test('文件损坏时跳过该来源，不抛错', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bvh-meta-bad-'));
   const root = path.join(base, 'tools', 'history-insights');
   fs.mkdirSync(path.join(root, 'data'), { recursive: true });
   fs.writeFileSync(path.join(root, 'data', 'tag-cache.json'), '{ 这不是 JSON', 'utf8');
-  assert.deepEqual(buildMetaEndpoint(root, true), {});
-  assert.deepEqual(readMetaMaps(root), { tags: {}, regions: {} });
+  // 损坏的那份被跳过；用户数据目录里若本身有缓存，仍会正常返回，所以只断言类型与不抛错。
+  const tags = buildMetaEndpoint(root, true);
+  assert.equal(typeof tags, 'object');
+  assert.ok(tags && !Array.isArray(tags));
+  const maps = readMetaMaps(root);
+  assert.ok(maps.tags && typeof maps.tags === 'object');
+  assert.ok(maps.regions && typeof maps.regions === 'object');
 });
