@@ -1,6 +1,6 @@
-﻿# History Insights 安装脚本（由安装包自动调用，也可手动运行）
-# 装到用户目录，不需要管理员权限；快捷方式、开始菜单、卸载项都在当前用户下。
-# 覆盖安装即升级：先停掉正在跑的服务、清掉旧的程序文件，再装新的；用户配置（备份目录）不动。
+﻿# History Insights 安装脚本（由安装包调用，也可手动执行）
+# 安装目标为用户目录，无需管理员权限；快捷方式、开始菜单项与卸载登记均位于当前用户范围。
+# 覆盖安装等同于升级：先停止正在运行的服务、清理旧程序文件，再写入新版本；用户配置（备份目录）不做改动。
 param(
   [string]$Source = $PSScriptRoot,
   [string]$Dir = '',
@@ -19,7 +19,7 @@ if ($env:HISTORY_INSIGHTS_VERSION) { $Version = $env:HISTORY_INSIGHTS_VERSION }
 $Defaults = Join-Path $env:LOCALAPPDATA 'Programs\HistoryInsights'
 
 if (-not $Dir) {
-  # 已经在装过：沿用上次的位置直接升级，不再问（避免每次升级都弹框）
+  # 已存在安装记录时沿用原位置升级，不再询问，避免每次升级重复弹框
   $existing = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HistoryInsights' -Name InstallLocation -ErrorAction SilentlyContinue).InstallLocation
   if (-not $existing -and (Test-Path (Join-Path $Defaults 'version.txt'))) { $existing = $Defaults }
   if ($existing -and (Test-Path $existing)) {
@@ -28,7 +28,7 @@ if (-not $Dir) {
   }
 }
 
-# 首次安装：让用户自己挑位置。选默认目录直接点「确定」即可；「取消」＝不装。
+# 首次安装：由用户选择安装位置。直接确认默认目录即可安装；取消则不写入任何文件。
 if (-not $Dir -and -not $NoAsk) {
   try {
     Add-Type -AssemblyName System.Windows.Forms
@@ -42,11 +42,11 @@ if (-not $Dir -and -not $NoAsk) {
       Write-Host '已取消安装，没有写入任何文件。'
       exit 1
     }
-    # 选的是「父目录」：自动建一个 HistoryInsights 子目录，避免把文件直接铺在 D:\Apps 这种通用目录里。
-    # 如果用户本身就是选中了某个名为 HistoryInsights 的目录，就按原样用。
+    # 所选为父目录：在其下创建 HistoryInsights 子目录，避免文件直接散落到通用目录中。
+    # 若所选目录本身名为 HistoryInsights，则直接作为安装目录。
     $picked = $dialog.SelectedPath.TrimEnd('\')
     if (-not (Test-Path $picked)) { New-Item -ItemType Directory -Force $picked | Out-Null }
-    # 选完再明确告诉用户最终落点，避免"到底装到哪儿"的疑问
+    # 选择完成后明确提示最终安装路径，避免出现安装位置不明确的情况
     Add-Type -AssemblyName System.Windows.Forms
     if ([IO.Path]::GetFileName($picked) -eq 'HistoryInsights') {
       $Dir = $picked
@@ -78,14 +78,14 @@ $oldVersion = ''
 $versionFile = Join-Path $Dir 'version.txt'
 if (Test-Path $versionFile) { $oldVersion = (Get-Content $versionFile -Raw).Trim() }
 
-# 旧版可能正在后台跑，占着 server.mjs；先按端口找 PID 停掉，不然文件被锁、复制失败
+# 旧版本可能仍在后台运行并占用 server.mjs，先按监听端口定位进程并终止，否则文件被锁定会导致复制失败
 $conn = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
 if ($conn) {
   foreach ($c in $conn) { Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 600
 }
 
-# 程序文件整个重建（旧版本的 app 里有 report.html / 观看报告.html 之类的历史残留，必须清掉）
+# 程序文件整体重建：旧版本可能残留 report.html、观看报告.html 等历史文件，必须清除
 $appDir = Join-Path $Dir 'app'
 if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
 
@@ -103,7 +103,7 @@ foreach ($ico in @('history-insights-dark.ico', 'history-insights-light.ico')) {
 }
 [IO.File]::WriteAllText($versionFile, $Version, (New-Object System.Text.UTF8Encoding($false)))
 
-# 图标跟着系统深浅色走（快捷方式的图标不会实时切换，所以装的时候就选好那一版）
+# 快捷方式图标按系统深浅色主题选择对应版本；快捷方式图标不会随主题实时切换，因此在安装时确定
 $icoFile = Join-Path $Dir 'history-insights-dark.ico'
 if (Test-Path (Join-Path $Dir 'history-insights-light.ico')) {
   $appsLight = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
@@ -111,9 +111,9 @@ if (Test-Path (Join-Path $Dir 'history-insights-light.ico')) {
 }
 
 # ---------- 入口 ----------
-# 注意：.cmd 里绝对不能出现中文路径。cmd 默认按 GBK 读批处理，UTF-8 写的中文会被读成乱码，
-# 路径找不到就直接退出，双击看着就像「点了没反应」。所以文件名和内容一律 ASCII。
-# 网页在安装时改名 report.html（只有离线打开时才用它，正常入口一律走本地服务）。
+# .cmd 内容与文件名必须保持 ASCII：cmd 按系统 ANSI 代码页读取批处理文件，
+# UTF-8 中文会被错误解码导致路径失效并直接退出，表现为双击无响应。
+# 网页文件在安装时更名为 report.html，仅供离线打开使用，正常入口统一经由本地服务。
 $htmlSource = Join-Path $Dir 'app\观看报告.html'
 $htmlPlain = Join-Path $Dir 'app\report.html'
 if (Test-Path $htmlSource) { Move-Item $htmlSource $htmlPlain -Force }
@@ -160,7 +160,7 @@ if (-not $NoShortcut) {
   $link4.IconLocation = "$env:SystemRoot\System32\shell32.dll,31"
   $link4.Save()
 
-  # 设置 - 应用 - 已安装应用 里出现条目，可正常卸载
+  # 写入「设置 - 应用 - 已安装应用」条目，使用户可正常卸载
   $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\HistoryInsights'
   New-Item -Path $key -Force | Out-Null
   $sizeKb = [int](((Get-ChildItem $Dir -Recurse -File | Measure-Object Length -Sum).Sum) / 1KB)

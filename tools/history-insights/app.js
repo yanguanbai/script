@@ -1099,8 +1099,8 @@ if (offlineMode) {
 if (!offlineMode) refreshLocalBackups();
 
 /* ------------------------------------------------------------ 版本与更新检查 */
-// 只提示，不自动替换文件：安装包是自解压壳，交给用户重新跑一次 Setup 最稳。
-// 检查失败一律静默，不影响本地分析；手动点「检查更新」才把失败原因说出来。
+// 安装版由本地服务完成下载与覆盖安装；非安装版仅提供发布页链接。
+// 检查失败一律静默，不影响本地分析；手动点「检查更新」时才输出失败原因。
 const UPDATE_DISMISSED = 'hi-update-dismissed';
 let updateState = null;
 
@@ -1141,15 +1141,26 @@ function renderUpdate(manual) {
   }
   if (!info.hasUpdate) {
     ui.updateBar.hidden = true;
-    if (manual) toast(`已是最新版本 ${info.current}`);
+    if (manual) toast(info.newerThanRemote ? `本地 ${info.current} 比远端最新 ${info.latest} 还新，不用更新` : `已是最新版本 ${info.current}`);
     return;
   }
   // 点过「以后再说」的同一个版本不再自己冒出来，但手动检查仍然显示
   if (!manual && localStorage.getItem(UPDATE_DISMISSED) === info.latest) return;
   ui.updateTitle.textContent = `有新版本 ${info.latest}`;
-  ui.updateDesc.textContent = `当前 ${info.current}。装新版会覆盖旧程序文件，你指定的备份目录不受影响。`;
-  ui.updateDownload.href = info.setupUrl || info.url;
-  ui.updateDownload.textContent = info.setupUrl ? '下载安装包' : '打开发布页';
+  // 安装版由本地服务下载并覆盖安装；源码与便携版不具备该结构，回退为下载链接
+  if (info.autoInstall) {
+    ui.updateDesc.textContent = `当前 ${info.current}。点「立即更新」会自己下载并覆盖安装，装好后页面自动重新打开，备份目录和设置都不受影响。`;
+    ui.updateDownload.textContent = '立即更新';
+    ui.updateDownload.href = '#';
+    ui.updateDownload.dataset.auto = '1';
+    delete ui.updateDownload.dataset.busy;
+    ui.updateDownload.removeAttribute('aria-disabled');
+  } else {
+    ui.updateDesc.textContent = `当前 ${info.current}。装新版会覆盖旧程序文件，你指定的备份目录不受影响。`;
+    ui.updateDownload.href = info.setupUrl || info.url;
+    ui.updateDownload.textContent = info.setupUrl ? '下载安装包' : '打开发布页';
+    delete ui.updateDownload.dataset.auto;
+  }
   const notes = String(info.notes || '').trim();
   ui.updateNotes.textContent = notes;
   ui.updateNotesToggle.hidden = !notes;
@@ -1161,6 +1172,59 @@ function renderUpdate(manual) {
 }
 
 ui.checkUpdate?.addEventListener('click', () => checkUpdate(true));
+// 「立即更新」：由本地服务下载并覆盖安装。安装过程会终止当前服务进程，
+// 因此先更新界面状态，避免浏览器连接中断时呈现为失败。
+ui.updateDownload?.addEventListener('click', async event => {
+  if (ui.updateDownload.dataset.auto !== '1') return;
+  event.preventDefault();
+  if (ui.updateDownload.dataset.busy === '1') return;
+  const info = updateState;
+  if (!info?.latest) return;
+  ui.updateDownload.dataset.busy = '1';
+  ui.updateDownload.setAttribute('aria-disabled', 'true');
+  ui.updateDownload.textContent = '正在下载…';
+  ui.updateDesc.textContent = '正在下载新版程序…';
+  // 下载可能持续数十秒至数分钟，轮询进度并显示已下载量；服务被安装器终止后轮询自然失效
+  const poll = setInterval(async () => {
+    try {
+      const response = await fetch('/update/progress', { cache: 'no-store' });
+      const progress = await response.json();
+      if (progress.phase === 'download' && progress.total) {
+        const percent = Math.min(100, Math.round((progress.got / progress.total) * 100));
+        const got = (progress.got / 1048576).toFixed(1);
+        const total = (progress.total / 1048576).toFixed(1);
+        ui.updateDesc.textContent = `正在下载新版程序：${got} / ${total} MB（${percent}%）`;
+      } else if (progress.phase === 'install') {
+        ui.updateDownload.textContent = '正在安装…';
+        ui.updateDesc.textContent = '下载完成，正在安装并重启服务，页面稍后会自动重新打开。';
+      }
+    } catch {
+      // 安装过程会停止当前服务，轮询失败属于预期情况
+    }
+  }, 800);
+  try {
+    const response = await fetch('/update/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok) throw new Error(result.error || `本地服务返回 ${response.status}`);
+    ui.updateDownload.textContent = '正在安装…';
+    ui.updateDesc.textContent = '安装程序已启动，页面即将断开；安装完成后会自动重新打开，无需手动查找文件。';
+  } catch (error) {
+    ui.updateDownload.textContent = '立即更新';
+    ui.updateDownload.removeAttribute('aria-disabled');
+    delete ui.updateDownload.dataset.busy;
+    // 自动更新不可用时回退为普通下载链接
+    ui.updateDownload.href = info.setupUrl || info.url;
+    delete ui.updateDownload.dataset.auto;
+    ui.updateDesc.textContent = `自动更新失败：${error.message}。再次点击将打开下载页，可手动安装。`;
+    toast(`自动更新失败：${error.message}`);
+  } finally {
+    clearInterval(poll);
+  }
+});
 ui.updateNotesToggle?.addEventListener('click', () => {
   const opening = ui.updateNotes.hidden;
   ui.updateNotes.hidden = !opening;

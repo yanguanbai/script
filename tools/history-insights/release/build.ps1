@@ -39,8 +39,8 @@ foreach ($name in $serverFiles) {
   if (Test-Path (Join-Path $root $name)) { Copy-Item (Join-Path $root $name) (Join-Path $stage 'app\server') }
 }
 Copy-Item (Join-Path $root 'vendor') (Join-Path $stage 'app\server') -Recurse
-# PS 脚本一律按「UTF-8 带 BOM」写出：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按系统 GBK 解码，
-# 脚本里的中文（快捷方式名、提示语）会变成乱码，引号错位后整份脚本解析失败（2026-12-31 出过这个错）。
+# PowerShell 脚本统一以 UTF-8（含 BOM）写出。Windows PowerShell 5.1 读取无 BOM 的 UTF-8
+# 文件时按系统 ANSI 代码页解码，脚本中的中文内容会被破坏，进而导致整份脚本解析失败。
 foreach ($name in 'install.ps1', 'launch.ps1', 'uninstall.ps1') {
   $source = Join-Path $here "payload\$name"
   $target = Join-Path $stage $name
