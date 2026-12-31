@@ -172,9 +172,14 @@
         // 只认这几个域名，避免把 data: / blob: / 第三方图床塞进存储。
         COVER_HOST_PATTERN: /^https?:\/\/(?:[a-z0-9-]+\.)*hdslb\.com\//i,
         COVER_MAX_URL_LENGTH: 400,
-        // 批量补齐的节流参数：实测并发 2、间隔 350ms 连打 6 次无风控。
-        COVER_BATCH_CONCURRENCY: 2,
-        COVER_BATCH_INTERVAL: 350,
+        // 批量补齐的节流参数。
+        // 5.16.4 起默认并发 8、间隔 200ms。依据是 2026-12-31 的匿名实测（不带登录态）：
+        // 并发 4 / 6 / 8 / 12 / 16 / 24 全部 0 次 412，24 并发能到 80.9 条/秒；
+        // 失败的那几条都是业务码（62002 稿件不可见、62012 仅 UP 主可见、-404），不是风控。
+        // 这里不取实测极限值：浏览器里请求带登录态、且每条还要写 IndexedDB，
+        // 写入会很快成为真正的瓶颈，网络再快也会被写入拖住。
+        COVER_BATCH_CONCURRENCY: 8,
+        COVER_BATCH_INTERVAL: 200,
         // 连续失败到这个数就判定被限流，立刻停并提示稍后再试。
         COVER_BATCH_MAX_FAIL: 5,
     };

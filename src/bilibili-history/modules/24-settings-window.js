@@ -1978,7 +1978,7 @@
                 <span>补齐封面</span>
                 <button type="button" data-close aria-label="关闭">✕</button>
             </div>
-            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}</p>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}补齐速度由并发与间隔决定，当前同时跑 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b> 条、每条之间停 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b> 毫秒；连续 5 次失败会判定被限流并自动停止，已写入的条目不会再请求一次。</p>
             <div class="bvh-cover-fill-actions">
                 <button type="button" data-all>全选</button>
                 <button type="button" data-none>全不选</button>
@@ -2049,18 +2049,38 @@
         });
         stopBtn?.addEventListener('click', () => { CoverService.abort(); });
 
+        // 耗时的构成：每条的间隔 + 一次接口往返（约 220ms），再除以并发。
+        // 用户看到"还要多久"就不会以为卡死了；估算值会随实际速度修正。
+        const fmtSeconds = value => {
+            const seconds = Math.max(0, Math.round(Number(value) || 0));
+            if (seconds < 60) return `${seconds} 秒`;
+            const minutes = Math.floor(seconds / 60);
+            const rest = seconds % 60;
+            return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+        };
+
         startBtn?.addEventListener('click', async () => {
             const keys = [...picked];
             if (!keys.length) { alert('一条都没选，没法补。'); return; }
+            const width = Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
+            const gap = Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0);
+            const estimatedSeconds = keys.length * (gap + 220) / width / 1000;
+            const startedAt = Date.now();
             startBtn.disabled = true;
             startBtn.textContent = '补齐中…';
             stopBtn.hidden = false;
             progressDom.hidden = false;
+            progressDom.textContent = `0 / ${keys.length} · 预计 ${fmtSeconds(estimatedSeconds)}`
+                + `（并发 ${width}、间隔 ${gap}ms，可随时停止）`;
             const result = await CoverService.fillMany(keys, {
                 coldIdsOf: key => coldIdsByKey.get(key) || [],
                 onProgress: ({ done, total, filled, failed, stopped, reasons }) => {
+                    if (!done) return; // 首帧已经写过预计耗时，别被 0/总数 覆盖掉
+                    const elapsed = (Date.now() - startedAt) / 1000;
+                    const eta = elapsed > 0 && done > 0 ? elapsed / done * (total - done) : estimatedSeconds;
                     const why = Array.isArray(reasons) && reasons.length ? ` · 最近原因：${reasons.join('、')}` : '';
                     progressDom.textContent = `${done} / ${total} · 成功 ${filled} · 失败 ${failed}`
+                        + ` · 已用 ${fmtSeconds(elapsed)} · 剩余约 ${fmtSeconds(eta)}`
                         + (stopped ? ' · 已停止（连续失败达到阈值，疑似限流，稍后重试）' : '') + why;
                 }
             });

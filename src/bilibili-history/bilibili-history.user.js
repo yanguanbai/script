@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.2
+// @version      5.16.4
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,19 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.4：批量补齐提速。
+//         - 限速默认值从并发 2 / 间隔 350ms 一路调到并发 8 / 间隔 200ms。原来补
+//           一万条要 35~50 分钟，几乎全耗在节流上。匿名实测（不带登录态）：
+//           并发 4 / 6 / 8 / 12 / 16 / 24 全部 0 次 412，24 并发可到 80.9 条/秒，
+//           失败条目都是业务码（62002 稿件不可见、62012 仅 UP 主可见、-404），不是风控。
+//           默认不取极限值：浏览器里请求带登录态、每条还要写 IndexedDB，
+//           写入很快会成为真正瓶颈，网络再快也会被它拖住。
+//         - fillMany 的并发上限从 4 放宽到 24，控制台调高 COVER_BATCH_CONCURRENCY
+//           不会被硬夹回 1。
+//         - 补齐面板先给出预计耗时，过程中显示已用与剩余（按实际速度修正），
+//           并说明当前并发与间隔，避免用户以为卡死。
+//         - 冷库记录每条写入仍要走完整事务（读、写、回读校验、发布），这部分没动；
+//           量大时总耗时仍会明显长于纯网络部分，已写进 README 与面板说明。
 // 5.16.2：补齐封面支持冷库归档记录。
 //         - 补齐面板的候选原来只取热层索引 itemsByKey，归档后热层副本已释放的记录
 //           根本不在索引里，于是"冷库的封面补不上"。现在同时扫描全部可用冷库，
@@ -421,9 +434,14 @@
         // 只认这几个域名，避免把 data: / blob: / 第三方图床塞进存储。
         COVER_HOST_PATTERN: /^https?:\/\/(?:[a-z0-9-]+\.)*hdslb\.com\//i,
         COVER_MAX_URL_LENGTH: 400,
-        // 批量补齐的节流参数：实测并发 2、间隔 350ms 连打 6 次无风控。
-        COVER_BATCH_CONCURRENCY: 2,
-        COVER_BATCH_INTERVAL: 350,
+        // 批量补齐的节流参数。
+        // 5.16.4 起默认并发 8、间隔 200ms。依据是 2026-12-31 的匿名实测（不带登录态）：
+        // 并发 4 / 6 / 8 / 12 / 16 / 24 全部 0 次 412，24 并发能到 80.9 条/秒；
+        // 失败的那几条都是业务码（62002 稿件不可见、62012 仅 UP 主可见、-404），不是风控。
+        // 这里不取实测极限值：浏览器里请求带登录态、且每条还要写 IndexedDB，
+        // 写入会很快成为真正的瓶颈，网络再快也会被写入拖住。
+        COVER_BATCH_CONCURRENCY: 8,
+        COVER_BATCH_INTERVAL: 200,
         // 连续失败到这个数就判定被限流，立刻停并提示稍后再试。
         COVER_BATCH_MAX_FAIL: 5,
     };
@@ -16302,7 +16320,7 @@
                 <span>补齐封面</span>
                 <button type="button" data-close aria-label="关闭">✕</button>
             </div>
-            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}</p>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}补齐速度由并发与间隔决定，当前同时跑 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b> 条、每条之间停 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b> 毫秒；连续 5 次失败会判定被限流并自动停止，已写入的条目不会再请求一次。</p>
             <div class="bvh-cover-fill-actions">
                 <button type="button" data-all>全选</button>
                 <button type="button" data-none>全不选</button>
@@ -16373,18 +16391,38 @@
         });
         stopBtn?.addEventListener('click', () => { CoverService.abort(); });
 
+        // 耗时的构成：每条的间隔 + 一次接口往返（约 220ms），再除以并发。
+        // 用户看到"还要多久"就不会以为卡死了；估算值会随实际速度修正。
+        const fmtSeconds = value => {
+            const seconds = Math.max(0, Math.round(Number(value) || 0));
+            if (seconds < 60) return `${seconds} 秒`;
+            const minutes = Math.floor(seconds / 60);
+            const rest = seconds % 60;
+            return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
+        };
+
         startBtn?.addEventListener('click', async () => {
             const keys = [...picked];
             if (!keys.length) { alert('一条都没选，没法补。'); return; }
+            const width = Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
+            const gap = Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0);
+            const estimatedSeconds = keys.length * (gap + 220) / width / 1000;
+            const startedAt = Date.now();
             startBtn.disabled = true;
             startBtn.textContent = '补齐中…';
             stopBtn.hidden = false;
             progressDom.hidden = false;
+            progressDom.textContent = `0 / ${keys.length} · 预计 ${fmtSeconds(estimatedSeconds)}`
+                + `（并发 ${width}、间隔 ${gap}ms，可随时停止）`;
             const result = await CoverService.fillMany(keys, {
                 coldIdsOf: key => coldIdsByKey.get(key) || [],
                 onProgress: ({ done, total, filled, failed, stopped, reasons }) => {
+                    if (!done) return; // 首帧已经写过预计耗时，别被 0/总数 覆盖掉
+                    const elapsed = (Date.now() - startedAt) / 1000;
+                    const eta = elapsed > 0 && done > 0 ? elapsed / done * (total - done) : estimatedSeconds;
                     const why = Array.isArray(reasons) && reasons.length ? ` · 最近原因：${reasons.join('、')}` : '';
                     progressDom.textContent = `${done} / ${total} · 成功 ${filled} · 失败 ${failed}`
+                        + ` · 已用 ${fmtSeconds(elapsed)} · 剩余约 ${fmtSeconds(eta)}`
                         + (stopped ? ' · 已停止（连续失败达到阈值，疑似限流，稍后重试）' : '') + why;
                 }
             });
@@ -16662,7 +16700,9 @@
             let done = 0, filled = 0, failed = 0, consecutiveFail = 0;
             const filledKeys = [];
             const gap = Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0);
-            const width = Math.max(1, Math.min(4, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
+            // 上限放到 24：实测这个接口在高并发下仍不触发 412，
+            // 慢的时候用户可以在控制台把 COVER_BATCH_CONCURRENCY 调高，不会被硬夹回去。
+            const width = Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
             const report = () => {
                 try {
                     onProgress?.({

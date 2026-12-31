@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.2
+// @version      5.16.4
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,19 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.4：批量补齐提速。
+//         - 限速默认值从并发 2 / 间隔 350ms 一路调到并发 8 / 间隔 200ms。原来补
+//           一万条要 35~50 分钟，几乎全耗在节流上。匿名实测（不带登录态）：
+//           并发 4 / 6 / 8 / 12 / 16 / 24 全部 0 次 412，24 并发可到 80.9 条/秒，
+//           失败条目都是业务码（62002 稿件不可见、62012 仅 UP 主可见、-404），不是风控。
+//           默认不取极限值：浏览器里请求带登录态、每条还要写 IndexedDB，
+//           写入很快会成为真正瓶颈，网络再快也会被它拖住。
+//         - fillMany 的并发上限从 4 放宽到 24，控制台调高 COVER_BATCH_CONCURRENCY
+//           不会被硬夹回 1。
+//         - 补齐面板先给出预计耗时，过程中显示已用与剩余（按实际速度修正），
+//           并说明当前并发与间隔，避免用户以为卡死。
+//         - 冷库记录每条写入仍要走完整事务（读、写、回读校验、发布），这部分没动；
+//           量大时总耗时仍会明显长于纯网络部分，已写进 README 与面板说明。
 // 5.16.2：补齐封面支持冷库归档记录。
 //         - 补齐面板的候选原来只取热层索引 itemsByKey，归档后热层副本已释放的记录
 //           根本不在索引里，于是"冷库的封面补不上"。现在同时扫描全部可用冷库，

@@ -242,7 +242,9 @@
             let done = 0, filled = 0, failed = 0, consecutiveFail = 0;
             const filledKeys = [];
             const gap = Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0);
-            const width = Math.max(1, Math.min(4, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
+            // 上限放到 24：实测这个接口在高并发下仍不触发 412，
+            // 慢的时候用户可以在控制台把 COVER_BATCH_CONCURRENCY 调高，不会被硬夹回去。
+            const width = Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
             const report = () => {
                 try {
                     onProgress?.({
