@@ -618,6 +618,14 @@
             #bvh-item-detail .bvh-item-detail-entry-meta {
                 flex: 0 0 auto; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
             }
+            /* 「展开全部 N 条」：居中、弱化，看起来是操作而不是一条分集。 */
+            #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more {
+                justify-content: center; margin-top: 4px; color: var(--bvh-theme-muted, #77717c);
+                border-top: 1px dashed var(--bvh-theme-border, #eadfe5); border-radius: 0 0 7px 7px;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more:hover {
+                color: var(--bvh-theme-accent, #fb7299);
+            }
             /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
             .bvh-cover-fill-mask {
                 position: fixed; inset: 0; z-index: 999999; display: flex;

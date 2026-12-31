@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.11
+// @version      5.16.12
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.12：浮层可以滚动了，合集的分集展开也改在浮层里完成。
+//         - 滚不动的原因：浮层自己 overflow:auto，但 window 的 scroll 捕获监听
+//           （hideItemDetailOnShift）把任何滚动都当成"条目移开了"，往浮层里一滚就把它关掉。
+//           现在事件目标在浮层内部就忽略。
+//         - 点组头 = 把浮层钉住（pin）：鼠标移开不收起，点浮层外面或再点组头才收。
+//         - 分集在浮层里列前 6 条，末尾「展开全部 N 条」把全部分集就地铺开、可在浮层内滚动，
+//           不再回头撑开左侧列表；组头点击也不再在列表内展开，永远保持一行高度。
+//         - 浮层内容变高后再定位一次，避免底下超出视口。
 // 5.16.11：紧凑组头把「按观看」「展开合集」也收进悬停浮层，组头整行只留图、标题、数量。
 //         - 组头不再渲染按钮，宽度全给图与文字；展开/收起靠点组头或浮层里的按钮。
 //         - 浮层新增分集行（前 6 条，标题单行省略 + 进度），点一条便按原记录的续播位置打开；
@@ -7888,8 +7896,14 @@
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
     let itemDetailLi = null;
+    // 浮层可被"钉住"（点组头打开）：钉住后鼠标移开不自动收起，只能点浮层外或再点组头关闭。
+    let itemDetailPinned = false;
+    let itemDetailOutsideHandler = null;
     // 列表任意一层容器滚动都会让浮层跟条目脱开，收到滚动就直接收起（scroll 不冒泡，走捕获）。
-    function hideItemDetailOnShift() {
+    // 但浮层自己是可以滚的：里面的 scroll 不算"条目移开了"，否则往里一滚浮层就自己关掉。
+    function hideItemDetailOnShift(event) {
+        const node = itemDetailNode;
+        if (node && event && event.target && (event.target === node || node.contains(event.target))) return;
         HistoryListRenderer._hideItemDetail();
     }
 
@@ -8549,9 +8563,9 @@
             li.appendChild(head);
             if (groupCoverTag) this._bindCoverFallback(head, head.querySelector('.bvh-cover'));
             if (compactGroup) {
-                // 组头面上只留标题与数量：两个按钮（按观看、展开合集）一并收进浮层，
-                // 让整行宽度全给图与文字。浮层里直接列出前几条分集，点一条就带续播位置打开，
-                // 想看全部分集就点浮层里的展开按钮，在列表内展开。
+                // 组头面上只有封面、标题、数量：两个按钮（按观看、展开合集）全部收进浮层。
+                // 浮层里直接列出分集（前 6 条），点「展开全部」就在右边把全部分集铺开，
+                // 不再回头撑开左侧列表，所以组头永远是一行高度。
                 this._bindHoverDetail(head, {
                     title,
                     rows: [
@@ -8560,7 +8574,7 @@
                         [isCollectionGroup ? '有记录' : '分 P 数', countLine],
                         ['最新快照', `${latestTime} · ${latestPart || '—'} · ${latestProgress}`]
                     ],
-                    entries: matchedParts.slice(0, 6).map(part => {
+                    entries: matchedParts.map(part => {
                         const decision = RecordKey.describeResume(part.snapshots);
                         return {
                             label: `${this._partLabel(part)} ${part.title || '无标题'}`,
@@ -8571,35 +8585,16 @@
                             }
                         };
                     }),
-                    actions: [
-                        {
-                            label: expanded ? '收起' : (isCollectionGroup ? '展开合集' : '展开分 P'),
-                            run: () => toggle()
-                        },
-                        {
-                            label: this._groupSortMode === 'watch' ? '排序改成按合集' : '排序改成按观看',
-                            run: () => {
-                                this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
-                                refreshOpenHistoryLists(true);
-                            }
+                    actions: [{
+                        lazyLabel: () => this._groupSortMode === 'watch' ? '排序改成按合集' : '排序改成按观看',
+                        run: () => {
+                            this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
+                            refreshOpenHistoryLists(true);
                         }
-                    ],
-                    hint: matchedParts.length > 6
-                    ? `共 ${matchedParts.length} 条，浮层只列前 6 条；点组头可在列表内展开全部`
-                    : '点组头可在列表内展开'
-                });
-                // 浮层是每次悬停新建的，按钮文案按当时的展开状态与排序模式更新。
-                head.addEventListener('mouseenter', () => {
-                    const payload = head._bvhDetailPayload;
-                    if (!payload || !Array.isArray(payload.actions)) return;
-                    if (payload.actions[0]) {
-                        payload.actions[0].label = children.hidden
-                        ? (isCollectionGroup ? '展开合集' : '展开分 P')
-                        : '收起';
-                    }
-                    if (payload.actions[1]) {
-                        payload.actions[1].label = this._groupSortMode === 'watch' ? '排序改成按合集' : '排序改成按观看';
-                    }
+                    }],
+                    // 点组头把浮层钉住：展开、看全部分集、排序都在右边完成。
+                    pinOnClick: true,
+                    hint: '点组头钉住这个小窗，点外面收起'
                 });
             }
 
@@ -8744,7 +8739,8 @@
                 this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
                 refreshOpenHistoryLists(true);
             });
-            head.addEventListener('click', toggle);
+            // 紧凑组头（有封面）点一下是钉住浮层，展开分集在浮层里做，左侧列表不展开。
+            if (!compactGroup) head.addEventListener('click', toggle);
             return li;
         },
 
@@ -8815,6 +8811,21 @@
             li._bvhDetailPayload = payload;
             li.addEventListener('mouseenter', () => this._scheduleItemDetail(li));
             li.addEventListener('mouseleave', () => this._cancelItemDetail(li));
+            if (payload.pinOnClick) {
+                // 点它就把浮层钉在右边：合集组头的分集全在浮层里展开，左侧列表保持原高度。
+                // 再点一次（或点浮层外面）收起。
+                li.addEventListener('click', event => {
+                    event.stopPropagation();
+                    if (itemDetailNode && itemDetailLi === li && itemDetailPinned) {
+                        this._hideItemDetail();
+                        return;
+                    }
+                    this._hideItemDetail();
+                    this._showItemDetail(li, true);
+                });
+                li.addEventListener('contextmenu', () => this._hideItemDetail());
+                return;
+            }
             // 点开后浮层就没有继续停留的意义了，顺手收掉。
             li.addEventListener('click', () => this._hideItemDetail());
             li.addEventListener('contextmenu', () => this._hideItemDetail());
@@ -8832,6 +8843,8 @@
         // 让用户能把鼠标挪进浮层里点按钮，而不是一离开条目浮层就消失。
         _cancelItemDetail(li) {
             if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            // 钉住的浮层不会因为鼠标离开条目而收起。
+            if (itemDetailPinned) return;
             if (itemDetailLi && itemDetailLi === li) this._scheduleItemDetailHide();
         },
 
@@ -8849,11 +8862,17 @@
             if (itemDetailNode) itemDetailNode.remove();
             itemDetailNode = null;
             itemDetailLi = null;
+            itemDetailPinned = false;
+            if (itemDetailOutsideHandler) {
+                document.removeEventListener('pointerdown', itemDetailOutsideHandler, true);
+                itemDetailOutsideHandler = null;
+            }
             window.removeEventListener('scroll', hideItemDetailOnShift, true);
             window.removeEventListener('resize', hideItemDetailOnShift, true);
         },
 
-        _showItemDetail(li) {
+        // pin 为 true 时浮层钉住：鼠标移开不收起，换成点浮层外或再点触发元素关闭。
+        _showItemDetail(li, pin = false) {
             const payload = li && li._bvhDetailPayload;
             if (!payload || !li.isConnected) return;
             this._hideItemDetail();
@@ -8884,10 +8903,18 @@
 
             // entries：浮层里可直接点开的分集行（合集组头用）。每条是一行按钮，
             // 左侧标题单行省略、右侧带上进度，点一下就走原来的打开逻辑（含续播秒数）。
-            if ((payload.entries || []).length) {
-                const box = document.createElement('div');
-                box.className = 'bvh-item-detail-entries';
-                payload.entries.forEach(entry => {
+            // 合集超过 6 条时先在浮层里列前 6 条，下面的展开按钮把全部条目直接在浮层里铺开，
+            // 不再回头去撑开左侧列表。
+            const entries = payload.entries || [];
+            let entriesExpanded = false;
+            const entriesBox = document.createElement('div');
+            entriesBox.className = 'bvh-item-detail-entries';
+            if (entries.length) node.appendChild(entriesBox);
+
+            const fillEntries = () => {
+                entriesBox.replaceChildren();
+                const shown = entriesExpanded ? entries : entries.slice(0, 6);
+                shown.forEach(entry => {
                     const row = document.createElement('button');
                     row.type = 'button';
                     row.className = 'bvh-item-detail-entry';
@@ -8907,10 +8934,28 @@
                         this._hideItemDetail();
                         if (typeof entry.onPick === 'function') entry.onPick();
                     });
-                    box.appendChild(row);
+                    entriesBox.appendChild(row);
                 });
-                node.appendChild(box);
-            }
+                if (entries.length > 6) {
+                    const more = document.createElement('button');
+                    more.type = 'button';
+                    more.className = 'bvh-item-detail-entry bvh-item-detail-more';
+                    const moreLabel = document.createElement('span');
+                    moreLabel.className = 'bvh-item-detail-entry-label';
+                    moreLabel.textContent = entriesExpanded
+                    ? `收起，只看前 6 条`
+                    : `展开全部 ${entries.length} 条`;
+                    more.appendChild(moreLabel);
+                    more.addEventListener('click', event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        entriesExpanded = !entriesExpanded;
+                        fillEntries();
+                        reposition();
+                    });
+                    entriesBox.appendChild(more);
+                }
+            };
 
             if ((payload.actions || []).length) {
                 const bar = document.createElement('div');
@@ -8918,7 +8963,7 @@
                 payload.actions.forEach(action => {
                     const button = document.createElement('button');
                     button.type = 'button';
-                    button.textContent = action.label;
+                    button.textContent = typeof action.lazyLabel === 'function' ? action.lazyLabel() : action.label;
                     button.addEventListener('click', event => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -8940,17 +8985,23 @@
             document.body.appendChild(node);
             itemDetailNode = node;
             itemDetailLi = li;
+            itemDetailPinned = !!pin;
 
             // 先量尺寸再定位：优先贴条目右侧，右边放不下就翻到左侧，纵向不越出视口。
-            const rect = li.getBoundingClientRect();
-            const size = node.getBoundingClientRect();
-            const gap = 10;
-            let left = rect.right + gap;
-            if (left + size.width > window.innerWidth - 8) left = rect.left - size.width - gap;
-            left = Math.max(8, Math.min(left, window.innerWidth - size.width - 8));
-            let top = Math.max(8, Math.min(rect.top, window.innerHeight - size.height - 8));
-            node.style.left = `${Math.round(left)}px`;
-            node.style.top = `${Math.round(top)}px`;
+            // 浮层内容变高（展开全部分集）后要再定位一次，否则底下会被视口切掉。
+            const reposition = () => {
+                const rect = li.getBoundingClientRect();
+                const size = node.getBoundingClientRect();
+                const gap = 10;
+                let left = rect.right + gap;
+                if (left + size.width > window.innerWidth - 8) left = rect.left - size.width - gap;
+                left = Math.max(8, Math.min(left, window.innerWidth - size.width - 8));
+                let top = Math.max(8, Math.min(rect.top, window.innerHeight - size.height - 8));
+                node.style.left = `${Math.round(left)}px`;
+                node.style.top = `${Math.round(top)}px`;
+            };
+            if (entries.length) fillEntries();
+            reposition();
 
             node.addEventListener('mouseenter', () => {
                 if (itemDetailHideTimer) {
@@ -8958,9 +9009,27 @@
                     itemDetailHideTimer = null;
                 }
             });
-            node.addEventListener('mouseleave', () => this._scheduleItemDetailHide());
+            node.addEventListener('mouseleave', () => {
+                if (itemDetailPinned) return;
+                this._scheduleItemDetailHide();
+            });
             window.addEventListener('scroll', hideItemDetailOnShift, true);
             window.addEventListener('resize', hideItemDetailOnShift, true);
+
+            if (itemDetailPinned) {
+                // 钉住的浮层：点浮层外面才关。留一拍再挂监听，避免这次点击直接把它关掉。
+                itemDetailOutsideHandler = event => {
+                    if (!itemDetailNode) return;
+                    const target = event.target;
+                    if (itemDetailNode.contains(target) || (li.isConnected && li.contains(target))) return;
+                    this._hideItemDetail();
+                };
+                setTimeout(() => {
+                    if (itemDetailPinned && itemDetailOutsideHandler) {
+                        document.addEventListener('pointerdown', itemDetailOutsideHandler, true);
+                    }
+                }, 0);
+            }
         },
 
         _renderSnapItem(snap) {
@@ -13093,6 +13162,14 @@
             }
             #bvh-item-detail .bvh-item-detail-entry-meta {
                 flex: 0 0 auto; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
+            }
+            /* 「展开全部 N 条」：居中、弱化，看起来是操作而不是一条分集。 */
+            #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more {
+                justify-content: center; margin-top: 4px; color: var(--bvh-theme-muted, #77717c);
+                border-top: 1px dashed var(--bvh-theme-border, #eadfe5); border-radius: 0 0 7px 7px;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more:hover {
+                color: var(--bvh-theme-accent, #fb7299);
             }
             /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
             .bvh-cover-fill-mask {

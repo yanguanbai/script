@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.11
+// @version      5.16.12
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.12：浮层可以滚动了，合集的分集展开也改在浮层里完成。
+//         - 滚不动的原因：浮层自己 overflow:auto，但 window 的 scroll 捕获监听
+//           （hideItemDetailOnShift）把任何滚动都当成"条目移开了"，往浮层里一滚就把它关掉。
+//           现在事件目标在浮层内部就忽略。
+//         - 点组头 = 把浮层钉住（pin）：鼠标移开不收起，点浮层外面或再点组头才收。
+//         - 分集在浮层里列前 6 条，末尾「展开全部 N 条」把全部分集就地铺开、可在浮层内滚动，
+//           不再回头撑开左侧列表；组头点击也不再在列表内展开，永远保持一行高度。
+//         - 浮层内容变高后再定位一次，避免底下超出视口。
 // 5.16.11：紧凑组头把「按观看」「展开合集」也收进悬停浮层，组头整行只留图、标题、数量。
 //         - 组头不再渲染按钮，宽度全给图与文字；展开/收起靠点组头或浮层里的按钮。
 //         - 浮层新增分集行（前 6 条，标题单行省略 + 进度），点一条便按原记录的续播位置打开；
