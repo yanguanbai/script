@@ -109,6 +109,8 @@
     const DEV_EDIT_BACKUP_LIMIT = 10;
     // 封面开关：记录 / 显示 两个独立开关，默认都关。存的是封面链接，不是图片本体。
     const COVER_SETTINGS_KEY = 'bvh_cover_settings_v1';
+    // 历史页「本次同步明细」卡片：默认关（卡片只在同步后出现一次，多数人不看）。
+    const SYNC_CARD_SETTINGS_KEY = 'bvh_sync_card_settings_v1';
 
     // 【模块 M02 · 常量层：统一运行参数】
     // 集中管理记录过期、最近快照数量与来源配额、存储容量、采集间隔、搜索防抖、
@@ -169,6 +171,10 @@
         // 代价是断网时列表没有图，退回原来的纯文字排版。两个开关默认关。
         COVER_RECORD: false,
         COVER_SHOW: false,
+        // ── 历史页展示（5.16.15）──
+        // 同步完成后在历史页顶部插一张「本次同步明细」卡片（新增/更新逐条列出）。
+        // 默认关：这条卡片只在同步后出现一次，且数据只活在 sessionStorage，多数时候是噪音。
+        SYNC_CHANGES_CARD: false,
         // 缩略图尺寸后缀：B 站图片支持 @宽w_高h_裁剪 参数，加在 URL 末尾。
         // 用 webp + 1c（裁成 16:9）可以把单张压到几十 KB，列表里几十张图也不会拖慢滚动。
         COVER_THUMB_SUFFIX: '@320w_180h_1c.webp',

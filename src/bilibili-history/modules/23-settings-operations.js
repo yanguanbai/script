@@ -127,6 +127,12 @@
             CONFIG.COVER_RECORD = cover.record === true;
             CONFIG.COVER_SHOW = cover.show === true;
         }
+
+        // 历史页「本次同步明细」卡片（5.16.15）：同样缺省即关。
+        const syncCard = GM_getValue(SYNC_CARD_SETTINGS_KEY, null);
+        if (syncCard && typeof syncCard === 'object') {
+            CONFIG.SYNC_CHANGES_CARD = syncCard.show === true;
+        }
     }
 
     // ── 油猴菜单：仅保留数据维护操作；普通参数统一由脚本内设置窗口管理 ──

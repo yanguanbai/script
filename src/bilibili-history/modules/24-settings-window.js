@@ -197,6 +197,10 @@
                             </div>
                             <p class="bvh-setting-note" data-cover-status>补齐封面用于处理开启采集之前留下的记录：面板先列出所有缺封面的条目，可逐条勾选；请求按并发 2、间隔 350ms 限速执行，连续失败达到阈值自动中止。开关改动后需点“保存设置”生效。</p>
                         </div>
+                        <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
+                            <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
+                            <label class="bvh-setting-row"><span>本次同步明细 <small title="开启后，官方历史同步结束会在历史页顶部插入这张卡片（新增 N · 更新 M，可展开逐条看、可复制）；关闭则不插卡片，同步照常进行。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-sync-card><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                        </div>
                         <div class="bvh-setting-group" id="bvh-group-cold"><h4>冷库与存储</h4>
                             <p class="bvh-setting-note bvh-primary-note" data-primary-note hidden></p>
                             <p class="bvh-setting-note">这一组管理 IndexedDB 冷库。归档会把超过“归档年龄”的记录从油猴热层搬进冷库，热层副本再按“热层保留天数”延迟删除：宽限期内两边都在，到期时先按当时的热层内容重新归档一次、回读校验通过才删，所以这段时间里新增的观看不会丢。归档年龄设为 0 会启用 DB 主存模式（全部记录只写数据库、更快也更省油猴存储）。该模式可以用下面的“退出主存模式”回到油猴存储：当前库整份转为归档，热层从零开始记录。导出与导入在下一组，这里只负责归档与库本身。</p>
@@ -411,6 +415,7 @@
                 CONFIG.COLD_SEARCH_AUTO = overlay.querySelector('[data-cold-search-auto]')?.checked === true;
                 CONFIG.COVER_RECORD = overlay.querySelector('[data-cover-record]')?.checked === true;
                 CONFIG.COVER_SHOW = overlay.querySelector('[data-cover-show]')?.checked === true;
+                CONFIG.SYNC_CHANGES_CARD = overlay.querySelector('[data-sync-card]')?.checked === true;
                 // 延迟删除必须晚于归档年龄，否则等于回到“归档即删”。
                 CONFIG.COLD_HOT_RETAIN_DAY = Math.max(CONFIG.COLD_ARCHIVE_AGE_DAY, Math.max(0, Math.min(365, Math.round(get('bvh-setting-hot-retain')))));
                 CONFIG.UI_FONT_SIZE = Number(overlay.querySelector('#bvh-setting-font-size').value);
@@ -444,6 +449,7 @@
                     updatedAt: now
                 });
                 GM_setValue(COVER_SETTINGS_KEY, { record: CONFIG.COVER_RECORD, show: CONFIG.COVER_SHOW, updatedAt: now });
+                GM_setValue(SYNC_CARD_SETTINGS_KEY, { show: CONFIG.SYNC_CHANGES_CARD === true, updatedAt: now });
                 // 开关状态变了就清掉"这个键取不到封面"的记忆，允许重新试一次。
                 CoverService.resetFailures();
                 if (HistoryViewIndex._index) HistoryViewIndex._rebuild(HistoryViewIndex._index.itemsByKey, true);
@@ -629,6 +635,9 @@
         if (coverRecordControl) coverRecordControl.checked = CONFIG.COVER_RECORD === true;
         const coverShowControl = overlay.querySelector('[data-cover-show]');
         if (coverShowControl) coverShowControl.checked = CONFIG.COVER_SHOW === true;
+        // 「本次同步明细」开关（5.16.15）回填；没存过就是关。
+        const syncCardControl = overlay.querySelector('[data-sync-card]');
+        if (syncCardControl) syncCardControl.checked = CONFIG.SYNC_CHANGES_CARD === true;
         const refreshColdDatabaseInfo = async (afterOperation = false) => {
             const button = overlay.querySelector('[data-cold-refresh]');
             const list = overlay.querySelector('[data-cold-databases]');

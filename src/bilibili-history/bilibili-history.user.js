@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.14
+// @version      5.16.15
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.15：小窗分集行可悬停看完整名称；「本次同步明细」改成设置里的开关（默认关）。
+//         - 分集行标题是单行省略的，把「[第N集] 完整标题 · 进度·次数」挂到行元素的 title
+//           上，鼠标停一会儿就能看到被省略号截掉的那截。
+//         - 新增「历史页展示 → 本次同步明细」开关（键 bvh_sync_card_settings_v1，缺省即关）。
+//           关闭时同步结束不再往历史页顶部插那张卡片，同步本身照常。
+//         - 悬停计时归到具体条目：鼠标从 A 滑到 B 时，A 的 mouseleave 与 B 的 mouseenter
+//           谁先到不固定，以前 A 的取消会无条件清掉全局计时（可能就是 B 刚设的），
+//           于是"第一条弹得出来、换到第二条再等半秒什么都不出"。现在只撤自己的计时，
+//           缓冲关闭（180ms）也不再牵连别的条目排着的计时。
 // 5.16.14：小窗的分集不再"先无图、图到了再弹成有图"；钉住的小窗不会被悬停覆盖。
 //         - 封面预加载（_preloadEntryCovers）：开窗时先把各集封面在后台拉一遍（单张 3 秒超时
 //           按失败算），有结果再一次性画分集行；期间只显示 one 行「加载封面…」+ 转圈。
@@ -459,6 +468,8 @@
     const DEV_EDIT_BACKUP_LIMIT = 10;
     // 封面开关：记录 / 显示 两个独立开关，默认都关。存的是封面链接，不是图片本体。
     const COVER_SETTINGS_KEY = 'bvh_cover_settings_v1';
+    // 历史页「本次同步明细」卡片：默认关（卡片只在同步后出现一次，多数人不看）。
+    const SYNC_CARD_SETTINGS_KEY = 'bvh_sync_card_settings_v1';
 
     // 【模块 M02 · 常量层：统一运行参数】
     // 集中管理记录过期、最近快照数量与来源配额、存储容量、采集间隔、搜索防抖、
@@ -519,6 +530,10 @@
         // 代价是断网时列表没有图，退回原来的纯文字排版。两个开关默认关。
         COVER_RECORD: false,
         COVER_SHOW: false,
+        // ── 历史页展示（5.16.15）──
+        // 同步完成后在历史页顶部插一张「本次同步明细」卡片（新增/更新逐条列出）。
+        // 默认关：这条卡片只在同步后出现一次，且数据只活在 sessionStorage，多数时候是噪音。
+        SYNC_CHANGES_CARD: false,
         // 缩略图尺寸后缀：B 站图片支持 @宽w_高h_裁剪 参数，加在 URL 末尾。
         // 用 webp + 1c（裁成 16:9）可以把单张压到几十 KB，列表里几十张图也不会拖慢滚动。
         COVER_THUMB_SUFFIX: '@320w_180h_1c.webp',
@@ -7904,6 +7919,10 @@
     // DOM 既浪费内存也没必要，跟着鼠标所指的那条临时挂一个就行。
     // 500ms 是"确实想停下来看"的门槛——滑过列表不会触发，浮层不会一路闪。
     let itemDetailTimer = null;
+    // 这个计时是给哪一条挂的。鼠标从 A 滑到 B 时，A 的 mouseleave 与 B 的 mouseenter
+    // 谁先到并不固定；只有"自己这一条"的离开才该撤自己的计时，否则会把 B 刚设的计时清掉，
+    // 表现就是"第一条能弹出，换到第二条再等半秒什么也不出"。
+    let itemDetailTimerLi = null;
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
     let itemDetailLi = null;
@@ -8848,16 +8867,24 @@
             // 这个条目的浮层已经钉住了：鼠标再放回来不该重新建一个（重建会把 pin 状态冲掉）。
             if (itemDetailPinned && itemDetailLi === li && itemDetailNode) return;
             if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            itemDetailTimerLi = li;
             itemDetailTimer = setTimeout(() => {
                 itemDetailTimer = null;
+                itemDetailTimerLi = null;
                 this._showItemDetail(li);
             }, 500);
         },
 
         // 鼠标离开条目：撤销还没到点的定时器；如果浮层正挂在这条上，留 180ms 缓冲，
         // 让用户能把鼠标挪进浮层里点按钮，而不是一离开条目浮层就消失。
+        // 只撤"挂在这一条上"的计时 —— 相邻两条的 leave/enter 顺序不保证，
+        // 无条件清会误杀刚换到的那一条。
         _cancelItemDetail(li) {
-            if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            if (itemDetailTimer && itemDetailTimerLi === li) {
+                clearTimeout(itemDetailTimer);
+                itemDetailTimer = null;
+                itemDetailTimerLi = null;
+            }
             // 钉住的浮层不会因为鼠标离开条目而收起。
             if (itemDetailPinned) return;
             if (itemDetailLi && itemDetailLi === li) this._scheduleItemDetailHide();
@@ -8867,13 +8894,21 @@
             if (itemDetailHideTimer) clearTimeout(itemDetailHideTimer);
             itemDetailHideTimer = setTimeout(() => {
                 itemDetailHideTimer = null;
-                this._hideItemDetail();
+                // 缓冲关闭只收当前这个浮层，不动别的条目已经排上的悬停计时：
+                // 鼠标这时很可能已经停在相邻一条上，正在等它自己的 500ms。
+                this._hideItemDetail(false);
             }, 180);
         },
 
-        _hideItemDetail() {
+        // clearPending：是否连"别的条目排着的悬停计时"一起撤掉。显式关闭（点条目、滚走、
+        // 点浮层外面、点组头收起）要撤；只是缓冲超时收窗则不该撤。
+        _hideItemDetail(clearPending = true) {
             if (itemDetailHideTimer) { clearTimeout(itemDetailHideTimer); itemDetailHideTimer = null; }
-            if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            if (clearPending && itemDetailTimer) {
+                clearTimeout(itemDetailTimer);
+                itemDetailTimer = null;
+                itemDetailTimerLi = null;
+            }
             if (itemDetailNode) itemDetailNode.remove();
             itemDetailNode = null;
             itemDetailLi = null;
@@ -8916,7 +8951,7 @@
             if (!payload || !li.isConnected) return;
             // 已经钉在这条上：保留下来的浮层不动它（尤其它可能正在加载封面或已展开全部分集）。
             if (!pin && itemDetailPinned && itemDetailLi === li && itemDetailNode) return;
-            this._hideItemDetail();
+            this._hideItemDetail(false);
 
             const node = document.createElement('div');
             node.id = 'bvh-item-detail';
@@ -8959,6 +8994,9 @@
                     const row = document.createElement('button');
                     row.type = 'button';
                     row.className = 'bvh-item-detail-entry';
+                    // 行里的标题是单行省略的，把完整名称挂到 title 上：鼠标停一下就能看到全名。
+                    const fullName = [entry.label, entry.meta].filter(Boolean).join(' · ');
+                    if (fullName) row.title = fullName;
                     // 小窗里的分集和列表里展开合集的分集行一个样子：左边自己的封面，
                     // 右边第一行是「第几集 + 标题」，第二行是进度与观看次数。
                     // 用 _coverUrl（预加载结果）而不是 pic：图能不能出来在开窗时就定了，
@@ -9410,6 +9448,11 @@
         _appendSyncChangesCard(listDom) {
             if (!listDom?.isConnected) return;
             if (location.pathname !== '/history' && !location.pathname.startsWith('/history/')) return;
+            // 开关关着就整张卡不出现（设置 → 历史页展示 → 本次同步明细，默认关）。
+            if (CONFIG.SYNC_CHANGES_CARD !== true) {
+                listDom.querySelector('[data-sync-changes-card]')?.remove();
+                return;
+            }
             listDom.querySelector('[data-sync-changes-card]')?.remove();
             const trace = SyncChangeTrace.read();
             if (!trace) return;
@@ -14589,6 +14632,12 @@
             CONFIG.COVER_RECORD = cover.record === true;
             CONFIG.COVER_SHOW = cover.show === true;
         }
+
+        // 历史页「本次同步明细」卡片（5.16.15）：同样缺省即关。
+        const syncCard = GM_getValue(SYNC_CARD_SETTINGS_KEY, null);
+        if (syncCard && typeof syncCard === 'object') {
+            CONFIG.SYNC_CHANGES_CARD = syncCard.show === true;
+        }
     }
 
     // ── 油猴菜单：仅保留数据维护操作；普通参数统一由脚本内设置窗口管理 ──
@@ -15067,6 +15116,10 @@
                             </div>
                             <p class="bvh-setting-note" data-cover-status>补齐封面用于处理开启采集之前留下的记录：面板先列出所有缺封面的条目，可逐条勾选；请求按并发 2、间隔 350ms 限速执行，连续失败达到阈值自动中止。开关改动后需点“保存设置”生效。</p>
                         </div>
+                        <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
+                            <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
+                            <label class="bvh-setting-row"><span>本次同步明细 <small title="开启后，官方历史同步结束会在历史页顶部插入这张卡片（新增 N · 更新 M，可展开逐条看、可复制）；关闭则不插卡片，同步照常进行。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-sync-card><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                        </div>
                         <div class="bvh-setting-group" id="bvh-group-cold"><h4>冷库与存储</h4>
                             <p class="bvh-setting-note bvh-primary-note" data-primary-note hidden></p>
                             <p class="bvh-setting-note">这一组管理 IndexedDB 冷库。归档会把超过“归档年龄”的记录从油猴热层搬进冷库，热层副本再按“热层保留天数”延迟删除：宽限期内两边都在，到期时先按当时的热层内容重新归档一次、回读校验通过才删，所以这段时间里新增的观看不会丢。归档年龄设为 0 会启用 DB 主存模式（全部记录只写数据库、更快也更省油猴存储）。该模式可以用下面的“退出主存模式”回到油猴存储：当前库整份转为归档，热层从零开始记录。导出与导入在下一组，这里只负责归档与库本身。</p>
@@ -15281,6 +15334,7 @@
                 CONFIG.COLD_SEARCH_AUTO = overlay.querySelector('[data-cold-search-auto]')?.checked === true;
                 CONFIG.COVER_RECORD = overlay.querySelector('[data-cover-record]')?.checked === true;
                 CONFIG.COVER_SHOW = overlay.querySelector('[data-cover-show]')?.checked === true;
+                CONFIG.SYNC_CHANGES_CARD = overlay.querySelector('[data-sync-card]')?.checked === true;
                 // 延迟删除必须晚于归档年龄，否则等于回到“归档即删”。
                 CONFIG.COLD_HOT_RETAIN_DAY = Math.max(CONFIG.COLD_ARCHIVE_AGE_DAY, Math.max(0, Math.min(365, Math.round(get('bvh-setting-hot-retain')))));
                 CONFIG.UI_FONT_SIZE = Number(overlay.querySelector('#bvh-setting-font-size').value);
@@ -15314,6 +15368,7 @@
                     updatedAt: now
                 });
                 GM_setValue(COVER_SETTINGS_KEY, { record: CONFIG.COVER_RECORD, show: CONFIG.COVER_SHOW, updatedAt: now });
+                GM_setValue(SYNC_CARD_SETTINGS_KEY, { show: CONFIG.SYNC_CHANGES_CARD === true, updatedAt: now });
                 // 开关状态变了就清掉"这个键取不到封面"的记忆，允许重新试一次。
                 CoverService.resetFailures();
                 if (HistoryViewIndex._index) HistoryViewIndex._rebuild(HistoryViewIndex._index.itemsByKey, true);
@@ -15499,6 +15554,9 @@
         if (coverRecordControl) coverRecordControl.checked = CONFIG.COVER_RECORD === true;
         const coverShowControl = overlay.querySelector('[data-cover-show]');
         if (coverShowControl) coverShowControl.checked = CONFIG.COVER_SHOW === true;
+        // 「本次同步明细」开关（5.16.15）回填；没存过就是关。
+        const syncCardControl = overlay.querySelector('[data-sync-card]');
+        if (syncCardControl) syncCardControl.checked = CONFIG.SYNC_CHANGES_CARD === true;
         const refreshColdDatabaseInfo = async (afterOperation = false) => {
             const button = overlay.querySelector('[data-cold-refresh]');
             const list = overlay.querySelector('[data-cold-databases]');

@@ -8,6 +8,10 @@
     // DOM 既浪费内存也没必要，跟着鼠标所指的那条临时挂一个就行。
     // 500ms 是"确实想停下来看"的门槛——滑过列表不会触发，浮层不会一路闪。
     let itemDetailTimer = null;
+    // 这个计时是给哪一条挂的。鼠标从 A 滑到 B 时，A 的 mouseleave 与 B 的 mouseenter
+    // 谁先到并不固定；只有"自己这一条"的离开才该撤自己的计时，否则会把 B 刚设的计时清掉，
+    // 表现就是"第一条能弹出，换到第二条再等半秒什么也不出"。
+    let itemDetailTimerLi = null;
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
     let itemDetailLi = null;
@@ -952,16 +956,24 @@
             // 这个条目的浮层已经钉住了：鼠标再放回来不该重新建一个（重建会把 pin 状态冲掉）。
             if (itemDetailPinned && itemDetailLi === li && itemDetailNode) return;
             if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            itemDetailTimerLi = li;
             itemDetailTimer = setTimeout(() => {
                 itemDetailTimer = null;
+                itemDetailTimerLi = null;
                 this._showItemDetail(li);
             }, 500);
         },
 
         // 鼠标离开条目：撤销还没到点的定时器；如果浮层正挂在这条上，留 180ms 缓冲，
         // 让用户能把鼠标挪进浮层里点按钮，而不是一离开条目浮层就消失。
+        // 只撤"挂在这一条上"的计时 —— 相邻两条的 leave/enter 顺序不保证，
+        // 无条件清会误杀刚换到的那一条。
         _cancelItemDetail(li) {
-            if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            if (itemDetailTimer && itemDetailTimerLi === li) {
+                clearTimeout(itemDetailTimer);
+                itemDetailTimer = null;
+                itemDetailTimerLi = null;
+            }
             // 钉住的浮层不会因为鼠标离开条目而收起。
             if (itemDetailPinned) return;
             if (itemDetailLi && itemDetailLi === li) this._scheduleItemDetailHide();
@@ -971,13 +983,21 @@
             if (itemDetailHideTimer) clearTimeout(itemDetailHideTimer);
             itemDetailHideTimer = setTimeout(() => {
                 itemDetailHideTimer = null;
-                this._hideItemDetail();
+                // 缓冲关闭只收当前这个浮层，不动别的条目已经排上的悬停计时：
+                // 鼠标这时很可能已经停在相邻一条上，正在等它自己的 500ms。
+                this._hideItemDetail(false);
             }, 180);
         },
 
-        _hideItemDetail() {
+        // clearPending：是否连"别的条目排着的悬停计时"一起撤掉。显式关闭（点条目、滚走、
+        // 点浮层外面、点组头收起）要撤；只是缓冲超时收窗则不该撤。
+        _hideItemDetail(clearPending = true) {
             if (itemDetailHideTimer) { clearTimeout(itemDetailHideTimer); itemDetailHideTimer = null; }
-            if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            if (clearPending && itemDetailTimer) {
+                clearTimeout(itemDetailTimer);
+                itemDetailTimer = null;
+                itemDetailTimerLi = null;
+            }
             if (itemDetailNode) itemDetailNode.remove();
             itemDetailNode = null;
             itemDetailLi = null;
@@ -1020,7 +1040,7 @@
             if (!payload || !li.isConnected) return;
             // 已经钉在这条上：保留下来的浮层不动它（尤其它可能正在加载封面或已展开全部分集）。
             if (!pin && itemDetailPinned && itemDetailLi === li && itemDetailNode) return;
-            this._hideItemDetail();
+            this._hideItemDetail(false);
 
             const node = document.createElement('div');
             node.id = 'bvh-item-detail';
@@ -1063,6 +1083,9 @@
                     const row = document.createElement('button');
                     row.type = 'button';
                     row.className = 'bvh-item-detail-entry';
+                    // 行里的标题是单行省略的，把完整名称挂到 title 上：鼠标停一下就能看到全名。
+                    const fullName = [entry.label, entry.meta].filter(Boolean).join(' · ');
+                    if (fullName) row.title = fullName;
                     // 小窗里的分集和列表里展开合集的分集行一个样子：左边自己的封面，
                     // 右边第一行是「第几集 + 标题」，第二行是进度与观看次数。
                     // 用 _coverUrl（预加载结果）而不是 pic：图能不能出来在开窗时就定了，
@@ -1514,6 +1537,11 @@
         _appendSyncChangesCard(listDom) {
             if (!listDom?.isConnected) return;
             if (location.pathname !== '/history' && !location.pathname.startsWith('/history/')) return;
+            // 开关关着就整张卡不出现（设置 → 历史页展示 → 本次同步明细，默认关）。
+            if (CONFIG.SYNC_CHANGES_CARD !== true) {
+                listDom.querySelector('[data-sync-changes-card]')?.remove();
+                return;
+            }
             listDom.querySelector('[data-sync-changes-card]')?.remove();
             const trace = SyncChangeTrace.read();
             if (!trace) return;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.14
+// @version      5.16.15
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.15：小窗分集行可悬停看完整名称；「本次同步明细」改成设置里的开关（默认关）。
+//         - 分集行标题是单行省略的，把「[第N集] 完整标题 · 进度·次数」挂到行元素的 title
+//           上，鼠标停一会儿就能看到被省略号截掉的那截。
+//         - 新增「历史页展示 → 本次同步明细」开关（键 bvh_sync_card_settings_v1，缺省即关）。
+//           关闭时同步结束不再往历史页顶部插那张卡片，同步本身照常。
+//         - 悬停计时归到具体条目：鼠标从 A 滑到 B 时，A 的 mouseleave 与 B 的 mouseenter
+//           谁先到不固定，以前 A 的取消会无条件清掉全局计时（可能就是 B 刚设的），
+//           于是"第一条弹得出来、换到第二条再等半秒什么都不出"。现在只撤自己的计时，
+//           缓冲关闭（180ms）也不再牵连别的条目排着的计时。
 // 5.16.14：小窗的分集不再"先无图、图到了再弹成有图"；钉住的小窗不会被悬停覆盖。
 //         - 封面预加载（_preloadEntryCovers）：开窗时先把各集封面在后台拉一遍（单张 3 秒超时
 //           按失败算），有结果再一次性画分集行；期间只显示 one 行「加载封面…」+ 转圈。
