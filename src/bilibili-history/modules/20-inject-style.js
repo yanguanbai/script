@@ -356,6 +356,12 @@
             }
             .bvh-history-loading small { color: #999; font-size: 11px; }
             .bvh-history-loading-inline { flex-direction: row; justify-content: flex-start; min-height: 0; padding: 8px 10px; font-size: 12px; color: #999; }
+            /* 分批渲染的续批哨兵（5.16.17）：滚到它附近自动续，也可以直接点。 */
+            .bvh-list-more {
+                min-height: 0; padding: 11px 10px; font-size: 12px; color: #8d8794;
+                cursor: pointer; user-select: none;
+            }
+            .bvh-list-more:hover { color: #fb7299; }
             .bvh-history-loading-inline .bvh-loading-spinner { width: 13px; height: 13px; border-width: 2px; }
             .bvh-loading-spinner {
                 width: 22px; height: 22px; border: 2px solid rgba(251,114,153,.22);

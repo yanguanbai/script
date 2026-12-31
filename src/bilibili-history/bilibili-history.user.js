@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.16
+// @version      5.16.17
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,17 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.17：列表改成"先探网络、分批画"，不再一次性把上万条连图铺进 DOM（会直接 Out Of Memory）。
+//         - 网络探测 probeCoverNetwork()：先看 navigator.onLine，再用 no-cors HEAD 打图床
+//           （3 秒超时）。offline 时 `_coverTag` 一律返回空串 —— 根本不产生 <img>，也就没有
+//           成堆的失败请求和逐条撤图位；结论 online 长期有效，offline 只记 60 秒会自动复测。
+//           探测期间列表里只有一行转圈，结果出来才开画，避免"先按无图画一遍再整体重画"。
+//         - 分批渲染：renderTasks 先画 FIRST_BATCH=120 条，尾部挂 `.bvh-list-more` 哨兵，
+//           滚到它附近（IntersectionObserver，root=列表本身）或点它，再续 NEXT_BATCH=120 条。
+//           图片因此只有"已经画出来的那几条"会去下，视口外的条目连节点都不存在。
+//         - 暂停期间 `_bvhRendering` 放开，这期间来的刷新能立刻接管（并撤掉旧哨兵与观察器）；
+//           重画时按 `_bvhRenderedCount` 至少补回上次的规模，刷新后列表不会凭空变短。
+//         - 封面按批补（onBatch）：每批一百来条而不是一次把上万条推给接口。
 // 5.16.16：列表里的封面在下载完成前显示骨架扫光，不再是一块静止空白；同地址的成败结论被记住。
 //         - `.bvh-cover-loading` + `@keyframes bvh-cover-shimmer`：图位固定，图没到时扫光在跑，
 //           图到了就地换掉；`prefers-reduced-motion` 下不动。
@@ -7939,6 +7950,44 @@
         if (coverStatusCache.size >= COVER_STATUS_CACHE_MAX) coverStatusCache.clear();
         coverStatusCache.set(url, status);
     }
+
+    // ── 封面网络探测（5.16.17）──
+    // 先确认能不能连上 B 站图床，再决定列表按"有图"还是"无图"画：
+    // 无图模式下根本不产生 <img>，断网时既不会有一堆失败请求，也不会挨个撤图位。
+    // 结论：online 长期有效；offline 只记 60 秒，之后重新探测（网络恢复不用刷新页面）。
+    let coverNetworkState = 'unknown'; // unknown | online | offline
+    let coverNetworkCheckedAt = 0;
+    let coverNetworkProbe = null;
+    const COVER_NET_RETRY_MS = 60000;
+    const COVER_PROBE_URL = 'https://i0.hdslb.com/favicon.ico';
+
+    function coverNetworkStale() {
+        return coverNetworkState !== 'offline' || (Date.now() - coverNetworkCheckedAt) > COVER_NET_RETRY_MS;
+    }
+
+    // 返回 Promise<'online' | 'offline'>。用 no-cors 的 fetch：跨域读不到内容，但网络层通不通是准的；
+    // navigator.onLine 为 false 时直接判定离线，省一次等待。
+    function probeCoverNetwork() {
+        if (coverNetworkState === 'online') return Promise.resolve('online');
+        if (coverNetworkState === 'offline' && !coverNetworkStale()) return Promise.resolve('offline');
+        if (coverNetworkProbe) return coverNetworkProbe;
+        const settle = state => {
+            coverNetworkState = state;
+            coverNetworkCheckedAt = Date.now();
+            coverNetworkProbe = null;
+            return state;
+        };
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(settle('offline'));
+        if (typeof fetch !== 'function') return Promise.resolve(settle('offline'));
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timer = setTimeout(() => { try { controller?.abort(); } catch (_) { /* 忽略 */ } }, 3000);
+        coverNetworkProbe = fetch(COVER_PROBE_URL, {
+            method: 'HEAD', mode: 'no-cors', cache: 'no-store',
+            signal: controller ? controller.signal : undefined
+        }).then(() => 'online', () => 'offline')
+            .then(state => { clearTimeout(timer); return settle(state); });
+        return coverNetworkProbe;
+    }
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
     let itemDetailLi = null;
@@ -8231,9 +8280,15 @@
         // 旧搜索剩下没扫完的记录不会被继续处理，结果也不会混进新列表。
         renderTasks(listDom, tasks, options = {}) {
             listDom._bvhRendering = true;
+            // 分批渲染（5.16.17）：先画一屏多一点就停手，剩下的等用户滚到底再续。
+            // 上万条一次性铺成 DOM 会把内存吃穿（每张封面解码后都是真位图，光图就几百 MB），
+            // 所以"翻到才画、画了才有图"是这里的基本节奏。
+            if (listDom._bvhMoreObserver) { listDom._bvhMoreObserver.disconnect(); listDom._bvhMoreObserver = null; }
+            listDom._bvhResume = null;
             // 释放渲染锁，并把排队的最新一次请求补画出来（滚动位置按当前实际位置保住）。
             const release = () => {
                 listDom._bvhRendering = false;
+                if (listDom._bvhMoreObserver) { listDom._bvhMoreObserver.disconnect(); listDom._bvhMoreObserver = null; }
                 const pending = listDom._bvhPendingRender;
                 listDom._bvhPendingRender = null;
                 if (!pending) return;
@@ -8273,6 +8328,52 @@
 
             const PULL_BUDGET = 240;  // 每帧最多推进多少条筛选
             const APPEND_BUDGET = 80; // 每帧最多插入多少个节点
+            const FIRST_BATCH = 120;  // 首屏先画多少条
+            const NEXT_BATCH = 120;   // 滚到底每次再补多少条
+            // 上一轮已经画到多少条：重画时至少补回同样的规模，否则刷新一下列表就"变短"，
+            // 用户正看的那些条目会凭空消失（滚动位置也就没意义了）。
+            const previousCount = Number(listDom._bvhRenderedCount) || 0;
+            let batchLimit = Math.max(Number.isFinite(options.firstBatch) ? options.firstBatch : FIRST_BATCH, previousCount);
+            let appendedTotal = 0;
+            let pauseNode = null;
+
+            // 画满这一批就停：尾部挂一个"继续往下"的哨兵，滚到它附近（或点它）再把这一批续上。
+            const pauseAtBatch = () => {
+                if (useMask) {
+                    listDom.scrollTop = preserveScrollTop;
+                    listDom.classList.remove('bvh-list-rendering');
+                }
+                if (typeof options.onBatch === 'function') options.onBatch();
+                // 暂停期间不算"正在渲染"：这期间来的刷新可以立刻接管（renderTasks 开头会
+                // 断开下面这个观察器并清掉 resume，旧批次不会再抢着往下画）。
+                listDom._bvhRendering = false;
+                pauseNode = document.createElement('li');
+                pauseNode.className = 'bvh-history-loading bvh-list-more';
+                pauseNode.textContent = `继续往下加载（已显示 ${appendedTotal} 条）`;
+                listDom.appendChild(pauseNode);
+                let observer = null;
+                const resume = () => {
+                    if (!pauseNode || !pauseNode.isConnected) return;
+                    if (observer) { observer.disconnect(); observer = null; }
+                    listDom._bvhMoreObserver = null;
+                    pauseNode.remove();
+                    pauseNode = null;
+                    listDom._bvhResume = null;
+                    listDom._bvhRendering = true;
+                    batchLimit += NEXT_BATCH;
+                    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(flush);
+                    else setTimeout(flush, 16);
+                };
+                listDom._bvhResume = resume;
+                pauseNode.addEventListener('click', resume);
+                if (typeof IntersectionObserver === 'function') {
+                    observer = new IntersectionObserver(entries => {
+                        if (entries.some(entry => entry.isIntersecting)) resume();
+                    }, { root: listDom, rootMargin: '800px 0px' });
+                    observer.observe(pauseNode);
+                    listDom._bvhMoreObserver = observer;
+                }
+            };
 
             const flush = () => {
                 if (state.generation !== generation) {
@@ -8284,6 +8385,7 @@
                 let appended = 0;
                 let finished = false;
                 while (pulls < PULL_BUDGET && appended < APPEND_BUDGET) {
+                    if (appendedTotal >= batchLimit) break; // 这一批画够了，留到滚动时再续
                     let makeNode;
                     try {
                         makeNode = next();
@@ -8304,18 +8406,26 @@
                         if (node) {
                             listDom.appendChild(node);
                             appended++;
+                            appendedTotal++;
                         }
                     } catch (err) {
                         console.warn('[Bilibili History] 创建历史列表行失败：', err);
                     }
                 }
                 if (finished) {
+                    listDom._bvhRenderedCount = appendedTotal;
                     if (useMask) {
                         listDom.scrollTop = preserveScrollTop;
                         listDom.classList.remove('bvh-list-rendering');
                     }
+                    if (typeof options.onBatch === 'function') options.onBatch();
                     if (typeof options.onFinish === 'function') options.onFinish();
                     release();
+                    return;
+                }
+                if (appendedTotal >= batchLimit) {
+                    listDom._bvhRenderedCount = appendedTotal;
+                    pauseAtBatch();
                     return;
                 }
                 if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(flush);
@@ -8838,6 +8948,8 @@
         // 确认过出不来的直接按无图排版输出，不再每轮渲染都重演一遍“有图排版→撤位”。
         _coverTag(pic) {
             if (!CONFIG.COVER_SHOW) return '';
+            // 没确认连得上图床之前一律按无图输出：不产生 <img>、不发请求、不留图位。
+            if (coverNetworkState !== 'online') return '';
             const url = normalizeCoverUrl(pic);
             if (!url) return '';
             if (coverStatusCache.get(url) === 'fail') return '';
@@ -9383,6 +9495,31 @@
                 return;
             }
 
+            // 有图模式先探一次网络（5.16.17）：探不通就整个按无图排版，省掉成堆的失败请求。
+            // 探测期间列表里只有一行转圈，结果出来才真正开画 —— 避免"先按无图画一遍、
+            // 探通了再整体重画"的跳动。
+            if (CONFIG.COVER_SHOW && coverNetworkState !== 'online' && coverNetworkStale()) {
+                this.renderTasks(listDom, [() => {
+                    const li = document.createElement('li');
+                    li.className = 'bvh-history-loading';
+                    li.innerHTML = '<span class="bvh-loading-spinner" aria-hidden="true"></span><span>正在检测网络，确认封面能不能加载…</span>';
+                    return li;
+                }], {
+                    ...options,
+                    onFinish: () => {
+                        options.onFinish?.();
+                        probeCoverNetwork().then(() => {
+                            if (!listDom.isConnected) return;
+                            this.renderInto(listDom, filterTxt, variant, {
+                                ...options,
+                                preserveScrollTop: Number.isFinite(options.preserveScrollTop) ? options.preserveScrollTop : 0
+                            });
+                        });
+                    }
+                });
+                return;
+            }
+
             // 本轮渲染里缺封面的键，渲染结束统一交给封面服务按需补（5.16.0）。
             this._pendingCoverKeys = [];
             const flushCovers = () => {
@@ -9458,6 +9595,9 @@
             const renderOptions = variant === 'history-page'
                 ? {
                     ...options,
+                    // 每画完一批就补一批封面：一次把上万条的封面请求全推出去会立刻撞限流，
+                    // 分批之后每批只有一百来条，既好排队也能跟着滚动逐步到位。
+                    onBatch: flushCovers,
                     onFinish: () => {
                         onFinish?.();
                         this._appendSyncChangesCard(listDom);
@@ -9465,7 +9605,7 @@
                         flushCovers();
                     }
                 }
-                : { ...options, onFinish: () => { onFinish?.(); flushCovers(); } };
+                : { ...options, onBatch: flushCovers, onFinish: () => { onFinish?.(); flushCovers(); } };
             this.renderTasks(listDom, source, renderOptions);
         },
 
@@ -13066,6 +13206,12 @@
             }
             .bvh-history-loading small { color: #999; font-size: 11px; }
             .bvh-history-loading-inline { flex-direction: row; justify-content: flex-start; min-height: 0; padding: 8px 10px; font-size: 12px; color: #999; }
+            /* 分批渲染的续批哨兵（5.16.17）：滚到它附近自动续，也可以直接点。 */
+            .bvh-list-more {
+                min-height: 0; padding: 11px 10px; font-size: 12px; color: #8d8794;
+                cursor: pointer; user-select: none;
+            }
+            .bvh-list-more:hover { color: #fb7299; }
             .bvh-history-loading-inline .bvh-loading-spinner { width: 13px; height: 13px; border-width: 2px; }
             .bvh-loading-spinner {
                 width: 22px; height: 22px; border: 2px solid rgba(251,114,153,.22);
