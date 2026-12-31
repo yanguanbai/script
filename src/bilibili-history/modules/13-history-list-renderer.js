@@ -508,17 +508,26 @@
                 return null;
             };
             // 画到哪就把锚点校正到哪：锚点还没画出来（在更后面）就只按数值滚，继续画再校。
+            // 只校一次（5.16.23）：锚点一旦找到并校正成功，本次渲染的位置就定住了。
+            // 之后滚到底续画走的是 appendChild 追加，内容只往下长、上方一条不动，
+            // 再校一次等于把用户从底部硬拽回当初那条 —— 用户看到的就是"拖到底自动弹回顶部"。
+            let scrollRestored = false;
             const restoreScroll = () => {
                 if (preserveScrollTop == null) return;
+                if (scrollRestored) return;
                 const node = scrollAnchor ? findAnchorNode(scrollAnchor.key) : null;
                 if (node) {
                     try {
                         const delta = node.getBoundingClientRect().top - listDom.getBoundingClientRect().top;
                         listDom.scrollTop += delta - scrollAnchor.offset;
+                        scrollRestored = true;
                         return;
                     } catch (_) { /* 落到下面按数值恢复 */ }
                 }
+                // 锚点还没画出来：按数值恢复，但这次不算"已恢复"，后面画到了再校。
+                // 到位（浏览器没有把它钳回更小的值）才算恢复成功，之后不再干扰。
                 listDom.scrollTop = preserveScrollTop;
+                if (Math.abs(listDom.scrollTop - preserveScrollTop) < 2) scrollRestored = true;
             };
             // 原位置比当前这批更靠下时，最多自动追画几批去把它画出来（再多就交回哨兵，
             // 不能为了对齐位置把上万条一口气铺出来，那就是 OOM 的老路）。
@@ -552,6 +561,9 @@
                 let observer = null;
                 const resume = () => {
                     if (!pauseNode || !pauseNode.isConnected) return;
+                    // 续画是用户自己滚到底触发的：位置从此以用户为准，
+                    // 后面任何一批都不许再把 scrollTop 校正回"渲染开始时的锚点"。
+                    scrollRestored = true;
                     if (observer) { observer.disconnect(); observer = null; }
                     listDom._bvhMoreObserver = null;
                     pauseNode.remove();
