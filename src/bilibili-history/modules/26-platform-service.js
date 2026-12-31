@@ -687,7 +687,9 @@
             return task;
         },
 
-        async fillMany(keys, { onProgress = null, coldIdsOf = null } = {}) {
+        // rhythm 用于覆盖批量节奏：定时补齐用它走低强度参数（并发 1、每次请求约 2 秒）；
+        // 手动补齐不传，继续用 CONFIG 的高吞吐值。两者共用同一份接口与写入链路。
+        async fillMany(keys, { onProgress = null, coldIdsOf = null, rhythm = null } = {}) {
             const list = [...new Set((Array.isArray(keys) ? keys : [])
                 .map(key => String(key || '').trim())
                 .filter(key => key && this.endpointOf(key)))];
@@ -700,13 +702,13 @@
             const total = list.length;
             let done = 0, filled = 0, failed = 0, consecutiveFail = 0, coolCount = 0;
             const filledKeys = [];
-            const gap = Math.max(0, Number(CONFIG.TAG_BATCH_INTERVAL) || 0);
-            const width = Math.max(1, Math.min(8, Number(CONFIG.TAG_BATCH_CONCURRENCY) || 6));
-            const maxFail = Math.max(1, Number(CONFIG.TAG_BATCH_MAX_FAIL) || 5);
+            const gap = Math.max(0, Number(rhythm?.gap ?? CONFIG.TAG_BATCH_INTERVAL) || 0);
+            const width = Math.max(1, Math.min(8, Number(rhythm?.width ?? CONFIG.TAG_BATCH_CONCURRENCY) || 6));
+            const maxFail = Math.max(1, Number(rhythm?.maxFail ?? CONFIG.TAG_BATCH_MAX_FAIL) || 5);
             const chunk = Math.max(0, Number(CONFIG.TAG_BATCH_CHUNK) || 0);
             const restSeconds = Math.max(0, Number(CONFIG.TAG_BATCH_REST) || 0);
-            const coolSeconds = Math.max(0, Number(CONFIG.TAG_BATCH_COOL) || 0);
-            const maxCool = Math.max(0, Number(CONFIG.TAG_BATCH_MAX_COOL) || 0);
+            const coolSeconds = Math.max(0, Number(rhythm?.coolSeconds ?? CONFIG.TAG_BATCH_COOL) || 0);
+            const maxCool = Math.max(0, Number(rhythm?.maxCool ?? CONFIG.TAG_BATCH_MAX_COOL) || 0);
             const state = { coolingUntil: 0, coolingAttempt: 0, resting: false };
             const pageSize = Math.max(1, Number(CONFIG.TAG_FILL_PAGE) || 120);
             const pageTotal = Math.max(1, Math.ceil(total / pageSize));
@@ -932,6 +934,197 @@
 
         isRunning() { return this._running; },
         lastResult() { return this._lastResult; },
+
+        // 定时轮：候选来自当前全部缺标签记录，不再限定「本次新增」。
+        // 索引未就绪或候选为空时返回空清单，由调用方当作“本轮无事可做”处理。
+        scheduledCandidates(limit) {
+            const coldIdsOf = new Map();
+            const keys = [];
+            const index = (typeof HistoryViewIndex !== 'undefined' && HistoryViewIndex._ready)
+                ? (HistoryViewIndex._index?.itemsByKey || {})
+                : {};
+            for (const key of Object.keys(index)) {
+                if (keys.length >= limit) break;
+                if (!TagService.endpointOf(key)) continue;
+                if (TagService.isKnownMiss(key)) continue;
+                const item = index[key];
+                if (Array.isArray(item?.mediaTags) && item.mediaTags.length) continue;
+                if (this._hasTags(key)) continue;
+                const ids = (item?._coldDatabaseIds || (item?._coldDatabaseId ? [item._coldDatabaseId] : [])).filter(Boolean);
+                if (ids.length) coldIdsOf.set(key, ids);
+                keys.push(key);
+            }
+            return { keys, coldIdsOf };
+        },
+
+        // 每轮上限与间隔成正比：间隔越短单轮越小，避免短间隔下把接口打成突发。
+        async runScheduled(limit = 100) {
+            if (this._running) return { skipped: true, stopReason: 'running' };
+            if (TagService.isBusy() || (typeof RegionService !== 'undefined' && RegionService.isBusy?.())) {
+                return { skipped: true, stopReason: 'busy' };
+            }
+            const { keys, coldIdsOf } = this.scheduledCandidates(limit);
+            if (!keys.length) return { skipped: true, stopReason: 'nothing' };
+            this._running = true;
+            const startedAt = Date.now();
+            try {
+                const result = await TagService.fillMany(keys, {
+                    rhythm: TagTimer.rhythm(),
+                    coldIdsOf: key => coldIdsOf.get(key) || []
+                });
+                this._lastResult = { at: Date.now(), total: keys.length, filled: Number(result?.filled) || 0, scheduled: true };
+                console.log(`${TAG} [标签定时补齐] 本轮 ${this._lastResult.filled}/${keys.length} 条，耗时 ${Math.round((Date.now() - startedAt) / 1000)} 秒，结束原因=${result?.stopReason || '完成'}`);
+                return result;
+            } finally {
+                this._running = false;
+            }
+        },
+    };
+
+    // ── 标签定时补齐（6.1.9）──
+    // 【模块 M43 · 运维层：按时间间隔补存量标签】
+    //
+    // 触发与节奏：
+    //   - 仅在官方历史页启动，间隔由设置面板的滑动条决定（5 分钟至 2 天，指数档位）。
+    //   - 间隔从上一轮结束时刻起算，页面在后台或本轮被跳过都不补跑，避免切回页面时集中爆发。
+    //   - 首轮随机延后 2–5 分钟，避开页面刚打开时官方历史同步与封面补齐的时段。
+    //   - 多标签页用油猴存储里的租约互斥，租约到期自动失效，关掉标签页不会留下永久占锁。
+    //   - 撞 412 视为全局限流，按 15 分钟 / 1 小时 / 6 小时 / 24 小时阶梯退避并持久化，
+    //     只有连续跑通才逐级降回；退避状态跨标签页、跨会话有效。
+    const TagTimer = {
+        _timer: null,
+        _id: Math.random().toString(36).slice(2),
+        _lastRunAt: 0,
+        _lastOutcome: '',
+
+        intervalMs() {
+            const minutes = Math.max(5, Math.min(2880, Number(CONFIG.TAG_TIMER_INTERVAL_MIN) || 60));
+            return minutes * 60000;
+        },
+
+        // 单轮上限：5→10、15→20、30→40、60→80，60 分钟以上固定 100。
+        limitFor(minutes) {
+            const value = Math.max(5, Math.min(2880, Number(minutes) || 60));
+            if (value <= 5) return 10;
+            if (value <= 15) return 20;
+            if (value <= 30) return 40;
+            if (value <= 60) return 80;
+            return 100;
+        },
+
+        rhythm() {
+            const gapMin = Math.max(0, Number(CONFIG.TAG_TIMER_GAP_MIN) || 1800);
+            const gapMax = Math.max(gapMin, Number(CONFIG.TAG_TIMER_GAP_MAX) || 3200);
+            const ladder = Array.isArray(CONFIG.TAG_TIMER_COOL_LADDER) ? CONFIG.TAG_TIMER_COOL_LADDER : [900];
+            return {
+                gap: gapMin + Math.round(Math.random() * (gapMax - gapMin)),
+                width: Math.max(1, Math.min(2, Number(CONFIG.TAG_TIMER_CONCURRENCY) || 1)),
+                maxFail: Math.max(1, Number(CONFIG.TAG_TIMER_MAX_FAIL) || 3),
+                coolSeconds: Number(ladder[0]) || 900,
+                maxCool: 1
+            };
+        },
+
+        _readLease() {
+            try { return GM_getValue(CONFIG.TAG_TIMER_LEASE_KEY, null); } catch (_) { return null; }
+        },
+
+        _takeLease() {
+            const now = Date.now();
+            const lease = this._readLease();
+            if (lease && Number(lease.until) > now && lease.id !== this._id) return false;
+            try {
+                GM_setValue(CONFIG.TAG_TIMER_LEASE_KEY, { id: this._id, until: now + Math.max(120000, this.intervalMs()) });
+            } catch (_) {
+                return false;
+            }
+            return true;
+        },
+
+        _releaseLease() {
+            const lease = this._readLease();
+            if (!lease || lease.id !== this._id) return;
+            try { GM_setValue(CONFIG.TAG_TIMER_LEASE_KEY, { id: this._id, until: 0 }); } catch (_) {}
+        },
+
+        _readCool() {
+            let value = null;
+            try { value = GM_getValue(CONFIG.TAG_TIMER_COOL_KEY, null); } catch (_) {}
+            return { level: Math.max(0, Number(value?.level) || 0), until: Number(value?.until) || 0 };
+        },
+
+        _writeCool(state) {
+            try { GM_setValue(CONFIG.TAG_TIMER_COOL_KEY, { level: Math.max(0, Number(state.level) || 0), until: Number(state.until) || 0 }); } catch (_) {}
+        },
+
+        async tick() {
+            if (!CONFIG.TAG_TIMER_ENABLED) return 'off';
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return 'hidden';
+            const cool = this._readCool();
+            if (cool.until > Date.now()) return 'cooling';
+            if (!this._takeLease()) return 'leased';
+            let result = null;
+            try {
+                result = await SyncTagBackfill.runScheduled(this.limitFor(CONFIG.TAG_TIMER_INTERVAL_MIN));
+            } finally {
+                this._releaseLease();
+            }
+            this._lastRunAt = Date.now();
+            if (result?.stopReason === 'throttled') {
+                const ladder = Array.isArray(CONFIG.TAG_TIMER_COOL_LADDER) && CONFIG.TAG_TIMER_COOL_LADDER.length
+                    ? CONFIG.TAG_TIMER_COOL_LADDER : [900];
+                const level = Math.min(ladder.length, cool.level + 1);
+                const seconds = Number(ladder[level - 1]) || Number(ladder[ladder.length - 1]) || 900;
+                this._writeCool({ level, until: Date.now() + seconds * 1000 });
+                this._lastOutcome = `被限流，冷却 ${Math.round(seconds / 60)} 分钟后重试（第 ${level} 级）`;
+                console.warn(`${TAG} [标签定时补齐] 触发限流，暂停 ${seconds} 秒（第 ${level} 级）`);
+                return 'throttled';
+            }
+            // 跑完一轮没被限流就把冷却级别降回一档，失败一次再升回去。
+            if (cool.level > 0) this._writeCool({ level: cool.level - 1, until: 0 });
+            this._lastOutcome = result?.skipped
+                ? `跳过（${result.stopReason || '无候选'}）`
+                : `补 ${Number(result?.filled) || 0} 条`;
+            return this._lastOutcome;
+        },
+
+        _schedule(delayMs) {
+            this._timer = setTimeout(async () => {
+                this._timer = null;
+                try {
+                    await this.tick();
+                } catch (error) {
+                    console.warn(`${TAG} [标签定时补齐] 本轮异常，下一轮继续：`, error);
+                }
+                this._schedule(this.intervalMs());
+            }, Math.max(60000, Number(delayMs) || 60000));
+        },
+
+        start() {
+            if (this._timer || !CONFIG.TAG_TIMER_ENABLED) return false;
+            // 定时补齐只在官方历史页运行：同步读数据、补标签都在同一页，不在播放页额外占接口。
+            if (typeof location !== 'undefined' && !location.href.startsWith('https://www.bilibili.com/history')) return false;
+            const min = Math.max(0, Number(CONFIG.TAG_TIMER_FIRST_DELAY_MIN) || 2);
+            const max = Math.max(min, Number(CONFIG.TAG_TIMER_FIRST_DELAY_MAX) || 5);
+            const firstDelay = (min + Math.random() * (max - min)) * 60000;
+            this._schedule(firstDelay);
+            return true;
+        },
+
+        stop() {
+            if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+            this._releaseLease();
+        },
+
+        status() {
+            return {
+                running: !!this._timer,
+                intervalMin: Number(CONFIG.TAG_TIMER_INTERVAL_MIN) || 0,
+                lastRunAt: this._lastRunAt,
+                lastOutcome: this._lastOutcome,
+                cool: this._readCool()
+            };
+        },
     };
 
     // ── 平台元数据导入（2.1）──

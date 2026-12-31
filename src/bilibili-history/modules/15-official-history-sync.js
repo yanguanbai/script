@@ -44,7 +44,9 @@
                     const cardTags = CardDom.extractRawCardTags(card);
                     const mediaTags = [...new Set(cardTags)];
                     const subtitle = row.querySelector('.bili-video-card__subtitle .bili-video-card__text span, .info__bottom a.subtitle .text')?.textContent?.trim() || '';
-                    const mediaType = cardTags[0] || (ident.type === 'live' ? '直播' : ident.type === 'bangumi' ? '番剧' : '视频');
+                    // 卡片给不出类型时留空，不在这里兜「视频」：普通视频的历史卡片大多不带类型，
+                    // 兜底值会把播放页或合集容器写入的具体类型（番剧、电影、纪录片等）覆盖掉。
+                    const cardType = cardTags[0] || (ident.type === 'live' ? '直播' : ident.type === 'bangumi' ? '番剧' : '');
                     const progressEl = card.querySelector('.bili-cover-card__progress');
                     const dateEl = row.querySelector('.bili-video-card__corner span, .info__bottom .meta.corner');
                     const durationEl = card.querySelector('.bili-cover-card__stat span');
@@ -99,7 +101,7 @@
                     }
 
                     const dateText = dateEl?.textContent?.trim() || '';
-                    return { ident, title, mediaTags, subtitle, mediaType, progress, posSec, dateText, authorName, seasonId, pic };
+                    return { ident, title, mediaTags, subtitle, cardType, progress, posSec, dateText, authorName, seasonId, pic };
                 } catch (e) {
                     console.warn(TAG, 'extractCardData 单卡失败：', e);
                     return null;
@@ -231,7 +233,7 @@
             for (const data of cardDataList) {
                 let bvid = data.ident.key;
                 try {
-                    const { ident, title, mediaTags, subtitle, mediaType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId, pic: cardPic } = data;
+                    const { ident, title, mediaTags, subtitle, cardType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId, pic: cardPic } = data;
                     const progress = clampProgressText(rawProgress);
                     const key = ident.key;
                     bvid = key;
@@ -287,7 +289,7 @@
                             watchCount: 1,
                             hasReachedWatchThreshold: isCompleted || (Number.isFinite(posSec) && posSec !== null && posSec >= CONFIG.SHORT_WATCH_MAX_POS_SEC),
                             officialHistorySeen: true,
-                            mediaType,
+                            mediaType: cardType || '视频',
                             snapshots: [{
                                 ts: officialTs,
                                 pos: posSec,
@@ -348,7 +350,7 @@
                             hasReachedWatchThreshold: isCompleted || (Number.isFinite(posSec) && posSec !== null && posSec >= CONFIG.SHORT_WATCH_MAX_POS_SEC),
                             officialHistorySeen: true,
                             authorName,
-                            mediaType: mediaType || '视频',
+                            mediaType: cardType || '视频',
                             mediaSubtitle: subtitle,
                             mediaTags,
                             schemaVersion: 2,
@@ -476,13 +478,18 @@
                         const localTags = Array.isArray(localRecord.mediaTags) ? localRecord.mediaTags : [];
                         const tagsChanged = mediaTags.length > 0
                             && JSON.stringify(mediaTags) !== JSON.stringify(localTags);
+                        // 类型只在卡片确实给出类型时才写；卡片没有类型、本地也没有时才落「视频」。
+                        // 无条件赋值会让每次同步都把更具体的类型改回「视频」，报告端的媒体类型优先判类随之失效。
+                        const localType = String(localRecord.mediaType || '');
+                        const typeChanged = !!cardType && cardType !== localType;
                         const metadataChanged = titleMetadataChanged || authorChanged
                         || (!isEpisodeRecord && (
-                            mediaType !== (localRecord.mediaType || '')
+                            typeChanged
                             || subtitle !== (localRecord.mediaSubtitle || '')
                             || tagsChanged
                         ));
-                        localRecord.mediaType = mediaType || '视频';
+                        if (typeChanged) localRecord.mediaType = cardType;
+                        else if (!localType) localRecord.mediaType = '视频';
                         localRecord.mediaSubtitle = subtitle;
                         if (mediaTags.length) {
                             const mergedTags = localTags.slice();

@@ -147,6 +147,8 @@
             }
             HistoryPageUI.init();
             startHistoryAutoSync();
+            // 定时补齐与自动同步都在历史页：同步负责新增，定时轮负责存量，两者互不替代。
+            TagTimer.start();
             return;
         }
 

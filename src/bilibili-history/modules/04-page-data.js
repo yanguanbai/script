@@ -28,6 +28,21 @@
             return '';
         },
 
+        // 当前播放页的分区编号（tid）。普通稿件页的 SSR 数据里直接带 tid，
+        // 读下来就不必再为分区单独请求接口：分区覆盖率与标签一样，看过一次即可长期有效。
+        // 番剧页的 tid 不是分集自己的属性（整季同一个区），交给合集容器与接口补齐处理，这里返回 0。
+        resolveRegionTid() {
+            let state = null;
+            try { state = window.__INITIAL_STATE__; } catch (_) { return 0; }
+            if (!state) return 0;
+            const candidates = [state?.videoData?.tid, state?.videoData?.tidV2];
+            for (const value of candidates) {
+                const tid = Number(value);
+                if (Number.isSafeInteger(tid) && tid > 0) return tid;
+            }
+            return 0;
+        },
+
         // DOM/SSR 无法精确确认当前 ep 所属季时，按 ep_id 查询官方剧集接口。
         // 缓存以 ep ID 为键，避免 SPA 切集时把上一集的 seasonId 套到当前集。
         _episodeSeasonIdCache: new Map(),

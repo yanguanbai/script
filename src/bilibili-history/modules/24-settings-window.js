@@ -182,6 +182,7 @@
                             <p class="bvh-setting-note">这一组决定什么算同一次观看、多久算过期、面板显示多少条、同步读多少页。改动只影响之后的行为，不会主动删除已有记录；“过期天数”只决定何时标记为可清理。</p>
                             <label class="bvh-setting-row"><span>长期记录过期天数 <b id="bvh-setting-expire-value"></b><small title="超过该天数且已备份的长期未更新记录会被标记为可清理，不会自动删除。建议值：60 天；记录约达 2,000 条时建议导出备份。观看越频繁，越应缩短导出和清理间隔。">ⓘ</small></span><input id="bvh-setting-expire" type="range" min="1" max="365" step="1"></label>
                             <label class="bvh-setting-row"><span>官方历史同步页数 <b id="bvh-setting-pages-value"></b><small title="每次同步最多加载的官方历史页数；页数越多读取越多，也越耗时。建议值：30 页。">ⓘ</small></span><input id="bvh-setting-pages" type="range" min="1" max="100" step="1"></label>
+                            <label class="bvh-setting-row"><span>标签补齐间隔 <b id="bvh-setting-tag-interval-value"></b><small title="历史页按该间隔补一轮存量标签，每轮条数随间隔放大；只有页面前台时才跑，撞限流自动阶梯暂停。范围 5 分钟–2 天，默认 1 小时。">ⓘ</small></span><input id="bvh-setting-tag-interval" type="range" min="5" max="2880" step="1"></label>
                             <label class="bvh-setting-row"><span>最近快照显示条数 <b id="bvh-setting-recent-value"></b><small title="player 与 official 各最多保留 N 条候选（合计最多 2N）；历史页读满前 N 条后固定 official 候选，player 候选继续更新。修改 N 后刷新历史页生效。不改变每条记录保存的快照上限。建议值：5 条。">ⓘ</small></span><input id="bvh-setting-recent" type="range" min="1" max="50" step="1"></label>
                             <label class="bvh-setting-row"><span>自动获取来源占比 <b id="bvh-setting-quota-value"></b><small title="player 至少占展示名额的该比例；剩余名额从 player 与 official 的未选候选中按观看时间排序补齐。0% 不会排除较新的 player 快照。建议值：0%。">ⓘ</small></span><input id="bvh-setting-quota" type="range" min="0" max="100" step="5"></label>
                             <label class="bvh-setting-row"><span>短观看阈值 <b id="bvh-setting-short-value"></b><small title="播放位置严格小于该秒数的记录会被视为短观看，按下面的保留天数清理。建议值：5 秒。">ⓘ</small></span><input id="bvh-setting-short" type="range" min="0" max="120" step="1"></label>
@@ -406,6 +407,7 @@
                 CONFIG.EXPIRE_DAY = get('bvh-setting-expire');
                 CONFIG.EXPIRE_MS = CONFIG.EXPIRE_DAY * 86400000;
                 CONFIG.HISTORY_SYNC_PAGES = get('bvh-setting-pages');
+                CONFIG.TAG_TIMER_INTERVAL_MIN = Math.max(5, Math.min(2880, Math.round(get('bvh-setting-tag-interval'))));
                 CONFIG.RECENT_SNAPSHOT_COUNT = get('bvh-setting-recent');
                 CONFIG.RECENT_SNAPSHOT_PLAYER_QUOTA = get('bvh-setting-quota') / 100;
                 CONFIG.SHORT_WATCH_MAX_POS_SEC = get('bvh-setting-short');
@@ -437,6 +439,7 @@
                 RecordStore.set(CONTINUOUS_MODE_SETTINGS_KEY, { mode: CONFIG.CONTINUOUS_DEDUP_MODE, updatedAt: now });
                 RecordStore.set(EXPIRE_SETTINGS_KEY, { days: CONFIG.EXPIRE_DAY, updatedAt: now });
                 RecordStore.set(HISTORY_SYNC_SETTINGS_KEY, { pages: CONFIG.HISTORY_SYNC_PAGES, updatedAt: now });
+                RecordStore.set(TAG_TIMER_SETTINGS_KEY, { intervalMin: CONFIG.TAG_TIMER_INTERVAL_MIN, updatedAt: now });
                 RecordStore.set(RECENT_SNAPSHOT_SETTINGS_KEY, { count: CONFIG.RECENT_SNAPSHOT_COUNT, updatedAt: now });
                 RecordStore.set(RECENT_SNAPSHOT_QUOTA_SETTINGS_KEY, { quota: CONFIG.RECENT_SNAPSHOT_PLAYER_QUOTA, updatedAt: now });
                 RecordStore.set(SHORT_WATCH_SETTINGS_KEY, { seconds: CONFIG.SHORT_WATCH_MAX_POS_SEC, days: CONFIG.SHORT_WATCH_EXPIRE_DAY, updatedAt: now });
@@ -456,6 +459,10 @@
                 if (HistoryViewIndex._index) HistoryViewIndex._rebuild(HistoryViewIndex._index.itemsByKey, true);
                 updateCleanupButtonLabels();
                 refreshOpenHistoryLists();
+                // 间隔改动立即生效：停掉旧排期，按新间隔重新起算（首轮仍走 2–5 分钟的随机延后）。
+                try {
+                    if (TagTimer.status().running) { TagTimer.stop(); TagTimer.start(); }
+                } catch (_) { /* 定时器重启失败不影响已保存的设置 */ }
                 StorageApi.cleanShortWatchRecords();
                 overlay.style.display = 'none';
                 const tooltip = document.getElementById('bvh-setting-tooltip');
@@ -485,6 +492,7 @@
             'bvh-setting-progress': CONFIG.CONTINUOUS_PROGRESS_DELTA,
             'bvh-setting-expire': CONFIG.EXPIRE_DAY,
             'bvh-setting-pages': CONFIG.HISTORY_SYNC_PAGES,
+            'bvh-setting-tag-interval': CONFIG.TAG_TIMER_INTERVAL_MIN,
             'bvh-setting-recent': CONFIG.RECENT_SNAPSHOT_COUNT,
             'bvh-setting-quota': Math.round(CONFIG.RECENT_SNAPSHOT_PLAYER_QUOTA * 100),
             'bvh-setting-short': CONFIG.SHORT_WATCH_MAX_POS_SEC,
@@ -1597,6 +1605,7 @@
                 'bvh-setting-progress': [0, 5, 10, 20, 30, 50, 75, 100],
                 'bvh-setting-expire': [1, 7, 30, 60, 90, 180, 365],
                 'bvh-setting-pages': [1, 5, 10, 20, 30, 50, 100],
+                'bvh-setting-tag-interval': [5, 15, 30, 60, 240, 720, 1440, 2880],
                 'bvh-setting-recent': [1, 5, 10, 20, 30, 50],
                 'bvh-setting-quota': [0, 25, 50, 75, 100],
                 'bvh-setting-short': [0, 5, 10, 15, 30, 60, 120],
@@ -1606,6 +1615,21 @@
                 'bvh-setting-hot-retain': [0, 7, 14, 30, 45, 60, 90, 180, 365],
                 'bvh-setting-hp-actions-height': [24, 28, 34, 42, 50, 56]
             };
+            // 标签补齐间隔以分钟存储，显示时换算成分钟/小时/天，避免出现“2880 分钟”这种读不动的数字。
+            const isTagInterval = id === 'bvh-setting-tag-interval';
+            const tagIntervalText = minutes => {
+                const value = Math.max(0, Math.round(Number(minutes) || 0));
+                if (value < 60) return `${value} 分钟`;
+                if (value < 1440) return `约 ${Math.round(value / 60 * 10) / 10} 小时`;
+                return `约 ${Math.round(value / 1440 * 10) / 10} 天`;
+            };
+            const tagIntervalMarkText = minutes => {
+                const value = Math.max(0, Math.round(Number(minutes) || 0));
+                if (value < 60) return `${value}分`;
+                if (value < 1440) return `${Math.round(value / 60 * 10) / 10}时`;
+                return `${Math.round(value / 1440 * 10) / 10}天`;
+            };
+            const formatSliderValue = value => (isTagInterval ? tagIntervalText(value) : `${value}${suffix}`);
             const min = Number(input.min || 0);
             const max = Number(input.max || 100);
             const sliderMarkers = markerValues[id] || [];
@@ -1674,9 +1698,9 @@
                     marker.className = 'bvh-slider-node';
                     marker.dataset.value = String(markerValue);
                     marker.style.left = `${valueToPercent(markerValue)}%`;
-                    marker.title = `${markerValue}${suffix}`;
-                    marker.setAttribute('aria-label', `设为 ${markerValue}${suffix}`);
-                    marker.innerHTML = `<span>${markerValue}</span>`;
+                    marker.title = isTagInterval ? tagIntervalText(markerValue) : `${markerValue}${suffix}`;
+                    marker.setAttribute('aria-label', `设为 ${formatSliderValue(markerValue)}`);
+                    marker.innerHTML = `<span>${isTagInterval ? tagIntervalMarkText(markerValue) : markerValue}</span>`;
                     marker.addEventListener('click', e => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1705,7 +1729,7 @@
                 const percent = Math.max(0, Math.min(100, toPercent(normalized)));
                 if (liquidFill) liquidFill.style.width = `${percent}%`;
                 if (liquid) liquid.style.setProperty('--bvh-thumb-position', `${percent}%`);
-                if (output) output.textContent = `${normalized}${suffix}`;
+                if (output) output.textContent = formatSliderValue(normalized);
                 if (markerLayer) {
                     markerLayer.querySelectorAll('.bvh-slider-node').forEach(node => {
                         node.classList.toggle('is-active', Number(node.dataset.value) === normalized);

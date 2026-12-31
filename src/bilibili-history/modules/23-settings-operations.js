@@ -59,6 +59,12 @@
             CONFIG.HISTORY_SYNC_PAGES = Math.min(100, Math.floor(pages));
         }
 
+        const tagTimer = GM_getValue(TAG_TIMER_SETTINGS_KEY, null);
+        const tagInterval = Number(tagTimer?.intervalMin);
+        if (Number.isFinite(tagInterval) && tagInterval >= 5) {
+            CONFIG.TAG_TIMER_INTERVAL_MIN = Math.min(2880, Math.round(tagInterval));
+        }
+
         const recent = GM_getValue(RECENT_SNAPSHOT_SETTINGS_KEY, null);
         const recentCount = Number(recent?.count);
         if (Number.isFinite(recentCount) && recentCount >= 1) {

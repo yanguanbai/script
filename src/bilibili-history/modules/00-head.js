@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.8
+// @version      6.1.9
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.9：补齐改为按时间间隔驱动，并修正两处字段覆盖。
+//        - 定时补齐：历史页按设置的间隔补一轮存量标签，不再只依赖同步收尾。间隔 5 分钟至 2 天，
+//          设置面板用滑动条选择；单轮条数随间隔放大（5 分钟 10 条、60 分钟 80 条、更长固定 100 条）。
+//          页面在后台不发起请求，多标签页用租约互斥，撞限流按 15 分钟 / 1 小时 / 6 小时 / 24 小时阶梯退避。
+//        - 媒体类型：官方历史卡片多数不带类型，原逻辑无条件写入「视频」，会覆盖播放页与合集容器
+//          记录的更具体类型。现改为卡片给出类型时才写，本地也没有类型时才兜底。
+//        - 分区号：播放页从页面数据读取 tid 并写入 mediaTid，与标签同源，只补空不覆盖。
 // 6.1.8：修正标签采集的两处失效。
 //        - 官方历史同步此前把卡片标签直接赋给记录的 mediaTags，而历史页卡片多数不带标签，
 //          每次同步都会清空播放页已采到的标签。现改为卡片有标签时按并集合并、无标签时保留本地。

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.8
+// @version      6.1.9
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.9：补齐改为按时间间隔驱动，并修正两处字段覆盖。
+//        - 定时补齐：历史页按设置的间隔补一轮存量标签，不再只依赖同步收尾。间隔 5 分钟至 2 天，
+//          设置面板用滑动条选择；单轮条数随间隔放大（5 分钟 10 条、60 分钟 80 条、更长固定 100 条）。
+//          页面在后台不发起请求，多标签页用租约互斥，撞限流按 15 分钟 / 1 小时 / 6 小时 / 24 小时阶梯退避。
+//        - 媒体类型：官方历史卡片多数不带类型，原逻辑无条件写入「视频」，会覆盖播放页与合集容器
+//          记录的更具体类型。现改为卡片给出类型时才写，本地也没有类型时才兜底。
+//        - 分区号：播放页从页面数据读取 tid 并写入 mediaTid，与标签同源，只补空不覆盖。
 // 6.1.8：修正标签采集的两处失效。
 //        - 官方历史同步此前把卡片标签直接赋给记录的 mediaTags，而历史页卡片多数不带标签，
 //          每次同步都会清空播放页已采到的标签。现改为卡片有标签时按并集合并、无标签时保留本地。
@@ -588,6 +595,8 @@
     const COVER_SETTINGS_KEY = 'bvh_cover_settings_v1';
     // 历史页「本次同步明细」卡片：默认关（卡片只在同步后出现一次，多数人不看）。
     const SYNC_CARD_SETTINGS_KEY = 'bvh_sync_card_settings_v1';
+    // 标签定时补齐的间隔（分钟）。与 CONFIG 默认值分开存，用户改过才以存储值为准。
+    const TAG_TIMER_SETTINGS_KEY = 'bvh_tag_timer_settings_v1';
     // 封面图床连通性结论（5.16.18）：{ state: 'online' | 'offline', at: 毫秒时间戳 }。
     // 只有"明确断网"才值得记住——记住之后刷新列表不会再先按无图画一遍。
     const COVER_NET_KEY = 'bvh_cover_net_v1';
@@ -715,6 +724,21 @@
         // 官方历史同步后的标签补缺：只补本次新增、仍无标签的记录，每轮上限固定。
         // 历史页翻页会反复触发同步，不设上限等于每次翻页都把接口打一轮，因此宁可分多轮补齐。
         SYNC_TAG_BACKFILL_LIMIT: 30,
+        // 定时补齐：按时间间隔补存量记录，不再依赖历史页同步触发。
+        // 节奏比手动补齐低一档（并发 1、单片约 2 秒），因为它是长时间的背景任务，
+        // 手动补齐是用户主动等结果，两者共用同一套接口，但强度不该相同。
+        TAG_TIMER_ENABLED: true,
+        TAG_TIMER_INTERVAL_MIN: 60,
+        TAG_TIMER_GAP_MIN: 1800,
+        TAG_TIMER_GAP_MAX: 3200,
+        TAG_TIMER_CONCURRENCY: 1,
+        TAG_TIMER_MAX_FAIL: 3,
+        TAG_TIMER_FIRST_DELAY_MIN: 2,
+        TAG_TIMER_FIRST_DELAY_MAX: 5,
+        // 412 是全局限流信号：停当前轮并按阶梯退避，只有长时间无拦截才逐级降回。
+        TAG_TIMER_COOL_LADDER: [900, 3600, 21600, 86400],
+        TAG_TIMER_LEASE_KEY: 'bvh_tag_timer_lease_v1',
+        TAG_TIMER_COOL_KEY: 'bvh_tag_timer_cool_v1',
     };
 
     const COLOR_THEMES = {
@@ -1382,6 +1406,21 @@
                 if (cover) return cover;
             }
             return '';
+        },
+
+        // 当前播放页的分区编号（tid）。普通稿件页的 SSR 数据里直接带 tid，
+        // 读下来就不必再为分区单独请求接口：分区覆盖率与标签一样，看过一次即可长期有效。
+        // 番剧页的 tid 不是分集自己的属性（整季同一个区），交给合集容器与接口补齐处理，这里返回 0。
+        resolveRegionTid() {
+            let state = null;
+            try { state = window.__INITIAL_STATE__; } catch (_) { return 0; }
+            if (!state) return 0;
+            const candidates = [state?.videoData?.tid, state?.videoData?.tidV2];
+            for (const value of candidates) {
+                const tid = Number(value);
+                if (Number.isSafeInteger(tid) && tid > 0) return tid;
+            }
+            return 0;
         },
 
         // DOM/SSR 无法精确确认当前 ep 所属季时，按 ep_id 查询官方剧集接口。
@@ -10637,7 +10676,9 @@
                     const cardTags = CardDom.extractRawCardTags(card);
                     const mediaTags = [...new Set(cardTags)];
                     const subtitle = row.querySelector('.bili-video-card__subtitle .bili-video-card__text span, .info__bottom a.subtitle .text')?.textContent?.trim() || '';
-                    const mediaType = cardTags[0] || (ident.type === 'live' ? '直播' : ident.type === 'bangumi' ? '番剧' : '视频');
+                    // 卡片给不出类型时留空，不在这里兜「视频」：普通视频的历史卡片大多不带类型，
+                    // 兜底值会把播放页或合集容器写入的具体类型（番剧、电影、纪录片等）覆盖掉。
+                    const cardType = cardTags[0] || (ident.type === 'live' ? '直播' : ident.type === 'bangumi' ? '番剧' : '');
                     const progressEl = card.querySelector('.bili-cover-card__progress');
                     const dateEl = row.querySelector('.bili-video-card__corner span, .info__bottom .meta.corner');
                     const durationEl = card.querySelector('.bili-cover-card__stat span');
@@ -10692,7 +10733,7 @@
                     }
 
                     const dateText = dateEl?.textContent?.trim() || '';
-                    return { ident, title, mediaTags, subtitle, mediaType, progress, posSec, dateText, authorName, seasonId, pic };
+                    return { ident, title, mediaTags, subtitle, cardType, progress, posSec, dateText, authorName, seasonId, pic };
                 } catch (e) {
                     console.warn(TAG, 'extractCardData 单卡失败：', e);
                     return null;
@@ -10824,7 +10865,7 @@
             for (const data of cardDataList) {
                 let bvid = data.ident.key;
                 try {
-                    const { ident, title, mediaTags, subtitle, mediaType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId, pic: cardPic } = data;
+                    const { ident, title, mediaTags, subtitle, cardType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId, pic: cardPic } = data;
                     const progress = clampProgressText(rawProgress);
                     const key = ident.key;
                     bvid = key;
@@ -10880,7 +10921,7 @@
                             watchCount: 1,
                             hasReachedWatchThreshold: isCompleted || (Number.isFinite(posSec) && posSec !== null && posSec >= CONFIG.SHORT_WATCH_MAX_POS_SEC),
                             officialHistorySeen: true,
-                            mediaType,
+                            mediaType: cardType || '视频',
                             snapshots: [{
                                 ts: officialTs,
                                 pos: posSec,
@@ -10941,7 +10982,7 @@
                             hasReachedWatchThreshold: isCompleted || (Number.isFinite(posSec) && posSec !== null && posSec >= CONFIG.SHORT_WATCH_MAX_POS_SEC),
                             officialHistorySeen: true,
                             authorName,
-                            mediaType: mediaType || '视频',
+                            mediaType: cardType || '视频',
                             mediaSubtitle: subtitle,
                             mediaTags,
                             schemaVersion: 2,
@@ -11069,13 +11110,18 @@
                         const localTags = Array.isArray(localRecord.mediaTags) ? localRecord.mediaTags : [];
                         const tagsChanged = mediaTags.length > 0
                             && JSON.stringify(mediaTags) !== JSON.stringify(localTags);
+                        // 类型只在卡片确实给出类型时才写；卡片没有类型、本地也没有时才落「视频」。
+                        // 无条件赋值会让每次同步都把更具体的类型改回「视频」，报告端的媒体类型优先判类随之失效。
+                        const localType = String(localRecord.mediaType || '');
+                        const typeChanged = !!cardType && cardType !== localType;
                         const metadataChanged = titleMetadataChanged || authorChanged
                         || (!isEpisodeRecord && (
-                            mediaType !== (localRecord.mediaType || '')
+                            typeChanged
                             || subtitle !== (localRecord.mediaSubtitle || '')
                             || tagsChanged
                         ));
-                        localRecord.mediaType = mediaType || '视频';
+                        if (typeChanged) localRecord.mediaType = cardType;
+                        else if (!localType) localRecord.mediaType = '视频';
                         localRecord.mediaSubtitle = subtitle;
                         if (mediaTags.length) {
                             const mergedTags = localTags.slice();
@@ -12520,6 +12566,12 @@
                         }
                         record.mediaTags = merged;
                     }
+                }
+
+                // 分区号：与标签同源同规则，页面里已经有就直接写，只补空不覆盖。
+                if (isSameRoute && !context.isBangumi && !(Number(record.mediaTid) > 0)) {
+                    const pageTid = PageData.resolveRegionTid();
+                    if (pageTid > 0) record.mediaTid = pageTid;
                 }
 
                 let commitCompletion;
@@ -15574,6 +15626,12 @@
             CONFIG.HISTORY_SYNC_PAGES = Math.min(100, Math.floor(pages));
         }
 
+        const tagTimer = GM_getValue(TAG_TIMER_SETTINGS_KEY, null);
+        const tagInterval = Number(tagTimer?.intervalMin);
+        if (Number.isFinite(tagInterval) && tagInterval >= 5) {
+            CONFIG.TAG_TIMER_INTERVAL_MIN = Math.min(2880, Math.round(tagInterval));
+        }
+
         const recent = GM_getValue(RECENT_SNAPSHOT_SETTINGS_KEY, null);
         const recentCount = Number(recent?.count);
         if (Number.isFinite(recentCount) && recentCount >= 1) {
@@ -16111,6 +16169,7 @@
                             <p class="bvh-setting-note">这一组决定什么算同一次观看、多久算过期、面板显示多少条、同步读多少页。改动只影响之后的行为，不会主动删除已有记录；“过期天数”只决定何时标记为可清理。</p>
                             <label class="bvh-setting-row"><span>长期记录过期天数 <b id="bvh-setting-expire-value"></b><small title="超过该天数且已备份的长期未更新记录会被标记为可清理，不会自动删除。建议值：60 天；记录约达 2,000 条时建议导出备份。观看越频繁，越应缩短导出和清理间隔。">ⓘ</small></span><input id="bvh-setting-expire" type="range" min="1" max="365" step="1"></label>
                             <label class="bvh-setting-row"><span>官方历史同步页数 <b id="bvh-setting-pages-value"></b><small title="每次同步最多加载的官方历史页数；页数越多读取越多，也越耗时。建议值：30 页。">ⓘ</small></span><input id="bvh-setting-pages" type="range" min="1" max="100" step="1"></label>
+                            <label class="bvh-setting-row"><span>标签补齐间隔 <b id="bvh-setting-tag-interval-value"></b><small title="历史页按该间隔补一轮存量标签，每轮条数随间隔放大；只有页面前台时才跑，撞限流自动阶梯暂停。范围 5 分钟–2 天，默认 1 小时。">ⓘ</small></span><input id="bvh-setting-tag-interval" type="range" min="5" max="2880" step="1"></label>
                             <label class="bvh-setting-row"><span>最近快照显示条数 <b id="bvh-setting-recent-value"></b><small title="player 与 official 各最多保留 N 条候选（合计最多 2N）；历史页读满前 N 条后固定 official 候选，player 候选继续更新。修改 N 后刷新历史页生效。不改变每条记录保存的快照上限。建议值：5 条。">ⓘ</small></span><input id="bvh-setting-recent" type="range" min="1" max="50" step="1"></label>
                             <label class="bvh-setting-row"><span>自动获取来源占比 <b id="bvh-setting-quota-value"></b><small title="player 至少占展示名额的该比例；剩余名额从 player 与 official 的未选候选中按观看时间排序补齐。0% 不会排除较新的 player 快照。建议值：0%。">ⓘ</small></span><input id="bvh-setting-quota" type="range" min="0" max="100" step="5"></label>
                             <label class="bvh-setting-row"><span>短观看阈值 <b id="bvh-setting-short-value"></b><small title="播放位置严格小于该秒数的记录会被视为短观看，按下面的保留天数清理。建议值：5 秒。">ⓘ</small></span><input id="bvh-setting-short" type="range" min="0" max="120" step="1"></label>
@@ -16335,6 +16394,7 @@
                 CONFIG.EXPIRE_DAY = get('bvh-setting-expire');
                 CONFIG.EXPIRE_MS = CONFIG.EXPIRE_DAY * 86400000;
                 CONFIG.HISTORY_SYNC_PAGES = get('bvh-setting-pages');
+                CONFIG.TAG_TIMER_INTERVAL_MIN = Math.max(5, Math.min(2880, Math.round(get('bvh-setting-tag-interval'))));
                 CONFIG.RECENT_SNAPSHOT_COUNT = get('bvh-setting-recent');
                 CONFIG.RECENT_SNAPSHOT_PLAYER_QUOTA = get('bvh-setting-quota') / 100;
                 CONFIG.SHORT_WATCH_MAX_POS_SEC = get('bvh-setting-short');
@@ -16366,6 +16426,7 @@
                 RecordStore.set(CONTINUOUS_MODE_SETTINGS_KEY, { mode: CONFIG.CONTINUOUS_DEDUP_MODE, updatedAt: now });
                 RecordStore.set(EXPIRE_SETTINGS_KEY, { days: CONFIG.EXPIRE_DAY, updatedAt: now });
                 RecordStore.set(HISTORY_SYNC_SETTINGS_KEY, { pages: CONFIG.HISTORY_SYNC_PAGES, updatedAt: now });
+                RecordStore.set(TAG_TIMER_SETTINGS_KEY, { intervalMin: CONFIG.TAG_TIMER_INTERVAL_MIN, updatedAt: now });
                 RecordStore.set(RECENT_SNAPSHOT_SETTINGS_KEY, { count: CONFIG.RECENT_SNAPSHOT_COUNT, updatedAt: now });
                 RecordStore.set(RECENT_SNAPSHOT_QUOTA_SETTINGS_KEY, { quota: CONFIG.RECENT_SNAPSHOT_PLAYER_QUOTA, updatedAt: now });
                 RecordStore.set(SHORT_WATCH_SETTINGS_KEY, { seconds: CONFIG.SHORT_WATCH_MAX_POS_SEC, days: CONFIG.SHORT_WATCH_EXPIRE_DAY, updatedAt: now });
@@ -16385,6 +16446,10 @@
                 if (HistoryViewIndex._index) HistoryViewIndex._rebuild(HistoryViewIndex._index.itemsByKey, true);
                 updateCleanupButtonLabels();
                 refreshOpenHistoryLists();
+                // 间隔改动立即生效：停掉旧排期，按新间隔重新起算（首轮仍走 2–5 分钟的随机延后）。
+                try {
+                    if (TagTimer.status().running) { TagTimer.stop(); TagTimer.start(); }
+                } catch (_) { /* 定时器重启失败不影响已保存的设置 */ }
                 StorageApi.cleanShortWatchRecords();
                 overlay.style.display = 'none';
                 const tooltip = document.getElementById('bvh-setting-tooltip');
@@ -16414,6 +16479,7 @@
             'bvh-setting-progress': CONFIG.CONTINUOUS_PROGRESS_DELTA,
             'bvh-setting-expire': CONFIG.EXPIRE_DAY,
             'bvh-setting-pages': CONFIG.HISTORY_SYNC_PAGES,
+            'bvh-setting-tag-interval': CONFIG.TAG_TIMER_INTERVAL_MIN,
             'bvh-setting-recent': CONFIG.RECENT_SNAPSHOT_COUNT,
             'bvh-setting-quota': Math.round(CONFIG.RECENT_SNAPSHOT_PLAYER_QUOTA * 100),
             'bvh-setting-short': CONFIG.SHORT_WATCH_MAX_POS_SEC,
@@ -17526,6 +17592,7 @@
                 'bvh-setting-progress': [0, 5, 10, 20, 30, 50, 75, 100],
                 'bvh-setting-expire': [1, 7, 30, 60, 90, 180, 365],
                 'bvh-setting-pages': [1, 5, 10, 20, 30, 50, 100],
+                'bvh-setting-tag-interval': [5, 15, 30, 60, 240, 720, 1440, 2880],
                 'bvh-setting-recent': [1, 5, 10, 20, 30, 50],
                 'bvh-setting-quota': [0, 25, 50, 75, 100],
                 'bvh-setting-short': [0, 5, 10, 15, 30, 60, 120],
@@ -17535,6 +17602,21 @@
                 'bvh-setting-hot-retain': [0, 7, 14, 30, 45, 60, 90, 180, 365],
                 'bvh-setting-hp-actions-height': [24, 28, 34, 42, 50, 56]
             };
+            // 标签补齐间隔以分钟存储，显示时换算成分钟/小时/天，避免出现“2880 分钟”这种读不动的数字。
+            const isTagInterval = id === 'bvh-setting-tag-interval';
+            const tagIntervalText = minutes => {
+                const value = Math.max(0, Math.round(Number(minutes) || 0));
+                if (value < 60) return `${value} 分钟`;
+                if (value < 1440) return `约 ${Math.round(value / 60 * 10) / 10} 小时`;
+                return `约 ${Math.round(value / 1440 * 10) / 10} 天`;
+            };
+            const tagIntervalMarkText = minutes => {
+                const value = Math.max(0, Math.round(Number(minutes) || 0));
+                if (value < 60) return `${value}分`;
+                if (value < 1440) return `${Math.round(value / 60 * 10) / 10}时`;
+                return `${Math.round(value / 1440 * 10) / 10}天`;
+            };
+            const formatSliderValue = value => (isTagInterval ? tagIntervalText(value) : `${value}${suffix}`);
             const min = Number(input.min || 0);
             const max = Number(input.max || 100);
             const sliderMarkers = markerValues[id] || [];
@@ -17603,9 +17685,9 @@
                     marker.className = 'bvh-slider-node';
                     marker.dataset.value = String(markerValue);
                     marker.style.left = `${valueToPercent(markerValue)}%`;
-                    marker.title = `${markerValue}${suffix}`;
-                    marker.setAttribute('aria-label', `设为 ${markerValue}${suffix}`);
-                    marker.innerHTML = `<span>${markerValue}</span>`;
+                    marker.title = isTagInterval ? tagIntervalText(markerValue) : `${markerValue}${suffix}`;
+                    marker.setAttribute('aria-label', `设为 ${formatSliderValue(markerValue)}`);
+                    marker.innerHTML = `<span>${isTagInterval ? tagIntervalMarkText(markerValue) : markerValue}</span>`;
                     marker.addEventListener('click', e => {
                         e.preventDefault();
                         e.stopPropagation();
@@ -17634,7 +17716,7 @@
                 const percent = Math.max(0, Math.min(100, toPercent(normalized)));
                 if (liquidFill) liquidFill.style.width = `${percent}%`;
                 if (liquid) liquid.style.setProperty('--bvh-thumb-position', `${percent}%`);
-                if (output) output.textContent = `${normalized}${suffix}`;
+                if (output) output.textContent = formatSliderValue(normalized);
                 if (markerLayer) {
                     markerLayer.querySelectorAll('.bvh-slider-node').forEach(node => {
                         node.classList.toggle('is-active', Number(node.dataset.value) === normalized);
@@ -19606,7 +19688,9 @@
             return task;
         },
 
-        async fillMany(keys, { onProgress = null, coldIdsOf = null } = {}) {
+        // rhythm 用于覆盖批量节奏：定时补齐用它走低强度参数（并发 1、每次请求约 2 秒）；
+        // 手动补齐不传，继续用 CONFIG 的高吞吐值。两者共用同一份接口与写入链路。
+        async fillMany(keys, { onProgress = null, coldIdsOf = null, rhythm = null } = {}) {
             const list = [...new Set((Array.isArray(keys) ? keys : [])
                 .map(key => String(key || '').trim())
                 .filter(key => key && this.endpointOf(key)))];
@@ -19619,13 +19703,13 @@
             const total = list.length;
             let done = 0, filled = 0, failed = 0, consecutiveFail = 0, coolCount = 0;
             const filledKeys = [];
-            const gap = Math.max(0, Number(CONFIG.TAG_BATCH_INTERVAL) || 0);
-            const width = Math.max(1, Math.min(8, Number(CONFIG.TAG_BATCH_CONCURRENCY) || 6));
-            const maxFail = Math.max(1, Number(CONFIG.TAG_BATCH_MAX_FAIL) || 5);
+            const gap = Math.max(0, Number(rhythm?.gap ?? CONFIG.TAG_BATCH_INTERVAL) || 0);
+            const width = Math.max(1, Math.min(8, Number(rhythm?.width ?? CONFIG.TAG_BATCH_CONCURRENCY) || 6));
+            const maxFail = Math.max(1, Number(rhythm?.maxFail ?? CONFIG.TAG_BATCH_MAX_FAIL) || 5);
             const chunk = Math.max(0, Number(CONFIG.TAG_BATCH_CHUNK) || 0);
             const restSeconds = Math.max(0, Number(CONFIG.TAG_BATCH_REST) || 0);
-            const coolSeconds = Math.max(0, Number(CONFIG.TAG_BATCH_COOL) || 0);
-            const maxCool = Math.max(0, Number(CONFIG.TAG_BATCH_MAX_COOL) || 0);
+            const coolSeconds = Math.max(0, Number(rhythm?.coolSeconds ?? CONFIG.TAG_BATCH_COOL) || 0);
+            const maxCool = Math.max(0, Number(rhythm?.maxCool ?? CONFIG.TAG_BATCH_MAX_COOL) || 0);
             const state = { coolingUntil: 0, coolingAttempt: 0, resting: false };
             const pageSize = Math.max(1, Number(CONFIG.TAG_FILL_PAGE) || 120);
             const pageTotal = Math.max(1, Math.ceil(total / pageSize));
@@ -19851,6 +19935,197 @@
 
         isRunning() { return this._running; },
         lastResult() { return this._lastResult; },
+
+        // 定时轮：候选来自当前全部缺标签记录，不再限定「本次新增」。
+        // 索引未就绪或候选为空时返回空清单，由调用方当作“本轮无事可做”处理。
+        scheduledCandidates(limit) {
+            const coldIdsOf = new Map();
+            const keys = [];
+            const index = (typeof HistoryViewIndex !== 'undefined' && HistoryViewIndex._ready)
+                ? (HistoryViewIndex._index?.itemsByKey || {})
+                : {};
+            for (const key of Object.keys(index)) {
+                if (keys.length >= limit) break;
+                if (!TagService.endpointOf(key)) continue;
+                if (TagService.isKnownMiss(key)) continue;
+                const item = index[key];
+                if (Array.isArray(item?.mediaTags) && item.mediaTags.length) continue;
+                if (this._hasTags(key)) continue;
+                const ids = (item?._coldDatabaseIds || (item?._coldDatabaseId ? [item._coldDatabaseId] : [])).filter(Boolean);
+                if (ids.length) coldIdsOf.set(key, ids);
+                keys.push(key);
+            }
+            return { keys, coldIdsOf };
+        },
+
+        // 每轮上限与间隔成正比：间隔越短单轮越小，避免短间隔下把接口打成突发。
+        async runScheduled(limit = 100) {
+            if (this._running) return { skipped: true, stopReason: 'running' };
+            if (TagService.isBusy() || (typeof RegionService !== 'undefined' && RegionService.isBusy?.())) {
+                return { skipped: true, stopReason: 'busy' };
+            }
+            const { keys, coldIdsOf } = this.scheduledCandidates(limit);
+            if (!keys.length) return { skipped: true, stopReason: 'nothing' };
+            this._running = true;
+            const startedAt = Date.now();
+            try {
+                const result = await TagService.fillMany(keys, {
+                    rhythm: TagTimer.rhythm(),
+                    coldIdsOf: key => coldIdsOf.get(key) || []
+                });
+                this._lastResult = { at: Date.now(), total: keys.length, filled: Number(result?.filled) || 0, scheduled: true };
+                console.log(`${TAG} [标签定时补齐] 本轮 ${this._lastResult.filled}/${keys.length} 条，耗时 ${Math.round((Date.now() - startedAt) / 1000)} 秒，结束原因=${result?.stopReason || '完成'}`);
+                return result;
+            } finally {
+                this._running = false;
+            }
+        },
+    };
+
+    // ── 标签定时补齐（6.1.9）──
+    // 【模块 M43 · 运维层：按时间间隔补存量标签】
+    //
+    // 触发与节奏：
+    //   - 仅在官方历史页启动，间隔由设置面板的滑动条决定（5 分钟至 2 天，指数档位）。
+    //   - 间隔从上一轮结束时刻起算，页面在后台或本轮被跳过都不补跑，避免切回页面时集中爆发。
+    //   - 首轮随机延后 2–5 分钟，避开页面刚打开时官方历史同步与封面补齐的时段。
+    //   - 多标签页用油猴存储里的租约互斥，租约到期自动失效，关掉标签页不会留下永久占锁。
+    //   - 撞 412 视为全局限流，按 15 分钟 / 1 小时 / 6 小时 / 24 小时阶梯退避并持久化，
+    //     只有连续跑通才逐级降回；退避状态跨标签页、跨会话有效。
+    const TagTimer = {
+        _timer: null,
+        _id: Math.random().toString(36).slice(2),
+        _lastRunAt: 0,
+        _lastOutcome: '',
+
+        intervalMs() {
+            const minutes = Math.max(5, Math.min(2880, Number(CONFIG.TAG_TIMER_INTERVAL_MIN) || 60));
+            return minutes * 60000;
+        },
+
+        // 单轮上限：5→10、15→20、30→40、60→80，60 分钟以上固定 100。
+        limitFor(minutes) {
+            const value = Math.max(5, Math.min(2880, Number(minutes) || 60));
+            if (value <= 5) return 10;
+            if (value <= 15) return 20;
+            if (value <= 30) return 40;
+            if (value <= 60) return 80;
+            return 100;
+        },
+
+        rhythm() {
+            const gapMin = Math.max(0, Number(CONFIG.TAG_TIMER_GAP_MIN) || 1800);
+            const gapMax = Math.max(gapMin, Number(CONFIG.TAG_TIMER_GAP_MAX) || 3200);
+            const ladder = Array.isArray(CONFIG.TAG_TIMER_COOL_LADDER) ? CONFIG.TAG_TIMER_COOL_LADDER : [900];
+            return {
+                gap: gapMin + Math.round(Math.random() * (gapMax - gapMin)),
+                width: Math.max(1, Math.min(2, Number(CONFIG.TAG_TIMER_CONCURRENCY) || 1)),
+                maxFail: Math.max(1, Number(CONFIG.TAG_TIMER_MAX_FAIL) || 3),
+                coolSeconds: Number(ladder[0]) || 900,
+                maxCool: 1
+            };
+        },
+
+        _readLease() {
+            try { return GM_getValue(CONFIG.TAG_TIMER_LEASE_KEY, null); } catch (_) { return null; }
+        },
+
+        _takeLease() {
+            const now = Date.now();
+            const lease = this._readLease();
+            if (lease && Number(lease.until) > now && lease.id !== this._id) return false;
+            try {
+                GM_setValue(CONFIG.TAG_TIMER_LEASE_KEY, { id: this._id, until: now + Math.max(120000, this.intervalMs()) });
+            } catch (_) {
+                return false;
+            }
+            return true;
+        },
+
+        _releaseLease() {
+            const lease = this._readLease();
+            if (!lease || lease.id !== this._id) return;
+            try { GM_setValue(CONFIG.TAG_TIMER_LEASE_KEY, { id: this._id, until: 0 }); } catch (_) {}
+        },
+
+        _readCool() {
+            let value = null;
+            try { value = GM_getValue(CONFIG.TAG_TIMER_COOL_KEY, null); } catch (_) {}
+            return { level: Math.max(0, Number(value?.level) || 0), until: Number(value?.until) || 0 };
+        },
+
+        _writeCool(state) {
+            try { GM_setValue(CONFIG.TAG_TIMER_COOL_KEY, { level: Math.max(0, Number(state.level) || 0), until: Number(state.until) || 0 }); } catch (_) {}
+        },
+
+        async tick() {
+            if (!CONFIG.TAG_TIMER_ENABLED) return 'off';
+            if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return 'hidden';
+            const cool = this._readCool();
+            if (cool.until > Date.now()) return 'cooling';
+            if (!this._takeLease()) return 'leased';
+            let result = null;
+            try {
+                result = await SyncTagBackfill.runScheduled(this.limitFor(CONFIG.TAG_TIMER_INTERVAL_MIN));
+            } finally {
+                this._releaseLease();
+            }
+            this._lastRunAt = Date.now();
+            if (result?.stopReason === 'throttled') {
+                const ladder = Array.isArray(CONFIG.TAG_TIMER_COOL_LADDER) && CONFIG.TAG_TIMER_COOL_LADDER.length
+                    ? CONFIG.TAG_TIMER_COOL_LADDER : [900];
+                const level = Math.min(ladder.length, cool.level + 1);
+                const seconds = Number(ladder[level - 1]) || Number(ladder[ladder.length - 1]) || 900;
+                this._writeCool({ level, until: Date.now() + seconds * 1000 });
+                this._lastOutcome = `被限流，冷却 ${Math.round(seconds / 60)} 分钟后重试（第 ${level} 级）`;
+                console.warn(`${TAG} [标签定时补齐] 触发限流，暂停 ${seconds} 秒（第 ${level} 级）`);
+                return 'throttled';
+            }
+            // 跑完一轮没被限流就把冷却级别降回一档，失败一次再升回去。
+            if (cool.level > 0) this._writeCool({ level: cool.level - 1, until: 0 });
+            this._lastOutcome = result?.skipped
+                ? `跳过（${result.stopReason || '无候选'}）`
+                : `补 ${Number(result?.filled) || 0} 条`;
+            return this._lastOutcome;
+        },
+
+        _schedule(delayMs) {
+            this._timer = setTimeout(async () => {
+                this._timer = null;
+                try {
+                    await this.tick();
+                } catch (error) {
+                    console.warn(`${TAG} [标签定时补齐] 本轮异常，下一轮继续：`, error);
+                }
+                this._schedule(this.intervalMs());
+            }, Math.max(60000, Number(delayMs) || 60000));
+        },
+
+        start() {
+            if (this._timer || !CONFIG.TAG_TIMER_ENABLED) return false;
+            // 定时补齐只在官方历史页运行：同步读数据、补标签都在同一页，不在播放页额外占接口。
+            if (typeof location !== 'undefined' && !location.href.startsWith('https://www.bilibili.com/history')) return false;
+            const min = Math.max(0, Number(CONFIG.TAG_TIMER_FIRST_DELAY_MIN) || 2);
+            const max = Math.max(min, Number(CONFIG.TAG_TIMER_FIRST_DELAY_MAX) || 5);
+            const firstDelay = (min + Math.random() * (max - min)) * 60000;
+            this._schedule(firstDelay);
+            return true;
+        },
+
+        stop() {
+            if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+            this._releaseLease();
+        },
+
+        status() {
+            return {
+                running: !!this._timer,
+                intervalMin: Number(CONFIG.TAG_TIMER_INTERVAL_MIN) || 0,
+                lastRunAt: this._lastRunAt,
+                lastOutcome: this._lastOutcome,
+                cool: this._readCool()
+            };
+        },
     };
 
     // ── 平台元数据导入（2.1）──
@@ -20142,6 +20417,8 @@
             }
             HistoryPageUI.init();
             startHistoryAutoSync();
+            // 定时补齐与自动同步都在历史页：同步负责新增，定时轮负责存量，两者互不替代。
+            TagTimer.start();
             return;
         }
 

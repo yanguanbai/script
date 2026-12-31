@@ -111,6 +111,8 @@
     const COVER_SETTINGS_KEY = 'bvh_cover_settings_v1';
     // 历史页「本次同步明细」卡片：默认关（卡片只在同步后出现一次，多数人不看）。
     const SYNC_CARD_SETTINGS_KEY = 'bvh_sync_card_settings_v1';
+    // 标签定时补齐的间隔（分钟）。与 CONFIG 默认值分开存，用户改过才以存储值为准。
+    const TAG_TIMER_SETTINGS_KEY = 'bvh_tag_timer_settings_v1';
     // 封面图床连通性结论（5.16.18）：{ state: 'online' | 'offline', at: 毫秒时间戳 }。
     // 只有"明确断网"才值得记住——记住之后刷新列表不会再先按无图画一遍。
     const COVER_NET_KEY = 'bvh_cover_net_v1';
@@ -238,6 +240,21 @@
         // 官方历史同步后的标签补缺：只补本次新增、仍无标签的记录，每轮上限固定。
         // 历史页翻页会反复触发同步，不设上限等于每次翻页都把接口打一轮，因此宁可分多轮补齐。
         SYNC_TAG_BACKFILL_LIMIT: 30,
+        // 定时补齐：按时间间隔补存量记录，不再依赖历史页同步触发。
+        // 节奏比手动补齐低一档（并发 1、单片约 2 秒），因为它是长时间的背景任务，
+        // 手动补齐是用户主动等结果，两者共用同一套接口，但强度不该相同。
+        TAG_TIMER_ENABLED: true,
+        TAG_TIMER_INTERVAL_MIN: 60,
+        TAG_TIMER_GAP_MIN: 1800,
+        TAG_TIMER_GAP_MAX: 3200,
+        TAG_TIMER_CONCURRENCY: 1,
+        TAG_TIMER_MAX_FAIL: 3,
+        TAG_TIMER_FIRST_DELAY_MIN: 2,
+        TAG_TIMER_FIRST_DELAY_MAX: 5,
+        // 412 是全局限流信号：停当前轮并按阶梯退避，只有长时间无拦截才逐级降回。
+        TAG_TIMER_COOL_LADDER: [900, 3600, 21600, 86400],
+        TAG_TIMER_LEASE_KEY: 'bvh_tag_timer_lease_v1',
+        TAG_TIMER_COOL_KEY: 'bvh_tag_timer_cool_v1',
     };
 
     const COLOR_THEMES = {

@@ -1178,6 +1178,12 @@
                     }
                 }
 
+                // 分区号：与标签同源同规则，页面里已经有就直接写，只补空不覆盖。
+                if (isSameRoute && !context.isBangumi && !(Number(record.mediaTid) > 0)) {
+                    const pageTid = PageData.resolveRegionTid();
+                    if (pageTid > 0) record.mediaTid = pageTid;
+                }
+
                 let commitCompletion;
                 const writeSucceeded = RecordStore.upsertRecord(key, record, {
                     onCommitted: completion => { commitCompletion = completion; },
