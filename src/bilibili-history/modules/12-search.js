@@ -18,6 +18,8 @@
     //
     // 用法（多个条件用空格隔开，全部满足才命中）：
     //   普通词           BV号 / 标题 / 作者 / 标签 / 分集 任意字段包含即命中
+    //   标签:汽车        平台标签包含该文本；可用 / 分隔多个（标签:汽车/自行车 = 任一命中）
+    //   分区:183         平台分区编号精确相等；没有补全过分区的记录不会命中
     //   次数>=3          观看次数比较：支持 次数>5  观看<=2  count:>=10
     //   进度>50          最后进度比较（百分比数值）：支持 进度=100  progress:<80
     //   2024-05-01       时间匹配：年 / 年月 / 年月日，命中任一快照时间
@@ -69,6 +71,15 @@
             if ((m = token.match(/^(?:快照|snap)\s*[:：](.+)$/i))) {
                 return { type: 'snapshot', needle: m[1].toLowerCase() };
             }
+            // 平台标签：标签:汽车 / tag:汽车 / 标签:AT/变速箱（一个 token 内多个标签用 / 分隔，按“或”命中）
+            if ((m = token.match(/^(?:标签|tag)\s*[:：](.+)$/i))) {
+                const needles = m[1].split('/').map(part => part.trim().toLowerCase()).filter(Boolean);
+                return needles.length ? { type: 'tag', needles } : null;
+            }
+            // 平台分区：分区:183 / tid:183；也接受中文分区名里的关键词（分区:汽车）
+            if ((m = token.match(/^(?:分区|tid|region)\s*[:：](\d+)$/i))) {
+                return { type: 'region', value: Number(m[1]) };
+            }
             return null;
         },
 
@@ -118,6 +129,25 @@
         // 要求每个普通关键词都能在可搜索文本中找到。
         matchKeywords(q, haystack) {
             return q.keywords.every(k => haystack.includes(k));
+        },
+
+        // 平台标签条件：每个 标签: 条件都要求记录标签里有一项包含其中的任一 needle。
+        // 标签是发布者逐条标注的原始文本，用包含比较而不是完全相等，避免“汽车”“汽车生活”被割裂。
+        matchTags(q, tags) {
+            const conds = q.conditions.filter(c => c.type === 'tag');
+            if (!conds.length) return true;
+            const haystack = (Array.isArray(tags) ? tags : []).map(tag => String(tag || '').toLowerCase()).join(' ');
+            if (!haystack) return false;
+            return conds.every(c => c.needles.some(needle => haystack.includes(needle)));
+        },
+
+        // 平台分区条件：按分区编号精确相等。没有 mediaTid 的记录一律不命中，
+        // 不能退回标题猜测 —— 否则“分区:183”会变成一条似是而非的模糊查询。
+        matchRegion(q, tid) {
+            const conds = q.conditions.filter(c => c.type === 'region');
+            if (!conds.length) return true;
+            const own = Number(tid) || 0;
+            return conds.every(c => own === c.value);
         }
     };
 

@@ -201,10 +201,8 @@
                             <p class="bvh-setting-note">这一组管理记录里的平台元数据：视频标签与分区编号。标签是发布者逐条标注的内容描述（单条约 5~6 个词，估 60 字节），分区编号是整数（单条约 12 字节）；两者都不保存名称对照，名称与内容域的映射由观看报告端按版本维护，脚本只采集平台给出的原始值，规则调整时不必回写历史记录。报告端判定顺序为平台标签、平台分区、标题关键词、作者名。</p>
                             <div class="bvh-cold-management">
                                 <button type="button" data-enrich-fill>补齐标签与分区…</button>
-                                <button type="button" data-meta-import>导入元数据 JSON…</button>
-                                <input type="file" accept=".json,application/json" data-meta-file hidden>
                             </div>
-                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。导入 JSON 走同一条写入路径，但不发任何请求，适合先用外部已采集的数据把记录补齐，再逐条核对。</p>
+                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。用外部已采集的元数据表补记录，走“数据导入导出”里的“导入平台元数据”。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
                             <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
@@ -239,10 +237,12 @@
                                 <button type="button" data-backup-csv>导出热层 CSV</button>
                                 <button type="button" data-backup-csv-all>导出全部 CSV</button>
                                 <button type="button" data-backup-import>导入到当前存储</button>
+                                <button type="button" data-meta-import>导入平台元数据…</button>
+                                <input type="file" accept=".json,application/json" data-meta-file hidden>
                                 <button type="button" data-backup-sync>同步官方历史</button>
                             </div>
                             <p class="bvh-setting-note" data-backup-sync-note hidden></p>
-                            <p class="bvh-setting-note">导出完整备份：把热层与全部冷库合并成一份 JSON，可登记为“已备份”，也是唯一能让清理生效的导出。范围选“只导出油猴存储”时只包含热层记录，冷库里的记录不会被导出、也不会被放行为可清理。<br>导出热层 CSV：只展开油猴热层里的记录。DB 主存模式下热层就是当前库，内容与“导出全部 CSV”完全相同，因此该按钮会置灰，请直接用“导出全部 CSV”。<br>导出全部 CSV：把热层与所有冷库合并后展开，已归档的记录也会出现在表里，用于整体核对。<br>两者都只读不写，不会登记为备份，也不会放行清理。</p>导入到当前存储：按同键取较新的规则合并进当前记录，不覆盖更新的本地记录；无法确认归属的番剧分集会被跳过。<br>导入到冷库（在“冷库与存储”组）：只写进一个冷库，不合并到当前记录，用来单独保存一份外部备份。<br>同步官方历史：按“记录与保留”里的同步页数读取官方历史页并合并到本地，不会删除本地已有记录；离开历史页时该操作无效。</p>
+                            <p class="bvh-setting-note">导出完整备份：把热层与全部冷库合并成一份 JSON，可登记为“已备份”，也是唯一能让清理生效的导出。范围选“只导出油猴存储”时只包含热层记录，冷库里的记录不会被导出、也不会被放行为可清理。<br>导出热层 CSV：只展开油猴热层里的记录。DB 主存模式下热层就是当前库，内容与“导出全部 CSV”完全相同，因此该按钮会置灰，请直接用“导出全部 CSV”。<br>导出全部 CSV：把热层与所有冷库合并后展开，已归档的记录也会出现在表里，用于整体核对。<br>两者都只读不写，不会登记为备份，也不会放行清理。</p>导入到当前存储：按同键取较新的规则合并进当前记录，不覆盖更新的本地记录；无法确认归属的番剧分集会被跳过。<br>导入平台元数据：读取以 BV 号为键的标签与分区表（形如 { "BV号": { "tags": [...], "tid": 183 } }），只给已有记录补字段，不新建记录、不删除字段、不发起网络请求；标签取并集，分区以文件为准。适合先用别的设备或外部采集的数据把记录补齐，再逐条核对。<br>导入到冷库（在“冷库与存储”组）：只写进一个冷库，不合并到当前记录，用来单独保存一份外部备份。<br>同步官方历史：按“记录与保留”里的同步页数读取官方历史页并合并到本地，不会删除本地已有记录；离开历史页时该操作无效。</p>
                             <label class="bvh-setting-row"><span>导出范围 <small title="只导出所选类型的记录。只导出油猴存储：跳过已归档进冷库的记录，适合只想备份热层的情况。范围外的记录不会被登记为已备份，清理时也不会被删除。">ⓘ</small></span><select data-backup-scope><option value="all">全部记录</option><option value="video">只要视频</option><option value="bangumi">只要番剧</option><option value="live">只要直播</option><option value="collection">只要合集</option><option value="gm">只导出油猴存储</option></select></label>
                             <label class="bvh-setting-row"><span>时间范围 <small title="留空表示不限。只导出在该时间段内有观看记录的条目；合集按分集的最早/最晚时间判断。">ⓘ</small></span><span class="bvh-setting-date-range"><input type="date" data-backup-since aria-label="导出起始日期"><input type="date" data-backup-until aria-label="导出结束日期"></span></label>
                             <div class="bvh-setting-row"><span>默认保存目录 <small title="选定一个目录后，之后每次导出都直接写进这里，不再弹保存对话框；目录授权只保存在本机浏览器，不会上传。">ⓘ</small></span><span class="bvh-backup-dir"><b data-backup-dir-name>未设置</b><button type="button" data-backup-dir-pick>选择目录</button><button type="button" data-backup-dir-clear>清除</button></span></div>

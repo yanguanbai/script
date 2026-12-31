@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.0
+// @version      6.1.2
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,18 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.2：平台元数据接入查询与导出，导入入口收敛到一组。
+//        一、查询
+//         - 新增结构化条件：标签:汽车（可用 / 分隔多个，任一命中）、分区:183（编号精确相等）。
+//           标签用包含比较，分区只认 mediaTid，没有补全过分区的记录不会命中，不退回标题猜测。
+//         - 普通关键词的可搜索文本补上 mediaTid，直接输入分区号也能命中。
+//         - 按快照展开时标签与分区从所属整记录取，展开的行不会因为快照本身没有字段而漏检。
+//        二、导出
+//         - 完整备份与冷库备份本就写入归一化结果，mediaTags / mediaTid 随 JSON 落盘；
+//           CSV 新增 media_tid 列（平台分区号），合集分集展开时继承分集或容器的值。
+//        三、导入
+//         - 「导入平台元数据」入口移到“数据导入导出”组，与“导入到当前存储”并列：
+//           前者只补字段、不新建记录、不联网；后者按同键取较新合并整条记录。
 // 6.1.0：记录新增平台元数据（视频标签、稿件分区），供观看报告端做内容域判定。
 //        一、字段
 //         - 记录新增 mediaTags（标签数组）与 mediaTid（分区编号），只在取到值时写入，

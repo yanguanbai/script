@@ -955,6 +955,7 @@
                             normalized: {
                                 title: part.title || '', authorName: normalized.authorName || '',
                                 mediaType: normalized.mediaType || '视频', mediaTags: [], mediaSubtitle: part.smallCollectionTitle || '',
+                                mediaTid: Number(part.mediaTid) || Number(normalized.mediaTid) || 0,
                                 collectionTitle: normalized.title || '', smallCollectionTitle: part.smallCollectionTitle || '',
                                 collectionKey: normalized.collectionKey || key, partNumber: p,
                                 partTotal: part.partTotal || normalized.parts.length,
@@ -988,6 +989,7 @@
                     author_name: normalized.authorName || '',
                     media_type: normalized.mediaType || '视频',
                     media_tags: (normalized.mediaTags || []).join('、'),
+                    media_tid: Number(normalized.mediaTid) > 0 ? Number(normalized.mediaTid) : '',
                     media_subtitle: normalized.mediaSubtitle || '',
                     collection_title: normalized.collectionTitle || '',
                     small_collection_title: normalized.smallCollectionTitle || '',

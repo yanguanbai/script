@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.0
+// @version      6.1.2
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,18 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.2：平台元数据接入查询与导出，导入入口收敛到一组。
+//        一、查询
+//         - 新增结构化条件：标签:汽车（可用 / 分隔多个，任一命中）、分区:183（编号精确相等）。
+//           标签用包含比较，分区只认 mediaTid，没有补全过分区的记录不会命中，不退回标题猜测。
+//         - 普通关键词的可搜索文本补上 mediaTid，直接输入分区号也能命中。
+//         - 按快照展开时标签与分区从所属整记录取，展开的行不会因为快照本身没有字段而漏检。
+//        二、导出
+//         - 完整备份与冷库备份本就写入归一化结果，mediaTags / mediaTid 随 JSON 落盘；
+//           CSV 新增 media_tid 列（平台分区号），合集分集展开时继承分集或容器的值。
+//        三、导入
+//         - 「导入平台元数据」入口移到“数据导入导出”组，与“导入到当前存储”并列：
+//           前者只补字段、不新建记录、不联网；后者按同键取较新合并整条记录。
 // 6.1.0：记录新增平台元数据（视频标签、稿件分区），供观看报告端做内容域判定。
 //        一、字段
 //         - 记录新增 mediaTags（标签数组）与 mediaTid（分区编号），只在取到值时写入，
@@ -799,6 +811,7 @@
         ['author_name', '作者名字'],
         ['media_type', '内容类型'],
         ['media_tags', '卡片标签'],
+        ['media_tid', '平台分区号'],
         ['media_subtitle', '分集/副标题'],
         ['collection_title', '合集标题'],
         ['small_collection_title', '小合集标题'],
@@ -6922,6 +6935,7 @@
                             normalized: {
                                 title: part.title || '', authorName: normalized.authorName || '',
                                 mediaType: normalized.mediaType || '视频', mediaTags: [], mediaSubtitle: part.smallCollectionTitle || '',
+                                mediaTid: Number(part.mediaTid) || Number(normalized.mediaTid) || 0,
                                 collectionTitle: normalized.title || '', smallCollectionTitle: part.smallCollectionTitle || '',
                                 collectionKey: normalized.collectionKey || key, partNumber: p,
                                 partTotal: part.partTotal || normalized.parts.length,
@@ -6955,6 +6969,7 @@
                     author_name: normalized.authorName || '',
                     media_type: normalized.mediaType || '视频',
                     media_tags: (normalized.mediaTags || []).join('、'),
+                    media_tid: Number(normalized.mediaTid) > 0 ? Number(normalized.mediaTid) : '',
                     media_subtitle: normalized.mediaSubtitle || '',
                     collection_title: normalized.collectionTitle || '',
                     small_collection_title: normalized.smallCollectionTitle || '',
@@ -7963,6 +7978,8 @@
     //
     // 用法（多个条件用空格隔开，全部满足才命中）：
     //   普通词           BV号 / 标题 / 作者 / 标签 / 分集 任意字段包含即命中
+    //   标签:汽车        平台标签包含该文本；可用 / 分隔多个（标签:汽车/自行车 = 任一命中）
+    //   分区:183         平台分区编号精确相等；没有补全过分区的记录不会命中
     //   次数>=3          观看次数比较：支持 次数>5  观看<=2  count:>=10
     //   进度>50          最后进度比较（百分比数值）：支持 进度=100  progress:<80
     //   2024-05-01       时间匹配：年 / 年月 / 年月日，命中任一快照时间
@@ -8014,6 +8031,15 @@
             if ((m = token.match(/^(?:快照|snap)\s*[:：](.+)$/i))) {
                 return { type: 'snapshot', needle: m[1].toLowerCase() };
             }
+            // 平台标签：标签:汽车 / tag:汽车 / 标签:AT/变速箱（一个 token 内多个标签用 / 分隔，按“或”命中）
+            if ((m = token.match(/^(?:标签|tag)\s*[:：](.+)$/i))) {
+                const needles = m[1].split('/').map(part => part.trim().toLowerCase()).filter(Boolean);
+                return needles.length ? { type: 'tag', needles } : null;
+            }
+            // 平台分区：分区:183 / tid:183；也接受中文分区名里的关键词（分区:汽车）
+            if ((m = token.match(/^(?:分区|tid|region)\s*[:：](\d+)$/i))) {
+                return { type: 'region', value: Number(m[1]) };
+            }
             return null;
         },
 
@@ -8063,6 +8089,25 @@
         // 要求每个普通关键词都能在可搜索文本中找到。
         matchKeywords(q, haystack) {
             return q.keywords.every(k => haystack.includes(k));
+        },
+
+        // 平台标签条件：每个 标签: 条件都要求记录标签里有一项包含其中的任一 needle。
+        // 标签是发布者逐条标注的原始文本，用包含比较而不是完全相等，避免“汽车”“汽车生活”被割裂。
+        matchTags(q, tags) {
+            const conds = q.conditions.filter(c => c.type === 'tag');
+            if (!conds.length) return true;
+            const haystack = (Array.isArray(tags) ? tags : []).map(tag => String(tag || '').toLowerCase()).join(' ');
+            if (!haystack) return false;
+            return conds.every(c => c.needles.some(needle => haystack.includes(needle)));
+        },
+
+        // 平台分区条件：按分区编号精确相等。没有 mediaTid 的记录一律不命中，
+        // 不能退回标题猜测 —— 否则“分区:183”会变成一条似是而非的模糊查询。
+        matchRegion(q, tid) {
+            const conds = q.conditions.filter(c => c.type === 'region');
+            if (!conds.length) return true;
+            const own = Number(tid) || 0;
+            return conds.every(c => own === c.value);
         }
     };
 
@@ -8730,7 +8775,7 @@
         // 把一次搜索的条件按类型分好，供逐条判定时跳过不相关的检查，
         // 避免每条记录都把 conditions 重新过滤一遍。
         _splitConditions(query) {
-            const parts = { count: [], totalcount: [], progress: [], time: [], snapshot: [] };
+            const parts = { count: [], totalcount: [], progress: [], time: [], snapshot: [], tag: [], region: [] };
             for (const cond of (query.conditions || [])) {
                 if (parts[cond.type]) parts[cond.type].push(cond);
             }
@@ -8762,6 +8807,14 @@
                 }
                 if (parts.progress.length && !SearchQuery.matchProgress(query, snap.progress)) return false;
                 if (parts.time.length && !SearchQuery.matchTime(query, snap.watchTimeStr, snap.ts)) return false;
+                // 标签与分区挂在整条记录上：按快照展开时从对应整记录取，取不到按“无此事实”处理。
+                if (parts.tag.length || parts.region.length) {
+                    const owner = index?.itemsByKey ? index.itemsByKey[snap.bvKey] : null;
+                    const tags = Array.isArray(snap.mediaTags) ? snap.mediaTags : owner?.mediaTags;
+                    const tid = Number(snap.mediaTid || owner?.mediaTid) || 0;
+                    if (!SearchQuery.matchTags(query, tags)) return false;
+                    if (!SearchQuery.matchRegion(query, tid)) return false;
+                }
                 return true;
             };
         },
@@ -8798,6 +8851,8 @@
                     if (!SearchQuery.matchTime(query, times, it.lastTs)) return false;
                 }
                 if (parts.snapshot.length && !SearchQuery.matchSnapshot(query, it.snapshots)) return false;
+                if (parts.tag.length && !SearchQuery.matchTags(query, it.mediaTags)) return false;
+                if (parts.region.length && !SearchQuery.matchRegion(query, it.mediaTid)) return false;
                 return true;
             };
         },
@@ -9222,7 +9277,8 @@
                 entity.title, entity.authorName, entity.collectionTitle, entity.smallCollectionTitle,
                 entity.watchTimeStr,
                 entity.mediaType, entity.mediaSubtitle, entity.partTitle, entity.partNumber, entity.partTotal,
-                entity.collectionOrder, entity.totalWatchCount, entity.bvId, entity.watchCount, entity.lastProgress, entity.collectionKey
+                entity.collectionOrder, entity.totalWatchCount, entity.bvId, entity.watchCount, entity.lastProgress, entity.collectionKey,
+                entity.mediaTid
             ];
             if (entity.collectionKey) parts.push('总观看 总观看次数 总次数 totalcount groupcount 合集');
             if (Array.isArray(entity.mediaTags)) parts.push(entity.mediaTags.join(' '));
@@ -15778,10 +15834,8 @@
                             <p class="bvh-setting-note">这一组管理记录里的平台元数据：视频标签与分区编号。标签是发布者逐条标注的内容描述（单条约 5~6 个词，估 60 字节），分区编号是整数（单条约 12 字节）；两者都不保存名称对照，名称与内容域的映射由观看报告端按版本维护，脚本只采集平台给出的原始值，规则调整时不必回写历史记录。报告端判定顺序为平台标签、平台分区、标题关键词、作者名。</p>
                             <div class="bvh-cold-management">
                                 <button type="button" data-enrich-fill>补齐标签与分区…</button>
-                                <button type="button" data-meta-import>导入元数据 JSON…</button>
-                                <input type="file" accept=".json,application/json" data-meta-file hidden>
                             </div>
-                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。导入 JSON 走同一条写入路径，但不发任何请求，适合先用外部已采集的数据把记录补齐，再逐条核对。</p>
+                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。用外部已采集的元数据表补记录，走“数据导入导出”里的“导入平台元数据”。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
                             <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
@@ -15816,10 +15870,12 @@
                                 <button type="button" data-backup-csv>导出热层 CSV</button>
                                 <button type="button" data-backup-csv-all>导出全部 CSV</button>
                                 <button type="button" data-backup-import>导入到当前存储</button>
+                                <button type="button" data-meta-import>导入平台元数据…</button>
+                                <input type="file" accept=".json,application/json" data-meta-file hidden>
                                 <button type="button" data-backup-sync>同步官方历史</button>
                             </div>
                             <p class="bvh-setting-note" data-backup-sync-note hidden></p>
-                            <p class="bvh-setting-note">导出完整备份：把热层与全部冷库合并成一份 JSON，可登记为“已备份”，也是唯一能让清理生效的导出。范围选“只导出油猴存储”时只包含热层记录，冷库里的记录不会被导出、也不会被放行为可清理。<br>导出热层 CSV：只展开油猴热层里的记录。DB 主存模式下热层就是当前库，内容与“导出全部 CSV”完全相同，因此该按钮会置灰，请直接用“导出全部 CSV”。<br>导出全部 CSV：把热层与所有冷库合并后展开，已归档的记录也会出现在表里，用于整体核对。<br>两者都只读不写，不会登记为备份，也不会放行清理。</p>导入到当前存储：按同键取较新的规则合并进当前记录，不覆盖更新的本地记录；无法确认归属的番剧分集会被跳过。<br>导入到冷库（在“冷库与存储”组）：只写进一个冷库，不合并到当前记录，用来单独保存一份外部备份。<br>同步官方历史：按“记录与保留”里的同步页数读取官方历史页并合并到本地，不会删除本地已有记录；离开历史页时该操作无效。</p>
+                            <p class="bvh-setting-note">导出完整备份：把热层与全部冷库合并成一份 JSON，可登记为“已备份”，也是唯一能让清理生效的导出。范围选“只导出油猴存储”时只包含热层记录，冷库里的记录不会被导出、也不会被放行为可清理。<br>导出热层 CSV：只展开油猴热层里的记录。DB 主存模式下热层就是当前库，内容与“导出全部 CSV”完全相同，因此该按钮会置灰，请直接用“导出全部 CSV”。<br>导出全部 CSV：把热层与所有冷库合并后展开，已归档的记录也会出现在表里，用于整体核对。<br>两者都只读不写，不会登记为备份，也不会放行清理。</p>导入到当前存储：按同键取较新的规则合并进当前记录，不覆盖更新的本地记录；无法确认归属的番剧分集会被跳过。<br>导入平台元数据：读取以 BV 号为键的标签与分区表（形如 { "BV号": { "tags": [...], "tid": 183 } }），只给已有记录补字段，不新建记录、不删除字段、不发起网络请求；标签取并集，分区以文件为准。适合先用别的设备或外部采集的数据把记录补齐，再逐条核对。<br>导入到冷库（在“冷库与存储”组）：只写进一个冷库，不合并到当前记录，用来单独保存一份外部备份。<br>同步官方历史：按“记录与保留”里的同步页数读取官方历史页并合并到本地，不会删除本地已有记录；离开历史页时该操作无效。</p>
                             <label class="bvh-setting-row"><span>导出范围 <small title="只导出所选类型的记录。只导出油猴存储：跳过已归档进冷库的记录，适合只想备份热层的情况。范围外的记录不会被登记为已备份，清理时也不会被删除。">ⓘ</small></span><select data-backup-scope><option value="all">全部记录</option><option value="video">只要视频</option><option value="bangumi">只要番剧</option><option value="live">只要直播</option><option value="collection">只要合集</option><option value="gm">只导出油猴存储</option></select></label>
                             <label class="bvh-setting-row"><span>时间范围 <small title="留空表示不限。只导出在该时间段内有观看记录的条目；合集按分集的最早/最晚时间判断。">ⓘ</small></span><span class="bvh-setting-date-range"><input type="date" data-backup-since aria-label="导出起始日期"><input type="date" data-backup-until aria-label="导出结束日期"></span></label>
                             <div class="bvh-setting-row"><span>默认保存目录 <small title="选定一个目录后，之后每次导出都直接写进这里，不再弹保存对话框；目录授权只保存在本机浏览器，不会上传。">ⓘ</small></span><span class="bvh-backup-dir"><b data-backup-dir-name>未设置</b><button type="button" data-backup-dir-pick>选择目录</button><button type="button" data-backup-dir-clear>清除</button></span></div>

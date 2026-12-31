@@ -658,7 +658,7 @@
         // 把一次搜索的条件按类型分好，供逐条判定时跳过不相关的检查，
         // 避免每条记录都把 conditions 重新过滤一遍。
         _splitConditions(query) {
-            const parts = { count: [], totalcount: [], progress: [], time: [], snapshot: [] };
+            const parts = { count: [], totalcount: [], progress: [], time: [], snapshot: [], tag: [], region: [] };
             for (const cond of (query.conditions || [])) {
                 if (parts[cond.type]) parts[cond.type].push(cond);
             }
@@ -690,6 +690,14 @@
                 }
                 if (parts.progress.length && !SearchQuery.matchProgress(query, snap.progress)) return false;
                 if (parts.time.length && !SearchQuery.matchTime(query, snap.watchTimeStr, snap.ts)) return false;
+                // 标签与分区挂在整条记录上：按快照展开时从对应整记录取，取不到按“无此事实”处理。
+                if (parts.tag.length || parts.region.length) {
+                    const owner = index?.itemsByKey ? index.itemsByKey[snap.bvKey] : null;
+                    const tags = Array.isArray(snap.mediaTags) ? snap.mediaTags : owner?.mediaTags;
+                    const tid = Number(snap.mediaTid || owner?.mediaTid) || 0;
+                    if (!SearchQuery.matchTags(query, tags)) return false;
+                    if (!SearchQuery.matchRegion(query, tid)) return false;
+                }
                 return true;
             };
         },
@@ -726,6 +734,8 @@
                     if (!SearchQuery.matchTime(query, times, it.lastTs)) return false;
                 }
                 if (parts.snapshot.length && !SearchQuery.matchSnapshot(query, it.snapshots)) return false;
+                if (parts.tag.length && !SearchQuery.matchTags(query, it.mediaTags)) return false;
+                if (parts.region.length && !SearchQuery.matchRegion(query, it.mediaTid)) return false;
                 return true;
             };
         },
@@ -1150,7 +1160,8 @@
                 entity.title, entity.authorName, entity.collectionTitle, entity.smallCollectionTitle,
                 entity.watchTimeStr,
                 entity.mediaType, entity.mediaSubtitle, entity.partTitle, entity.partNumber, entity.partTotal,
-                entity.collectionOrder, entity.totalWatchCount, entity.bvId, entity.watchCount, entity.lastProgress, entity.collectionKey
+                entity.collectionOrder, entity.totalWatchCount, entity.bvId, entity.watchCount, entity.lastProgress, entity.collectionKey,
+                entity.mediaTid
             ];
             if (entity.collectionKey) parts.push('总观看 总观看次数 总次数 totalcount groupcount 合集');
             if (Array.isArray(entity.mediaTags)) parts.push(entity.mediaTags.join(' '));

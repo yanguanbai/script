@@ -376,6 +376,7 @@
         ['author_name', '作者名字'],
         ['media_type', '内容类型'],
         ['media_tags', '卡片标签'],
+        ['media_tid', '平台分区号'],
         ['media_subtitle', '分集/副标题'],
         ['collection_title', '合集标题'],
         ['small_collection_title', '小合集标题'],
