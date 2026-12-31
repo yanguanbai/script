@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { renderPng, renderPdf } from './exporter.mjs';
+import { buildMetaEndpoint } from './meta-source.mjs';
 import { VERSION, REPO } from './version.mjs';
 
 const root = resolve(fileURLToPath(new URL('.', import.meta.url)));
@@ -744,26 +745,11 @@ const server = createServer(async (request, response) => {
   }
 
   // 一键启动用：告诉页面最新备份叫什么、在哪；内容本身走 /local/latest.json
-  // 本地分区缓存：油猴脚本补全分区后可由脚本自身提供，未补全的记录用这份缓存兜底。
-  // 文件不存在时返回空表，页面按"无缓存"处理，判定退回标题关键词。
-  if (pathname === '/region-cache') {
-    let payload = '{}';
-    try {
-      const file = join(root, 'data', 'region-cache.json');
-      if (existsSync(file)) payload = readFileSync(file, 'utf8') || '{}';
-    } catch (_) { /* 读不到按空表处理 */ }
-    response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    response.end(payload);
-    return;
-  }
-
-  // 本地标签缓存（BV → 平台标签数组）：历史记录本身不带标签，判定链的第一级证据依赖这份缓存。
-  if (pathname === '/tag-cache') {
-    let payload = '{}';
-    try {
-      const file = join(root, 'data', 'tag-cache.json');
-      if (existsSync(file)) payload = readFileSync(file, 'utf8') || '{}';
-    } catch (_) { /* 读不到按空表处理 */ }
+  // 平台元数据：BV → 分区号、BV → 平台标签。两个端点共用同一组来源，
+  // 依次为脚本补齐缓存（data/*.json）与脚本导出的 platform-meta 表，后读覆盖先读。
+  // 文件缺失时按空表处理，页面判定退回标题关键词。
+  if (pathname === '/region-cache' || pathname === '/tag-cache') {
+    const payload = JSON.stringify(buildMetaEndpoint(root, pathname === '/tag-cache'));
     response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     response.end(payload);
     return;

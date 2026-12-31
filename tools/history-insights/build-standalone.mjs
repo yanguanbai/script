@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readMetaMaps } from './meta-source.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
@@ -47,6 +48,11 @@ const css = read('observatory.css');
 const echarts = read('vendor/echarts.min.js');
 const app = read('app.js');
 
+// 平台元数据随包内嵌：单文件版没有服务端，标签与分区只能来自打包时写入的数据。
+// 来源与 server.mjs 的 /tag-cache、/region-cache 完全相同，共用 meta-source 一处实现。
+const metaMaps = readMetaMaps(root);
+const metaPayload = JSON.stringify(metaMaps);
+
 // 单文件版没有本地服务：worker 改成 Blob，导出/PDF 按钮降级为提示。
 // 替换文本必须用函数返回：第三方代码里含 $ 序列，直接当字符串会被 replace 当成替换模式。
 const appStandalone = app
@@ -64,9 +70,10 @@ const standalone = location.protocol === 'file:';`
 // 单文件版里 app 是普通脚本（不再有 type=module 的延迟执行），所以包进 DOMContentLoaded 里，等到元素都在再接线。
 const html = read('index.html')
   .replace('<link rel="stylesheet" href="./observatory.css">', () => `<style>\n${css}\n</style>`)
-  .replace('<script defer src="./vendor/echarts.min.js"></script>', () => `<script>\n${echarts}\n</script>`)
+  .replace('<script defer src="./vendor/echarts.min.js"></script>', () => `<script>window.__BVH_META__=${metaPayload};</script>\n<script>\n${echarts}\n</script>`)
   .replace('<script type="module" src="./app.js"></script>', () => `<script>\ndocument.addEventListener('DOMContentLoaded', () => {\n${appStandalone}\n});\n</script>`);
 
 const out = path.join(root, '观看报告.html');
 fs.writeFileSync(out, html, 'utf8');
 console.log(`已生成 ${path.relative(process.cwd(), out)}（${(fs.statSync(out).size / 1024 / 1024).toFixed(1)} MB）`);
+console.log(`内嵌元数据：标签 ${Object.keys(metaMaps.tags).length} 条、分区 ${Object.keys(metaMaps.regions).length} 条`);

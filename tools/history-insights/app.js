@@ -1,32 +1,42 @@
 const worker = new Worker('./worker.js', { type: 'module' });
-// 本地分区缓存：服务端在 /region-cache 提供 BV → 分区号对照，供记录本身没带分区时兜底。
-// 单文件版（file://）没有服务端，请求必然失败，按无缓存处理。
-fetch('/region-cache', { cache: 'no-store' })
-  .then(response => (response.ok ? response.json() : null))
-  .then(map => {
-    if (!map || typeof map !== 'object') return;
-    const regions = {};
-    for (const [key, value] of Object.entries(map)) {
-      const tid = Number(value?.tid) || 0;
-      if (key && tid) regions[key] = tid;
-    }
-    if (Object.keys(regions).length) worker.postMessage({ type: 'regions', regions });
-  })
-  .catch(() => { /* 无服务端或缓存缺失时静默跳过 */ });
 
-// 本地标签缓存：服务端在 /tag-cache 提供 BV → 平台标签数组。历史记录本身不带标签字段，
-// 标签是判定链的第一级证据，缺失时自动退回分区与标题。
-fetch('/tag-cache', { cache: 'no-store' })
-  .then(response => (response.ok ? response.json() : null))
-  .then(map => {
-    if (!map || typeof map !== 'object') return;
-    const tags = {};
-    for (const [key, value] of Object.entries(map)) {
-      if (key && Array.isArray(value) && value.length) tags[key] = value;
-    }
-    if (Object.keys(tags).length) worker.postMessage({ type: 'tags', tags });
-  })
-  .catch(() => { /* 无服务端或缓存缺失时静默跳过 */ });
+// 平台元数据（BV → 平台标签 / 分区号）：判定链以标签为第一级证据，其次具体分区，最后才是标题。
+// 本地服务模式下由 /tag-cache、/region-cache 提供，两处都合并了脚本缓存与脚本导出的 platform-meta 表。
+// 单文件版（file://）没有服务端，fetch 必然失败，改读打包时内嵌的 __BVH_META__，离线打开同样有标签。
+function applyRegions(map) {
+  if (!map || typeof map !== 'object') return;
+  const regions = {};
+  for (const [key, value] of Object.entries(map)) {
+    const tid = Number(value && typeof value === 'object' ? value.tid : value) || 0;
+    if (key && tid) regions[key] = tid;
+  }
+  if (Object.keys(regions).length) worker.postMessage({ type: 'regions', regions });
+}
+
+function applyTags(map) {
+  if (!map || typeof map !== 'object') return;
+  const tags = {};
+  for (const [key, value] of Object.entries(map)) {
+    const list = Array.isArray(value) ? value : (Array.isArray(value?.tags) ? value.tags : null);
+    if (key && list && list.length) tags[key] = list;
+  }
+  if (Object.keys(tags).length) worker.postMessage({ type: 'tags', tags });
+}
+
+const embeddedMeta = (typeof window !== 'undefined' && window.__BVH_META__) || null;
+if (embeddedMeta) {
+  applyRegions(embeddedMeta.regions);
+  applyTags(embeddedMeta.tags);
+} else {
+  fetch('/region-cache', { cache: 'no-store' })
+    .then(response => (response.ok ? response.json() : null))
+    .then(applyRegions)
+    .catch(() => { /* 无服务端或缓存缺失时静默跳过 */ });
+  fetch('/tag-cache', { cache: 'no-store' })
+    .then(response => (response.ok ? response.json() : null))
+    .then(applyTags)
+    .catch(() => { /* 无服务端或缓存缺失时静默跳过 */ });
+}
 const $ = selector => document.querySelector(selector);
 const numberFormat = new Intl.NumberFormat('zh-CN');
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
