@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.17
+// @version      5.16.18
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,11 +27,16 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.18：封面网络结论改成"记住 + 首帧不等"，治翻页/刷新时"先无图、后有图"的闪烁。
+//         - 结论落 GM（bvh_cover_net_v1）：只认"明确断网且 10 分钟内"这一种，其余一律当未知。
+//         - 未知状态下 `_coverTag` 输出骨架占位但**不带 src**：排版立刻是有图的，一个字节都不请求；
+//           探测出能连再 `upgradeDeferredCovers` 统一补 src，探出断网才改画无图排版一次。
+//         - renderInto 里那行"正在检测网络"和随后的整体重画删掉了：渲染不等探测。
 // 5.16.17：列表改成"先探网络、分批画"，不再一次性把上万条连图铺进 DOM（会直接 Out Of Memory）。
 //         - 网络探测 probeCoverNetwork()：先看 navigator.onLine，再用 no-cors HEAD 打图床
 //           （3 秒超时）。offline 时 `_coverTag` 一律返回空串 —— 根本不产生 <img>，也就没有
 //           成堆的失败请求和逐条撤图位；结论 online 长期有效，offline 只记 60 秒会自动复测。
-//           探测期间列表里只有一行转圈，结果出来才开画，避免"先按无图画一遍再整体重画"。
+//           （5.16.18 起首帧不再等探测，见上。）
 //         - 分批渲染：renderTasks 先画 FIRST_BATCH=120 条，尾部挂 `.bvh-list-more` 哨兵，
 //           滚到它附近（IntersectionObserver，root=列表本身）或点它，再续 NEXT_BATCH=120 条。
 //           图片因此只有"已经画出来的那几条"会去下，视口外的条目连节点都不存在。

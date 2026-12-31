@@ -111,6 +111,9 @@
     const COVER_SETTINGS_KEY = 'bvh_cover_settings_v1';
     // 历史页「本次同步明细」卡片：默认关（卡片只在同步后出现一次，多数人不看）。
     const SYNC_CARD_SETTINGS_KEY = 'bvh_sync_card_settings_v1';
+    // 封面图床连通性结论（5.16.18）：{ state: 'online' | 'offline', at: 毫秒时间戳 }。
+    // 只有"明确断网"才值得记住——记住之后刷新列表不会再先按无图画一遍。
+    const COVER_NET_KEY = 'bvh_cover_net_v1';
 
     // 【模块 M02 · 常量层：统一运行参数】
     // 集中管理记录过期、最近快照数量与来源配额、存储容量、采集间隔、搜索防抖、

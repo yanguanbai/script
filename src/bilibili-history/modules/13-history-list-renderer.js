@@ -23,15 +23,38 @@
         coverStatusCache.set(url, status);
     }
 
-    // ── 封面网络探测（5.16.17）──
-    // 先确认能不能连上 B 站图床，再决定列表按"有图"还是"无图"画：
-    // 无图模式下根本不产生 <img>，断网时既不会有一堆失败请求，也不会挨个撤图位。
-    // 结论：online 长期有效；offline 只记 60 秒，之后重新探测（网络恢复不用刷新页面）。
+    // ── 封面网络探测（5.16.17 / 5.16.18）──
+    // 先确认能不能连上 B 站图床，再决定列表按"有图"还是"无图"画。
+    // 5.16.17：没确认之前先把列表画成无图、探测完再整体重画成有图，
+    //          于是每次翻页/刷新都"先无图、后有图"闪一下。
+    // 5.16.18：结论落 GM 并改为"没确认断网就按有图排版"——图位先出骨架占位（不带 src，
+    //          不发请求），探测出能连才补 src；只有明确判定断网才输出无图排版。
+    //          这样首帧就是有图排版，翻页重画不再来回跳。
     let coverNetworkState = 'unknown'; // unknown | online | offline
     let coverNetworkCheckedAt = 0;
     let coverNetworkProbe = null;
     const COVER_NET_RETRY_MS = 60000;
+    // offline 结论的保鲜期：网络随时可能恢复，超过这个时长就重新探。
+    const COVER_NET_TTL_MS = 10 * 60 * 1000;
     const COVER_PROBE_URL = 'https://i0.hdslb.com/favicon.ico';
+
+    // 启动时接上次的结论：只认"明确断网且还在保鲜期内"，其余一律当未知按有图排版——
+    // 宁可多一次占位，也不要每次都先画无图。
+    (function restoreCoverNetworkState() {
+        try {
+            const saved = GM_getValue(COVER_NET_KEY, null);
+            if (!saved || saved.state !== 'offline') return;
+            const at = Number(saved.at) || 0;
+            if (at > 0 && Date.now() - at < COVER_NET_TTL_MS) {
+                coverNetworkState = 'offline';
+                coverNetworkCheckedAt = at;
+            }
+        } catch (_) { /* 忽略 */ }
+    })();
+
+    function persistCoverNetworkState() {
+        try { GM_setValue(COVER_NET_KEY, { state: coverNetworkState, at: coverNetworkCheckedAt }); } catch (_) { /* 忽略 */ }
+    }
 
     function coverNetworkStale() {
         return coverNetworkState !== 'offline' || (Date.now() - coverNetworkCheckedAt) > COVER_NET_RETRY_MS;
@@ -47,6 +70,7 @@
             coverNetworkState = state;
             coverNetworkCheckedAt = Date.now();
             coverNetworkProbe = null;
+            persistCoverNetworkState();
             return state;
         };
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(settle('offline'));
@@ -60,6 +84,19 @@
             .then(state => { clearTimeout(timer); return settle(state); });
         return coverNetworkProbe;
     }
+
+    // 探测出"能连"之后，把列表里那些只摆着骨架、还没接 src 的图位补上地址（5.16.18）。
+    // 补上后浏览器才会真正去取图，load/error 仍由渲染时绑好的 _bindCoverFallback 收尾。
+    function upgradeDeferredCovers(root) {
+        if (!root || typeof root.querySelectorAll !== 'function') return;
+        root.querySelectorAll('img.bvh-cover[data-src]').forEach(img => {
+            const src = img.getAttribute('data-src');
+            if (!src) return;
+            img.removeAttribute('data-src');
+            img.setAttribute('src', src);
+        });
+    }
+
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
     let itemDetailLi = null;
@@ -1020,12 +1057,17 @@
         // 确认过出不来的直接按无图排版输出，不再每轮渲染都重演一遍“有图排版→撤位”。
         _coverTag(pic) {
             if (!CONFIG.COVER_SHOW) return '';
-            // 没确认连得上图床之前一律按无图输出：不产生 <img>、不发请求、不留图位。
-            if (coverNetworkState !== 'online') return '';
+            // 已确认连不上图床：整条按无图输出，不产生 <img>、不发请求、不留图位。
+            if (coverNetworkState === 'offline') return '';
             const url = normalizeCoverUrl(pic);
             if (!url) return '';
             if (coverStatusCache.get(url) === 'fail') return '';
             const loadingClass = coverStatusCache.get(url) === 'ok' ? '' : ' bvh-cover-loading';
+            // 还没确认能不能连上（5.16.18）：先出骨架占位但不带 src —— 排版立刻是有图的，
+            // 图一个字节都不请求；探测出"能连"再统一补 src，探测出"断网"才整体改成无图排版。
+            if (coverNetworkState === 'unknown') {
+                return `<img class="bvh-cover bvh-cover-loading" data-src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
+            }
             return `<img class="bvh-cover${loadingClass}" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
         },
 
@@ -1567,29 +1609,31 @@
                 return;
             }
 
-            // 有图模式先探一次网络（5.16.17）：探不通就整个按无图排版，省掉成堆的失败请求。
-            // 探测期间列表里只有一行转圈，结果出来才真正开画 —— 避免"先按无图画一遍、
-            // 探通了再整体重画"的跳动。
-            if (CONFIG.COVER_SHOW && coverNetworkState !== 'online' && coverNetworkStale()) {
-                this.renderTasks(listDom, [() => {
-                    const li = document.createElement('li');
-                    li.className = 'bvh-history-loading';
-                    li.innerHTML = '<span class="bvh-loading-spinner" aria-hidden="true"></span><span>正在检测网络，确认封面能不能加载…</span>';
-                    return li;
-                }], {
-                    ...options,
-                    onFinish: () => {
-                        options.onFinish?.();
-                        probeCoverNetwork().then(() => {
-                            if (!listDom.isConnected) return;
-                            this.renderInto(listDom, filterTxt, variant, {
-                                ...options,
-                                preserveScrollTop: Number.isFinite(options.preserveScrollTop) ? options.preserveScrollTop : 0
-                            });
-                        });
-                    }
-                });
-                return;
+            // 封面网络结论（5.16.18）：渲染不再等探测。
+            // 之前是"先画一行检测网络 → 探完再整体重画"，翻页重画时就是"先无图后有图"的跳动。
+            // 现在一律立刻按有图排版（图位是骨架占位、不带 src），后台并行探一次：
+            //   探出能连 → 给占位图补 src，不重画；
+            //   探出断网 → 才把这一轮改画成无图（只在没网时发生一次）。
+            if (CONFIG.COVER_SHOW && coverNetworkState !== 'online') {
+                const wasOffline = coverNetworkState === 'offline';
+                const netStale = !wasOffline || coverNetworkStale();
+                if (netStale) {
+                    const repaint = preserveScrollTop => this.renderInto(listDom, filterTxt, variant, {
+                        ...options,
+                        preserveScrollTop: Number.isFinite(preserveScrollTop) ? preserveScrollTop : 0
+                    });
+                    probeCoverNetwork().then(state => {
+                        if (!listDom.isConnected || !CONFIG.COVER_SHOW) return;
+                        // 这一轮是按"有图"画的：能连就给占位补 src，连不上才改画无图。
+                        if (!wasOffline) {
+                            if (state === 'online') upgradeDeferredCovers(listDom);
+                            else repaint(options.preserveScrollTop);
+                            return;
+                        }
+                        // 这一轮本来就是无图：只有网络恢复才值得重画一次。
+                        if (state === 'online') repaint(options.preserveScrollTop);
+                    });
+                }
             }
 
             // 本轮渲染里缺封面的键，渲染结束统一交给封面服务按需补（5.16.0）。
