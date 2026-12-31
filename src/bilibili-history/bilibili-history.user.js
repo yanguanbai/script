@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.19
+// @version      5.16.20
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -7964,9 +7964,12 @@
     const coverStatusCache = new Map();
     const COVER_STATUS_CACHE_MAX = 4000;
     function rememberCoverStatus(url, status) {
-        if (!url) return;
+        // 统一按规范化后的地址做 key：渲染侧查表用的是 normalizeCoverUrl 的结果，
+        // 记录侧若存原始地址（有的带 @尺寸、有的不带）就会对不上，导致失败结论命中不了、反复重试。
+        const key = normalizeCoverUrl(url) || url;
+        if (!key) return;
         if (coverStatusCache.size >= COVER_STATUS_CACHE_MAX) coverStatusCache.clear();
-        coverStatusCache.set(url, status);
+        coverStatusCache.set(key, status);
     }
 
     // ── 封面网络探测（5.16.17 / 5.16.18）──
@@ -8031,17 +8034,43 @@
         return coverNetworkProbe;
     }
 
-    // 探测出"能连"之后，把列表里那些只摆着骨架、还没接 src 的图位补上地址（5.16.18）。
-    // 补上后浏览器才会真正去取图，load/error 仍由渲染时绑好的 _bindCoverFallback 收尾。
-    function upgradeDeferredCovers(root) {
+    // 封面的「看到才加载」（5.16.20）：图位在渲染时就摆好（几何固定、带 data-src），
+    // 但一个字节都不请求；只有它真的滚进可视区附近，才换上 src 去取。
+    // 之前是一开面板就把整页几百张图全推出去，既卡又多占图床限流配额。
+    let coverLazyObserver = null;
+    const coverLazySeen = new WeakSet();
+
+    function ensureCoverLazyObserver() {
+        if (coverLazyObserver) return coverLazyObserver;
+        if (typeof IntersectionObserver !== 'function') return null;
+        coverLazyObserver = new IntersectionObserver(entries => {
+            entries.forEach(entry => {
+                if (!entry.isIntersecting) return;
+                coverLazyObserver.unobserve(entry.target);
+                HistoryListRenderer._loadCover(entry.target);
+            });
+        }, { root: null, rootMargin: '240px 0px', threshold: 0 });
+        return coverLazyObserver;
+    }
+
+    // 给列表里还没开始取图的图位挂上观察器。反复调用无副作用（WeakSet 去重）。
+    function observeCovers(root) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
+        const observer = ensureCoverLazyObserver();
         root.querySelectorAll('img.bvh-cover[data-src]').forEach(img => {
-            const src = img.getAttribute('data-src');
-            if (!src) return;
-            img.removeAttribute('data-src');
-            img.setAttribute('src', src);
+            if (coverLazySeen.has(img)) return;
+            coverLazySeen.add(img);
+            if (observer) observer.observe(img);
+            else HistoryListRenderer._loadCover(img);
         });
     }
+
+    // 探测出"能连"之后：不再整页补 src（那正是全量请求的来源），
+    // 只把已有图位纳入观察，谁进可视区谁取图。
+    function upgradeDeferredCovers(root) {
+        observeCovers(root);
+    }
+
 
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
@@ -8454,6 +8483,7 @@
                     return;
                 }
                 if (typeof options.onBatch === 'function') options.onBatch();
+                observeCovers(listDom);
                 // 暂停期间不算"正在渲染"：这期间来的刷新可以立刻接管（renderTasks 开头会
                 // 断开下面这个观察器并清掉 resume，旧批次不会再抢着往下画）。
                 listDom._bvhRendering = false;
@@ -8529,6 +8559,7 @@
                         listDom.classList.remove('bvh-list-rendering');
                     }
                     if (typeof options.onBatch === 'function') options.onBatch();
+                    observeCovers(listDom);
                     if (typeof options.onFinish === 'function') options.onFinish();
                     release();
                     return;
@@ -9062,14 +9093,33 @@
             if (coverNetworkState === 'offline') return '';
             const url = normalizeCoverUrl(pic);
             if (!url) return '';
-            if (coverStatusCache.get(url) === 'fail') return '';
-            const loadingClass = coverStatusCache.get(url) === 'ok' ? '' : ' bvh-cover-loading';
-            // 还没确认能不能连上（5.16.18）：先出骨架占位但不带 src —— 排版立刻是有图的，
-            // 图一个字节都不请求；探测出"能连"再统一补 src，探测出"断网"才整体改成无图排版。
-            if (coverNetworkState === 'unknown') {
-                return `<img class="bvh-cover bvh-cover-loading" data-src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
+            // 这张图在本会话里已经确认出不来：图位照留（否则同一列里有的有图位、有的没有，
+            // 行高不一致，一滚动整列表就在窜），但不发请求、也不再重试。
+            if (coverStatusCache.get(url) === 'fail') {
+                return `<img class="bvh-cover bvh-cover-miss" alt="" decoding="async">`;
             }
-            return `<img class="bvh-cover${loadingClass}" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
+            // 一律只摆图位 + data-src，真正取图交给可视区观察器（5.16.20）：
+            // 首屏只有可见的那几条会发请求，往下滚到哪再取哪。
+            return `<img class="bvh-cover bvh-cover-loading" data-src="${escapeHtml(url)}" alt="" decoding="async">`;
+        },
+
+        // 索引构建期间等待的上限：超时就退回"先画最近快照"，避免永远停在骨架上。
+        _historyIdxWaitExpired(listDom) {
+            const now = TimeTool.now();
+            const since = Number(listDom._bvhIdxWaitSince) || 0;
+            if (!since) { listDom._bvhIdxWaitSince = now; return false; }
+            return (now - since) > 9000;
+        },
+
+        // 索引构建期的列表骨架：一行文案 + 几条带扫光的占位行，比孤零零一行字更像"在干活"。
+        _listSkeleton(text) {
+            const li = document.createElement('li');
+            li.className = 'bvh-history-loading bvh-list-skeleton';
+            const rows = Array.from({ length: 5 }, () =>
+                '<div class="bvh-skel-row"><span class="bvh-skel-thumb"></span><span class="bvh-skel-lines"><i></i><i></i></span></div>'
+            ).join('');
+            li.innerHTML = `<div class="bvh-skel-note"><span class="bvh-loading-spinner" aria-hidden="true"></span><span>${escapeHtml(text)}</span></div>${rows}`;
+            return li;
         },
 
         // 补封面成功后把命中那一行就地换成有图排版（5.16.19）。
@@ -9098,29 +9148,36 @@
                     hit.replaceWith(fresh);
                 } catch (_) { /* 单行重画失败不影响其余条目 */ }
             });
+            // 就地重画出来的新图位同样要交给观察器，否则补回来的这条要等下次整表重画才出图。
+            observeCovers(list);
         },
 
-        // 图片加载失败就把节点和图位一起去掉，退回原有纯文字排版。
-        // 断网、图床换域名、老记录地址失效都走这条路，用户看到的就是“没有封面”。
-        // 结论写进 coverStatusCache，同一次会话里再渲染同一条就直接按结论出，不闪第二次。
+        // 图位存在与否决定排版；取图成败只影响图位里显示什么，不再改动排版（5.16.20）。
+        // 以前失败就 img.remove() + 去掉 bvh-has-cover，整行从"有图排版"塌成"完整多行排版"，
+        // 行高一变，滚到一半的列表就被顶走 —— 这正是用户说的"位置被顶回上面"。
         _bindCoverFallback(li, img) {
             if (!img) return;
             li.classList.add('bvh-has-cover');
-            const url = img.getAttribute('src') || '';
+        },
+
+        // 图位真正开始取图：data-src 换 src，接上 load/error。由可视区观察器调用。
+        _loadCover(img) {
+            if (!img || !img.isConnected) return;
+            const url = img.getAttribute('data-src');
+            if (!url) return;
+            img.removeAttribute('data-src');
+            img.setAttribute('src', url);
             const settle = ok => {
+                img.classList.remove('bvh-cover-loading');
                 if (!ok) {
-                    li.classList.remove('bvh-has-cover');
-                    img.remove();
-                } else {
-                    img.classList.remove('bvh-cover-loading');
+                    // 出不来就定格成一块"无封面"占位，图位保留、不再重试，排版不动。
+                    img.removeAttribute('src');
+                    img.classList.add('bvh-cover-miss');
                 }
                 rememberCoverStatus(url, ok ? 'ok' : 'fail');
             };
             // 命中缓存时图可能已经下完，load 不会再补发，先看一眼 complete。
-            if (img.complete && img.naturalWidth > 0) {
-                settle(true);
-                return;
-            }
+            if (img.complete && img.naturalWidth > 0) { settle(true); return; }
             img.addEventListener('load', () => settle(true), { once: true });
             img.addEventListener('error', () => settle(false), { once: true });
         },
@@ -9694,6 +9751,20 @@
             ? `【最近${CONFIG.RECENT_SNAPSHOT_COUNT}次观看记录（快照）】`
             : `最近${CONFIG.RECENT_SNAPSHOT_COUNT}次快照`;
             const allHeaderText = variant === 'playback' ? '【全部内容 · 按观看次数排名】' : '全部内容 · 按观看次数';
+
+            // 索引还在建、这里又是历史页：不要先画一批"借不到封面"的最近快照（5.16.20）。
+            // 那批快照的 pic 是从 itemsByKey 借的，索引没就绪时借不到，所以先天无图；
+            // 等索引建好整表重画，图片才出现 —— 用户看到的就是"先无封面、再弹成有封面"。
+            // 现在改成只显示加载骨架，索引就绪后一次画完，全程只画一次。
+            if (isBuilding && variant === 'history-page' && !this._historyIdxWaitExpired(listDom)) {
+                this.renderTasks(listDom, [() => this._listSkeleton('正在读取本地记录，完成后自动显示…')], {
+                    ...options,
+                    onFinish: () => { options.onFinish?.(); flushCovers(); }
+                });
+                HistoryViewIndex._ensureAfterRecentPaint(listDom, variant);
+                return;
+            }
+            if (!isBuilding && listDom && listDom._bvhIdxWaitSince) delete listDom._bvhIdxWaitSince;
 
             // ── 最近 N 次快照：候选恒为 2N，读热池即可，不扫描全部记录 ──
             const snapMatcher = this._buildSnapMatcher(query, index || recentSource);
@@ -13515,6 +13586,32 @@
             }
             @media (prefers-reduced-motion: reduce) {
                 .bvh-cover.bvh-cover-loading { animation: none; }
+            }
+            /* 已确认出不了的图（5.16.20）：图位保留、定格成一块浅灰，不再扫光也不再重试。
+               保留图位是为了排版稳定 —— 撤掉图位会让该行塌成完整多行排版，行高一变列表就窜。 */
+            .bvh-cover.bvh-cover-miss { background: rgba(0, 0, 0, .07); }
+            /* 索引构建期的列表骨架（5.16.20）：一行文案 + 几条占位行，形状与真条目一致。 */
+            .bvh-list-skeleton { display: block; padding: 2px 0 6px; }
+            .bvh-skel-note {
+                display: flex; align-items: center; gap: 8px;
+                color: #88818d; padding: 8px 6px 10px;
+            }
+            .bvh-skel-row { display: flex; align-items: center; gap: 10px; padding: 7px 6px; }
+            .bvh-skel-thumb {
+                flex: 0 0 auto; width: 96px; height: 54px; border-radius: 6px;
+                background-image: linear-gradient(100deg,
+                    rgba(0, 0, 0, .05) 25%, rgba(0, 0, 0, .13) 45%, rgba(0, 0, 0, .05) 65%);
+                background-size: 220% 100%;
+                animation: bvh-cover-shimmer 1.1s linear infinite;
+            }
+            .bvh-skel-lines { flex: 1 1 auto; min-width: 0; }
+            .bvh-skel-lines i {
+                display: block; height: 10px; border-radius: 4px; margin: 6px 0;
+                background: rgba(0, 0, 0, .07);
+            }
+            .bvh-skel-lines i:last-child { width: 55%; }
+            @media (prefers-reduced-motion: reduce) {
+                .bvh-skel-thumb { animation: none; }
             }
             /* 合集组头与分集行的封面（5.16.1 适配）：有图才套 bvh-group-cover / bvh-part-cover。
                这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。

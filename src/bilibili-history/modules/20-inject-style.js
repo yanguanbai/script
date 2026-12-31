@@ -505,6 +505,32 @@
             @media (prefers-reduced-motion: reduce) {
                 .bvh-cover.bvh-cover-loading { animation: none; }
             }
+            /* 已确认出不了的图（5.16.20）：图位保留、定格成一块浅灰，不再扫光也不再重试。
+               保留图位是为了排版稳定 —— 撤掉图位会让该行塌成完整多行排版，行高一变列表就窜。 */
+            .bvh-cover.bvh-cover-miss { background: rgba(0, 0, 0, .07); }
+            /* 索引构建期的列表骨架（5.16.20）：一行文案 + 几条占位行，形状与真条目一致。 */
+            .bvh-list-skeleton { display: block; padding: 2px 0 6px; }
+            .bvh-skel-note {
+                display: flex; align-items: center; gap: 8px;
+                color: #88818d; padding: 8px 6px 10px;
+            }
+            .bvh-skel-row { display: flex; align-items: center; gap: 10px; padding: 7px 6px; }
+            .bvh-skel-thumb {
+                flex: 0 0 auto; width: 96px; height: 54px; border-radius: 6px;
+                background-image: linear-gradient(100deg,
+                    rgba(0, 0, 0, .05) 25%, rgba(0, 0, 0, .13) 45%, rgba(0, 0, 0, .05) 65%);
+                background-size: 220% 100%;
+                animation: bvh-cover-shimmer 1.1s linear infinite;
+            }
+            .bvh-skel-lines { flex: 1 1 auto; min-width: 0; }
+            .bvh-skel-lines i {
+                display: block; height: 10px; border-radius: 4px; margin: 6px 0;
+                background: rgba(0, 0, 0, .07);
+            }
+            .bvh-skel-lines i:last-child { width: 55%; }
+            @media (prefers-reduced-motion: reduce) {
+                .bvh-skel-thumb { animation: none; }
+            }
             /* 合集组头与分集行的封面（5.16.1 适配）：有图才套 bvh-group-cover / bvh-part-cover。
                这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。
                现在统一改成 flex 横排：图是普通子项，宽度由内容决定；组头标题限两行，
