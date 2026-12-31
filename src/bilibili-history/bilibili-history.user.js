@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.15
+// @version      5.16.16
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.16：列表里的封面在下载完成前显示骨架扫光，不再是一块静止空白；同地址的成败结论被记住。
+//         - `.bvh-cover-loading` + `@keyframes bvh-cover-shimmer`：图位固定，图没到时扫光在跑，
+//           图到了就地换掉；`prefers-reduced-motion` 下不动。
+//         - `coverStatusCache`（URL → ok/fail）：渲染前先查结论 —— 确认能出图的直接出图（无骨架），
+//           确认出不来的直接按无图排版输出、根本不发请求，所以断网时列表不会再一条条"有图→撤位"。
+//           load / error 时写回结论（complete 且 naturalWidth>0 的命中缓存场景直接判 ok）。
 // 5.16.15：小窗分集行可悬停看完整名称；「本次同步明细」改成设置里的开关（默认关）。
 //         - 分集行标题是单行省略的，把「[第N集] 完整标题 · 进度·次数」挂到行元素的 title
 //           上，鼠标停一会儿就能看到被省略号截掉的那截。
@@ -7923,6 +7929,16 @@
     // 谁先到并不固定；只有"自己这一条"的离开才该撤自己的计时，否则会把 B 刚设的计时清掉，
     // 表现就是"第一条能弹出，换到第二条再等半秒什么也不出"。
     let itemDetailTimerLi = null;
+    // 封面地址 → 'ok' / 'fail'：这张图在当前会话里到底能不能出来。
+    // 列表每次重画都会重新建 <img>，没有这张表就会每条都把"加载中→加载失败→撤图位"
+    // 重放一遍，视觉上就是列表一直在有图/无图之间跳。只活在内存里，刷新即重置。
+    const coverStatusCache = new Map();
+    const COVER_STATUS_CACHE_MAX = 4000;
+    function rememberCoverStatus(url, status) {
+        if (!url) return;
+        if (coverStatusCache.size >= COVER_STATUS_CACHE_MAX) coverStatusCache.clear();
+        coverStatusCache.set(url, status);
+    }
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
     let itemDetailLi = null;
@@ -8817,22 +8833,41 @@
         // 创建一条快照列表项，展示该次观看的时间和进度等信息。
         // 缩略图标签（5.16.0）。只在“显示封面”开启、且地址合法时才输出，
         // 否则返回空串——没有封面的条目渲染出来的 HTML 与 5.15.9 一字不差。
+        // 5.16.16：图在下载完成之前先是骨架动画（.bvh-cover-loading），不再是一块灰白空白；
+        // 并且同一地址上一次的结论会被记住（coverStatusCache）：确认过能出图的直接用，
+        // 确认过出不来的直接按无图排版输出，不再每轮渲染都重演一遍“有图排版→撤位”。
         _coverTag(pic) {
             if (!CONFIG.COVER_SHOW) return '';
             const url = normalizeCoverUrl(pic);
             if (!url) return '';
-            return `<img class="bvh-cover" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
+            if (coverStatusCache.get(url) === 'fail') return '';
+            const loadingClass = coverStatusCache.get(url) === 'ok' ? '' : ' bvh-cover-loading';
+            return `<img class="bvh-cover${loadingClass}" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
         },
 
         // 图片加载失败就把节点和图位一起去掉，退回原有纯文字排版。
         // 断网、图床换域名、老记录地址失效都走这条路，用户看到的就是“没有封面”。
+        // 结论写进 coverStatusCache，同一次会话里再渲染同一条就直接按结论出，不闪第二次。
         _bindCoverFallback(li, img) {
             if (!img) return;
             li.classList.add('bvh-has-cover');
-            img.addEventListener('error', () => {
-                li.classList.remove('bvh-has-cover');
-                img.remove();
-            }, { once: true });
+            const url = img.getAttribute('src') || '';
+            const settle = ok => {
+                if (!ok) {
+                    li.classList.remove('bvh-has-cover');
+                    img.remove();
+                } else {
+                    img.classList.remove('bvh-cover-loading');
+                }
+                rememberCoverStatus(url, ok ? 'ok' : 'fail');
+            };
+            // 命中缓存时图可能已经下完，load 不会再补发，先看一眼 complete。
+            if (img.complete && img.naturalWidth > 0) {
+                settle(true);
+                return;
+            }
+            img.addEventListener('load', () => settle(true), { once: true });
+            img.addEventListener('error', () => settle(false), { once: true });
         },
 
         // 条目主行只留「标题（两行封顶）+ 观看次数 · 作者」，其余信息（编号、进度、标签、
@@ -13155,6 +13190,25 @@
                 background: rgba(0, 0, 0, .05); pointer-events: none;
             }
             .bvh-history-item.bvh-has-cover:not(.bvh-compact) { position: relative; padding-left: 84px; }
+            /* 图位在下载完成前显示骨架扫光（5.16.16）：以前这里是一块静止的浅灰，
+               网慢的时候几十条都是"空位"、断网时再一条条撤成无图排版，观感就是来回跳。
+               现在固定图位 + 扫光，图到了就地换掉；图出不来才撤位，且结论记在
+               coverStatusCache 里，同一次会话不会对同一个地址再试第二次。 */
+            .bvh-cover.bvh-cover-loading {
+                background-image: linear-gradient(100deg,
+                    rgba(0, 0, 0, .05) 25%,
+                    rgba(0, 0, 0, .14) 45%,
+                    rgba(0, 0, 0, .05) 65%);
+                background-size: 220% 100%;
+                animation: bvh-cover-shimmer 1.1s linear infinite;
+            }
+            @keyframes bvh-cover-shimmer {
+                from { background-position: 130% 0; }
+                to { background-position: -30% 0; }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                .bvh-cover.bvh-cover-loading { animation: none; }
+            }
             /* 合集组头与分集行的封面（5.16.1 适配）：有图才套 bvh-group-cover / bvh-part-cover。
                这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。
                现在统一改成 flex 横排：图是普通子项，宽度由内容决定；组头标题限两行，

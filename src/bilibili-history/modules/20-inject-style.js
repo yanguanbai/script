@@ -480,6 +480,25 @@
                 background: rgba(0, 0, 0, .05); pointer-events: none;
             }
             .bvh-history-item.bvh-has-cover:not(.bvh-compact) { position: relative; padding-left: 84px; }
+            /* 图位在下载完成前显示骨架扫光（5.16.16）：以前这里是一块静止的浅灰，
+               网慢的时候几十条都是"空位"、断网时再一条条撤成无图排版，观感就是来回跳。
+               现在固定图位 + 扫光，图到了就地换掉；图出不来才撤位，且结论记在
+               coverStatusCache 里，同一次会话不会对同一个地址再试第二次。 */
+            .bvh-cover.bvh-cover-loading {
+                background-image: linear-gradient(100deg,
+                    rgba(0, 0, 0, .05) 25%,
+                    rgba(0, 0, 0, .14) 45%,
+                    rgba(0, 0, 0, .05) 65%);
+                background-size: 220% 100%;
+                animation: bvh-cover-shimmer 1.1s linear infinite;
+            }
+            @keyframes bvh-cover-shimmer {
+                from { background-position: 130% 0; }
+                to { background-position: -30% 0; }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                .bvh-cover.bvh-cover-loading { animation: none; }
+            }
             /* 合集组头与分集行的封面（5.16.1 适配）：有图才套 bvh-group-cover / bvh-part-cover。
                这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。
                现在统一改成 flex 横排：图是普通子项，宽度由内容决定；组头标题限两行，

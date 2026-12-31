@@ -12,6 +12,16 @@
     // 谁先到并不固定；只有"自己这一条"的离开才该撤自己的计时，否则会把 B 刚设的计时清掉，
     // 表现就是"第一条能弹出，换到第二条再等半秒什么也不出"。
     let itemDetailTimerLi = null;
+    // 封面地址 → 'ok' / 'fail'：这张图在当前会话里到底能不能出来。
+    // 列表每次重画都会重新建 <img>，没有这张表就会每条都把"加载中→加载失败→撤图位"
+    // 重放一遍，视觉上就是列表一直在有图/无图之间跳。只活在内存里，刷新即重置。
+    const coverStatusCache = new Map();
+    const COVER_STATUS_CACHE_MAX = 4000;
+    function rememberCoverStatus(url, status) {
+        if (!url) return;
+        if (coverStatusCache.size >= COVER_STATUS_CACHE_MAX) coverStatusCache.clear();
+        coverStatusCache.set(url, status);
+    }
     let itemDetailHideTimer = null;
     let itemDetailNode = null;
     let itemDetailLi = null;
@@ -906,22 +916,41 @@
         // 创建一条快照列表项，展示该次观看的时间和进度等信息。
         // 缩略图标签（5.16.0）。只在“显示封面”开启、且地址合法时才输出，
         // 否则返回空串——没有封面的条目渲染出来的 HTML 与 5.15.9 一字不差。
+        // 5.16.16：图在下载完成之前先是骨架动画（.bvh-cover-loading），不再是一块灰白空白；
+        // 并且同一地址上一次的结论会被记住（coverStatusCache）：确认过能出图的直接用，
+        // 确认过出不来的直接按无图排版输出，不再每轮渲染都重演一遍“有图排版→撤位”。
         _coverTag(pic) {
             if (!CONFIG.COVER_SHOW) return '';
             const url = normalizeCoverUrl(pic);
             if (!url) return '';
-            return `<img class="bvh-cover" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
+            if (coverStatusCache.get(url) === 'fail') return '';
+            const loadingClass = coverStatusCache.get(url) === 'ok' ? '' : ' bvh-cover-loading';
+            return `<img class="bvh-cover${loadingClass}" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
         },
 
         // 图片加载失败就把节点和图位一起去掉，退回原有纯文字排版。
         // 断网、图床换域名、老记录地址失效都走这条路，用户看到的就是“没有封面”。
+        // 结论写进 coverStatusCache，同一次会话里再渲染同一条就直接按结论出，不闪第二次。
         _bindCoverFallback(li, img) {
             if (!img) return;
             li.classList.add('bvh-has-cover');
-            img.addEventListener('error', () => {
-                li.classList.remove('bvh-has-cover');
-                img.remove();
-            }, { once: true });
+            const url = img.getAttribute('src') || '';
+            const settle = ok => {
+                if (!ok) {
+                    li.classList.remove('bvh-has-cover');
+                    img.remove();
+                } else {
+                    img.classList.remove('bvh-cover-loading');
+                }
+                rememberCoverStatus(url, ok ? 'ok' : 'fail');
+            };
+            // 命中缓存时图可能已经下完，load 不会再补发，先看一眼 complete。
+            if (img.complete && img.naturalWidth > 0) {
+                settle(true);
+                return;
+            }
+            img.addEventListener('load', () => settle(true), { once: true });
+            img.addEventListener('error', () => settle(false), { once: true });
         },
 
         // 条目主行只留「标题（两行封顶）+ 观看次数 · 作者」，其余信息（编号、进度、标签、

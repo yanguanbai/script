@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.15
+// @version      5.16.16
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.16：列表里的封面在下载完成前显示骨架扫光，不再是一块静止空白；同地址的成败结论被记住。
+//         - `.bvh-cover-loading` + `@keyframes bvh-cover-shimmer`：图位固定，图没到时扫光在跑，
+//           图到了就地换掉；`prefers-reduced-motion` 下不动。
+//         - `coverStatusCache`（URL → ok/fail）：渲染前先查结论 —— 确认能出图的直接出图（无骨架），
+//           确认出不来的直接按无图排版输出、根本不发请求，所以断网时列表不会再一条条"有图→撤位"。
+//           load / error 时写回结论（complete 且 naturalWidth>0 的命中缓存场景直接判 ok）。
 // 5.16.15：小窗分集行可悬停看完整名称；「本次同步明细」改成设置里的开关（默认关）。
 //         - 分集行标题是单行省略的，把「[第N集] 完整标题 · 进度·次数」挂到行元素的 title
 //           上，鼠标停一会儿就能看到被省略号截掉的那截。
