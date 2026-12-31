@@ -461,6 +461,60 @@
                 transition: background-color .24s ease, box-shadow .28s ease, transform .28s cubic-bezier(.2,.75,.25,1), border-color .24s ease;
             }
             .bvh-history-item:not(.bvh-history-group-item):hover { background: rgba(245,242,246,.72); }
+            /* [族 D · 封面] 缩略图（5.16.0）。
+               只有拿到合法地址时才加 bvh-has-cover；没有封面、或图片加载失败（onerror 会把
+               这个类撤掉并删掉节点）时，下面这些规则一律不生效，排版与没有这功能时一致。
+               两条硬约束，决定这块能不能稳：
+               1) 图必须绝对定位、且高度跟着条目走（min() + calc(100%)），绝不参与纵向布局。
+                  原先写死 50px 再加 min-height:64px，同一列表里带图/不带图的条目高度不同，
+                  任何一次重渲染之后总高度都变，恢复滚动位置就会来回跳。
+               2) 比例固定 16:9（aspect-ratio），宽度由高度推出来，所以条目矮的时候图自然变窄，
+                  不会拉成竖长条，也不会把文字挤到下一行。 */
+            .bvh-cover {
+                position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
+                height: min(50px, calc(100% - 6px)); width: auto; aspect-ratio: 16 / 9;
+                display: block; object-fit: cover;
+                overflow: hidden; border-radius: 6px;
+                background: rgba(0, 0, 0, .05); pointer-events: none;
+            }
+            .bvh-history-item.bvh-has-cover { position: relative; padding-left: 100px; }
+            .bvh-group-head.bvh-has-cover { position: relative; padding-left: 100px; }
+            .bvh-part-row.bvh-has-cover { position: relative; padding-left: 82px; }
+            .bvh-part-row.bvh-has-cover .bvh-cover { left: 8px; height: min(38px, calc(100% - 4px)); }
+            /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
+            .bvh-cover-fill-mask {
+                position: fixed; inset: 0; z-index: 999999; display: flex;
+                align-items: center; justify-content: center;
+                background: rgba(20, 16, 22, .38);
+            }
+            .bvh-cover-fill-panel {
+                width: min(560px, 92vw); max-height: 78vh; display: flex; flex-direction: column;
+                background: var(--bvh-theme-panel, #fffafd); color: var(--bvh-theme-record-text, #39343a);
+                border: 1px solid var(--bvh-theme-border, #eadfe5); border-radius: 14px;
+                box-shadow: 0 18px 48px rgba(48, 30, 52, .28);
+                font-size: calc(var(--bvh-ui-font-size, 16px) * .8); overflow: hidden;
+            }
+            .bvh-cover-fill-head {
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 12px 14px; font-weight: 650; border-bottom: 1px solid var(--bvh-theme-border, #eadfe5);
+            }
+            .bvh-cover-fill-head button { border: 0; background: transparent; cursor: pointer; font-size: 1.1em; color: inherit; }
+            .bvh-cover-fill-note { margin: 10px 14px 0; color: var(--bvh-theme-muted, #77717c); line-height: 1.6; }
+            .bvh-cover-fill-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; }
+            .bvh-cover-fill-actions button {
+                padding: 4px 10px; border-radius: 8px; cursor: pointer; font-size: .95em;
+                border: 1px solid var(--bvh-theme-border, #eadfe5); background: var(--bvh-theme-card, #fff); color: inherit;
+            }
+            .bvh-cover-fill-actions button[data-start] { border-color: var(--bvh-theme-accent, #fb7299); color: var(--bvh-theme-accent, #fb7299); }
+            .bvh-cover-fill-picked { margin-left: auto; color: var(--bvh-theme-muted, #77717c); }
+            .bvh-cover-fill-progress { margin: 0 14px 8px; padding: 6px 9px; border-radius: 8px; background: rgba(0, 0, 0, .04); }
+            .bvh-cover-fill-list { list-style: none; margin: 0; padding: 0 8px 12px; overflow-y: auto; }
+            .bvh-cover-fill-list li { padding: 3px 6px; border-radius: 7px; }
+            .bvh-cover-fill-list li:hover { background: rgba(0, 0, 0, .035); }
+            .bvh-cover-fill-list li.is-done { opacity: .45; }
+            .bvh-cover-fill-list label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+            .bvh-cover-fill-key { font-variant-numeric: tabular-nums; color: var(--bvh-theme-muted, #77717c); min-width: 78px; }
+            .bvh-cover-fill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             /* [族 D · 同步明细] 本次同步“新增 + 更新”的临时卡片：默认收起，刷新页面即消失。 */
             .bvh-sync-changes-card {
                 border: 1px dashed rgba(214,198,215,.9); border-radius: 10px; padding: 8px 10px;

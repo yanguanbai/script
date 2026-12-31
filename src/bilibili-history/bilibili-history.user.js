@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.9
+// @version      5.16.0
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,8 +27,18 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 5.15.9：源码按功能拆成 modules/，构建生成产物，脚本行为不变。
-//         - 原 15688 行单文件切成 26 个模块（modules/00-head.js … 25-main.js），
+// 5.16.0：观看记录与历史列表支持封面缩略图。
+//         - 封面以链接形式存储：record.pic、容器 pic 与分集 pic 统一规范为 https 的 hdslb 地址
+//           加固定缩略后缀；无值时字段不落盘，读写链路对旧数据保持原样。
+//         - 设置新增「视频封面」分组，含记录封面、显示封面两个独立开关与补齐封面入口；
+//           采集覆盖视频播放页、番剧页、直播页与官方历史卡片，渲染覆盖列表条目、分组标题与分集行。
+//         - 缩略图绝对定位、比例固定 16:9、高度随条目自适应，不参与纵向布局，
+//           列表重渲染与滚动位置恢复不会因封面产生高度漂移。
+//         - 新增 25-cover-service.js：按记录键映射 view / season / Room 三个接口，并发 2、
+//           间隔 350ms、连续失败达到阈值中止；失败键在本次会话内短路，不再重复请求。
+//         - 补齐封面面板按条勾选，写入成功的条目不再列出。
+//         - 观看报告在「最常看的视频」与「追过的番剧与电视剧」两处渲染缩略图。// 5.15.9：源码按功能拆成 modules/，构建生成产物，脚本行为不变。
+//         - 原 15688 行单文件切成模块（modules/00-head.js … 26-main.js），
 //           仍按原顺序拼进同一个 IIFE，作用域与拆分前完全一致；
 //           拆分后产出的脚本与 5.15.8 原文逐字节相同。
 //         - 新增 tools/build-userjs.mjs：拼接模块生成 .user.js，--check 校验产物是否过期。
@@ -328,6 +338,8 @@
     // 写回前的原值留档（最近 10 次），只用于“撤销最近一次写回”。不进备份包，也不计入容量统计。
     const DEV_EDIT_BACKUP_KEY = 'bvh_dev_edit_backup_v1';
     const DEV_EDIT_BACKUP_LIMIT = 10;
+    // 封面开关：记录 / 显示 两个独立开关，默认都关。存的是封面链接，不是图片本体。
+    const COVER_SETTINGS_KEY = 'bvh_cover_settings_v1';
 
     // 【模块 M02 · 常量层：统一运行参数】
     // 集中管理记录过期、最近快照数量与来源配额、存储容量、采集间隔、搜索防抖、
@@ -383,6 +395,22 @@
         COLD_SEARCH_AUTO: false,
         COLD_PRIMARY_MODE: false,
         CONTINUOUS_DEDUP_MODE: 'both', // time：只看时间；progress：只看进度差；both：两项同时满足
+        // ── 封面（5.16.0）──
+        // 只存封面链接，不存图片本体：GM 是文本存储，一张图几百 KB，一万条会撑爆配额。
+        // 代价是断网时列表没有图，退回原来的纯文字排版。两个开关默认关。
+        COVER_RECORD: false,
+        COVER_SHOW: false,
+        // 缩略图尺寸后缀：B 站图片支持 @宽w_高h_裁剪 参数，加在 URL 末尾。
+        // 用 webp + 1c（裁成 16:9）可以把单张压到几十 KB，列表里几十张图也不会拖慢滚动。
+        COVER_THUMB_SUFFIX: '@320w_180h_1c.webp',
+        // 只认这几个域名，避免把 data: / blob: / 第三方图床塞进存储。
+        COVER_HOST_PATTERN: /^https?:\/\/(?:[a-z0-9-]+\.)*hdslb\.com\//i,
+        COVER_MAX_URL_LENGTH: 400,
+        // 批量补齐的节流参数：实测并发 2、间隔 350ms 连打 6 次无风控。
+        COVER_BATCH_CONCURRENCY: 2,
+        COVER_BATCH_INTERVAL: 350,
+        // 连续失败到这个数就判定被限流，立刻停并提示稍后再试。
+        COVER_BATCH_MAX_FAIL: 5,
     };
 
     const COLOR_THEMES = {
@@ -1023,6 +1051,35 @@
     // 结合页面 URL、页面数据和可用的 DOM 信息，尽可能确定番剧季 ID、媒体 ID 与内容类型。
     // 页面结构会随 B 站版本变化；无法取得某项信息时应允许后续逻辑使用已有记录或其他识别路径。
     const PageData = {
+        // 当前播放页的封面地址（5.16.0）。只在“记录封面”开启时调用。
+        //
+        // 主来源是 og:image：普通视频页和番剧页都有，而且指向的正是当前这一集/这个视频的封面，
+        // 不会像列表页那样指向别人。实测普通视频给 @1200w_630h、番剧给原图，
+        // 统一交给 normalizeCoverUrl 剥掉后缀换小图。
+        // 直播页没有 og:image，退回 DOM 里的封面图；实在拿不到就留空，后面由批量补齐兜。
+        resolveCoverUrl() {
+            const candidates = [];
+            try {
+                const og = document.querySelector('meta[property="og:image"]');
+                if (og) candidates.push(og.getAttribute('content'));
+            } catch (_) { /* 页面结构异常时忽略 */ }
+            try {
+                const s = window.__INITIAL_STATE__;
+                candidates.push(s?.videoData?.pic, s?.epInfo?.cover, s?.seasonInfo?.cover);
+            } catch (_) { /* 没有 SSR 数据时忽略 */ }
+            try {
+                const img = document.querySelector(
+                    '.bpx-player-video-poster img, .room-cover img, .live-room-cover img, .bili-video-card__image img'
+                );
+                if (img) candidates.push(img.currentSrc || img.src);
+            } catch (_) { /* 选择器失效时忽略 */ }
+            for (const value of candidates) {
+                const cover = normalizeCoverUrl(value);
+                if (cover) return cover;
+            }
+            return '';
+        },
+
         // DOM/SSR 无法精确确认当前 ep 所属季时，按 ep_id 查询官方剧集接口。
         // 缓存以 ep ID 为键，避免 SPA 切集时把上一集的 seasonId 套到当前集。
         _episodeSeasonIdCache: new Map(),
@@ -1358,6 +1415,27 @@
     // 【模块 M09 · 身份层：记录数据规范化】
     // 将历史版本或外部导入的数据整理成当前统一字段结构，处理时间、快照数量、容器及分集字段，
     // 并把容器记录展开为索引可使用的条目。规范化用于兼容不同来源的数据，不应凭空制造观看事实。
+    // 封面链接规范化（5.16.0）：只收 B 站图床的地址，统一 https，末尾挂统一尺寸后缀。
+    // 任何不合法的输入都返回空串——调用方据此决定“不加这个字段”，
+    // 这样没有封面的记录存出来的结构和 5.15.9 完全一样，不产生空字段。
+    //
+    // 为什么存带尺寸后缀的地址：列表里几十张图同时加载，原图动辄几百 KB；
+    // @320w_180h_1c 拿到的就是 320×180 的 16:9 裁切图，单张只有几十 KB。
+    // 报告端要更大的图时，把后缀换掉即可，不需要迁移存储。
+    function normalizeCoverUrl(value) {
+        if (typeof value !== 'string') return '';
+        let url = value.trim();
+        if (!url || url.length > CONFIG.COVER_MAX_URL_LENGTH) return '';
+        if (url.startsWith('//')) url = `https:${url}`;
+        if (!/^https?:\/\//i.test(url)) return '';
+        if (!CONFIG.COVER_HOST_PATTERN.test(url)) return '';
+        url = url.replace(/^http:\/\//i, 'https://');
+        // 先剥掉原有的 @ 尺寸参数，否则会叠成 xxx.jpg@480w_270h@320w_180h_1c。
+        url = url.split('@')[0];
+        if (!url) return '';
+        return `${url}${CONFIG.COVER_THUMB_SUFFIX}`;
+    }
+
     const RecordNormalizer = {
         // 优先用有效时间戳生成标准时间文本；时间戳无效时保留原始文本。
         normalizeWatchTime(ts, original) {
@@ -1464,6 +1542,10 @@
                 : []
             };
 
+            // 封面：只有拿到了合法地址才落字段，没封面时结构不变。
+            const cover = normalizeCoverUrl(rec.pic);
+            if (cover) normalized.pic = cover;
+
             // 合集字段按需保存；普通视频的存储对象不携带空的大标题/小标题/分集排序字段。
             if (hasCollectionStructure) {
                 const collectionTitle = typeof rec.collectionTitle === 'string' ? rec.collectionTitle.trim() : '';
@@ -1557,6 +1639,9 @@
                 schemaVersion: 4,
                 updatedAt: Number.isFinite(Number(rec.updatedAt)) && Number(rec.updatedAt) > 0 ? Number(rec.updatedAt) : 0
             };
+            // 容器级封面：季 / 合集在没有分集封面的情况下用它兜底。
+            const containerCover = normalizeCoverUrl(rec.pic);
+            if (containerCover) container.pic = containerCover;
             return container;
         },
 
@@ -1606,6 +1691,9 @@
                 officialHistorySeen: part.officialHistorySeen === true,
                 emptyRecord: false
             };
+            // 分集封面：番剧每一集封面不同，必须落在分集上，不能只存容器级。
+            const partCover = normalizeCoverUrl(part.pic);
+            if (partCover) normalized.pic = partCover;
             if (!hasValidWatchCount && normalized.snapshots.length) normalized.watchCount = normalized.snapshots.length;
             if (normalized.lastTs <= 0 && normalized.snapshots.length) {
                 const newest = normalized.snapshots.reduce((a, b) => Number(a.ts || 0) >= Number(b.ts || 0) ? a : b);
@@ -1667,7 +1755,8 @@
                     mediaSubtitle: '',
                     mediaTags: [],
                     parts: rec.parts,
-                    hasReachedWatchThreshold: anyThreshold
+                    hasReachedWatchThreshold: anyThreshold,
+                    ...(rec.pic ? { pic: rec.pic } : {})
                 };
             }
             return {
@@ -1687,7 +1776,8 @@
                 authorName: rec.authorName,
                 mediaType: rec.mediaType,
                 mediaSubtitle: rec.mediaSubtitle,
-                mediaTags: rec.mediaTags
+                mediaTags: rec.mediaTags,
+                ...(rec.pic ? { pic: rec.pic } : {})
             };
         },
 
@@ -1743,7 +1833,9 @@
                         lastProgress: part.lastProgress || '0%',
                         watchCount: part.watchCount || 0,
                         snapshots: part.snapshots || [],
-                        hasReachedWatchThreshold: part.hasReachedWatchThreshold === true
+                        hasReachedWatchThreshold: part.hasReachedWatchThreshold === true,
+                        // 分集自己的封面优先，没有就用容器的（多 P 视频每一 P 共用主封面）。
+                        ...(part.pic || rec.pic ? { pic: part.pic || rec.pic } : {})
                     };
                 });
             }
@@ -4336,10 +4428,12 @@
                 return changed;
             } finally { db.close(); }
         },
-        async updateMergedRecord(ids, key, update) {
+        // silent：批量任务（如补齐封面）逐条写入时不要每写一条就刷新列表，
+        // 否则几百条下来页面一直在重渲染，滚动位置也会来回跳。调用方负责最后刷新一次。
+        async updateMergedRecord(ids, key, update, { silent = false } = {}) {
             return StorageOperations.run([key], async () => {
                 try { return await this._updateMergedRecord(ids, key, update); }
-                finally { refreshOpenHistoryLists(true); }
+                finally { if (!silent) refreshOpenHistoryLists(true); }
             });
         },
         async _updateMergedRecord(ids, key, update) {
@@ -8174,7 +8268,10 @@
             head.className = 'bvh-group-head';
             const sortLabel = this._groupSortMode === 'watch' ? '按观看' : '按合集';
             const isBangumiGroup = allParts.some(item => item.isBangumiPart || /^ep\d+$/i.test(String(item.key || '')));
+            // 组头封面：用组内第一个拿得到封面的分集，展开后每一行还有自己的封面。
+            const groupCoverTag = this._coverTag(allParts.find(item => item.pic)?.pic);
             head.innerHTML = `
+    ${groupCoverTag}
     <div class="bvh-group-main">
         <div class="bvh-group-title-line">
             <span class="bvh-count-mark">[总观看${totalCount}次]</span>
@@ -8191,6 +8288,7 @@
     </div>
 `;
             li.appendChild(head);
+            if (groupCoverTag) this._bindCoverFallback(head, head.querySelector('.bvh-cover'));
 
             const children = document.createElement('div');
             children.className = 'bvh-group-children';
@@ -8249,7 +8347,9 @@
                 // 绝不在此按分集号强制重拼 ?p：重拼容易落到错误分集，导致点开找不到视频。
                 // 容器展开时已按 part.p 拼好键，这里直接使用即可。
                 const displayPartKey = rawPartKey;
+                const partCoverTag = this._coverTag(part.pic);
                 row.innerHTML = `
+                    ${partCoverTag}
                     <div class="bvh-part-main-line">
                         <span class="bvh-part-label">${escapeHtml(this._partLabel(part))}</span>
                         <span class="bvh-part-title">${this._escapeHtml(part.title || '无标题')}</span>
@@ -8296,6 +8396,14 @@
                     partNumber: part.partNumber
                 }, part._coldDatabaseIds || part._coldDatabaseId || '', partResumeSecond);
                 rowParent.appendChild(row);
+                if (partCoverTag) this._bindCoverFallback(row, row.querySelector('.bvh-cover'));
+                if (!part.pic && CONFIG.COVER_RECORD && CONFIG.COVER_SHOW && part.key) {
+                    // 连同冷库 id 一起排队：归档过的记录不在热层，补的时候要走冷库那条路。
+                    (this._pendingCoverKeys || (this._pendingCoverKeys = [])).push({
+                        key: part.key,
+                        coldIds: part._coldDatabaseIds || (part._coldDatabaseId ? [part._coldDatabaseId] : [])
+                    });
+                }
             }
             li.appendChild(children);
 
@@ -8357,12 +8465,34 @@
         },
 
         // 创建一条快照列表项，展示该次观看的时间和进度等信息。
+        // 缩略图标签（5.16.0）。只在“显示封面”开启、且地址合法时才输出，
+        // 否则返回空串——没有封面的条目渲染出来的 HTML 与 5.15.9 一字不差。
+        _coverTag(pic) {
+            if (!CONFIG.COVER_SHOW) return '';
+            const url = normalizeCoverUrl(pic);
+            if (!url) return '';
+            return `<img class="bvh-cover" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
+        },
+
+        // 图片加载失败就把节点和图位一起去掉，退回原有纯文字排版。
+        // 断网、图床换域名、老记录地址失效都走这条路，用户看到的就是“没有封面”。
+        _bindCoverFallback(li, img) {
+            if (!img) return;
+            li.classList.add('bvh-has-cover');
+            img.addEventListener('error', () => {
+                li.classList.remove('bvh-has-cover');
+                img.remove();
+            }, { once: true });
+        },
+
         _renderSnapItem(snap) {
             const li = document.createElement('li');
             li.className = 'bvh-history-item';
             const mediaLabel = this._mediaLabel(snap.mediaType, snap.bvKey);
             const stateMark = this._stateMark(snap);
+            const coverTag = this._coverTag(snap.pic);
             li.innerHTML = `
+                ${coverTag}
                 ${stateMark}
                 <span class="bvh-count-mark">[观看${escapeHtml(snap.watchCount)}次]</span>
                 ${escapeHtml(mediaLabel)} ${escapeHtml(snap.bvKey)} | ${escapeHtml(snap.progress)}
@@ -8377,6 +8507,7 @@
                 if (url) window.open(url, '_blank');
             };
             this._bindRecordContextMenu(li, snap.bvKey, null, '', RecordKey.pickResumeSecond([snap]));
+            if (coverTag) this._bindCoverFallback(li, li.querySelector('.bvh-cover'));
             return li;
         },
 
@@ -8388,7 +8519,9 @@
             const snapshotText = it.snapshots.map(s => `${s.watchTimeStr} ${s.progress}`).join(' | ');
             const mediaLabel = this._mediaLabel(it.mediaType, it.key);
             const stateMark = this._stateMark(it);
+            const coverTag = this._coverTag(it.pic);
             li.innerHTML = `
+                ${coverTag}
                 ${stateMark}
                 ${it._coldDatabaseId ? '<span class="bvh-cold-origin">冷库</span> ' : ''}<span class="bvh-count-mark">[观看${escapeHtml(it.watchCount)}次]</span>
                 ${escapeHtml(mediaLabel)} ${escapeHtml(it.key)} | ${escapeHtml(it.lastProgress)}
@@ -8410,6 +8543,15 @@
                 if (url) window.open(url, '_blank');
             };
             this._bindRecordContextMenu(li, it.key, null, it._coldDatabaseIds || it._coldDatabaseId || '', resumeSecond);
+            if (coverTag) this._bindCoverFallback(li, li.querySelector('.bvh-cover'));
+            // 按需补齐（5.16.0）：这条没有封面、两个开关都开着，就把键记进本轮队列，
+            // 等整批渲染结束再统一补，避免一边渲染一边发请求。
+            if (!it.pic && CONFIG.COVER_RECORD && CONFIG.COVER_SHOW) {
+                (this._pendingCoverKeys || (this._pendingCoverKeys = [])).push({
+                    key: it.key,
+                    coldIds: it._coldDatabaseIds || (it._coldDatabaseId ? [it._coldDatabaseId] : [])
+                });
+            }
             return li;
         },
 
@@ -8432,6 +8574,14 @@
         // 全部记录区改为流式筛选 + 分批推进，新的搜索输入会立即取消上一次还没跑完的任务。
         renderInto(listDom, filterTxt, variant = 'playback', options = {}) {
             if (!listDom) return;
+
+            // 本轮渲染里缺封面的键，渲染结束统一交给封面服务按需补（5.16.0）。
+            this._pendingCoverKeys = [];
+            const flushCovers = () => {
+                const keys = this._pendingCoverKeys || [];
+                this._pendingCoverKeys = [];
+                if (keys.length) CoverService.backfillFromList(keys, 6);
+            };
 
             this._scheduleStorageLabelUpdate();
 
@@ -8459,6 +8609,8 @@
                     mediaType: item?.mediaType || snap.mediaType || '',
                     mediaSubtitle: item?.mediaSubtitle || snap.mediaSubtitle || '',
                     mediaTags: item?.mediaTags || snap.mediaTags || [],
+                    // 快照本身不存封面（一次观看不需要重复一张图），从对应记录条目上借。
+                    pic: item?.pic || '',
                     // 快照自身时间比记录时间新时以快照为准，保证过期判定不偏移
                     lastTs: Math.max(Number(item?.lastTs) || 0, Number(snap.ts) || 0)
                 }, exportedMap, nowTs);
@@ -8474,8 +8626,8 @@
                     return li;
                 });
                 this.renderTasks(listDom, headTasks, variant === 'history-page'
-                    ? { ...options, onFinish: () => { options.onFinish?.(); this._appendSyncChangesCard(listDom); } }
-                    : options);
+                    ? { ...options, onFinish: () => { options.onFinish?.(); this._appendSyncChangesCard(listDom); flushCovers(); } }
+                    : { ...options, onFinish: () => { options.onFinish?.(); flushCovers(); } });
                 HistoryViewIndex._ensureAfterRecentPaint(listDom, variant);
                 return;
             }
@@ -8502,9 +8654,10 @@
                         onFinish?.();
                         this._appendSyncChangesCard(listDom);
                         this._appendColdSearchCard(listDom, filterTxt, index);
+                        flushCovers();
                     }
                 }
-                : options;
+                : { ...options, onFinish: () => { onFinish?.(); flushCovers(); } };
             this.renderTasks(listDom, source, renderOptions);
         },
 
@@ -8831,6 +8984,16 @@
                     const title = titleEl?.getAttribute('title') || titleEl?.textContent?.trim() || null;
                     const authorName = ident.type === 'bangumi' ? '' : CardDom.extractAuthorFromCard(row);
 
+                    // 封面（5.16.0）：官方历史卡片本来就带封面图，顺手取下来，不必再请求接口。
+                    // 读不到就是空串，写入时不会给记录加这个字段。
+                    let pic = '';
+                    if (CONFIG.COVER_RECORD) {
+                        try {
+                            const coverImg = card.querySelector('.bili-cover-card__image img, .bili-video-card__image img, img');
+                            if (coverImg) pic = normalizeCoverUrl(coverImg.currentSrc || coverImg.src);
+                        } catch (_) { /* 卡片结构异常时留空 */ }
+                    }
+
                     let progress = '0%';
                     if (progressEl) {
                         const style = progressEl.getAttribute('style') || '';
@@ -8868,7 +9031,7 @@
                     }
 
                     const dateText = dateEl?.textContent?.trim() || '';
-                    return { ident, title, mediaTags, subtitle, mediaType, progress, posSec, dateText, authorName, seasonId };
+                    return { ident, title, mediaTags, subtitle, mediaType, progress, posSec, dateText, authorName, seasonId, pic };
                 } catch (e) {
                     console.warn(TAG, 'extractCardData 单卡失败：', e);
                     return null;
@@ -9000,7 +9163,7 @@
             for (const data of cardDataList) {
                 let bvid = data.ident.key;
                 try {
-                    const { ident, title, mediaTags, subtitle, mediaType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId } = data;
+                    const { ident, title, mediaTags, subtitle, mediaType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId, pic: cardPic } = data;
                     const progress = clampProgressText(rawProgress);
                     const key = ident.key;
                     bvid = key;
@@ -9050,6 +9213,7 @@
                         }
                         const seasonRecord = {
                             title: title || seasonAgg.container.title || '',
+                            ...(cardPic && !seasonAgg.container.pic ? { pic: cardPic } : {}),
                             lastTs: officialTs,
                             lastProgress: progress,
                             watchCount: 1,
@@ -9119,7 +9283,8 @@
                             mediaType: mediaType || '视频',
                             mediaSubtitle: subtitle,
                             mediaTags,
-                            schemaVersion: 2
+                            schemaVersion: 2,
+                            ...(cardPic ? { pic: cardPic } : {})
                         }, ident.type === 'bangumi' && RecordKey.isEpisodeKey(ident.key) && seasonId
                             ? { episodeKey: ident.key, seasonKey: `ss${seasonId}`, seasonId, partTitle: title || '' }
                             : {});
@@ -9256,6 +9421,8 @@
 
                         // 写入前统一走一次去重，防止历史遗留的重复快照继续存在
                         localRecord.snapshots = RecordNormalizer.keepSnapshotsWithinLimit(localRecord.snapshots);
+                        // 封面：只在还没有封面时补，避免每次同步都判定成“元数据变化”而白写一次盘。
+                        if (cardPic && !localRecord.pic) localRecord.pic = cardPic;
 
                         const writeSucceeded = await RecordStore.upsertRecordCommitted(key, localRecord, ident.type === 'bangumi' && RecordKey.isEpisodeKey(ident.key) && seasonId
                             ? { episodeKey: ident.key, seasonKey: `ss${seasonId}`, seasonId, partTitle: title || '' }
@@ -10651,6 +10818,12 @@
                 CardDom.mergeAuthorMetadata(record, CardDom.extractAuthorFromVideoPage(context.isBangumi ? 'bangumi' : ''));
                 record.lastTs = nowTs;
                 record.lastProgress = progress;
+                // 封面（5.16.0）：只在“记录封面”开启、且确实是当前这条路由时取。
+                // 切换上一集（isSameRoute=false）时不读新页面的 DOM，避免把这一集的封面贴到上一集上。
+                if (CONFIG.COVER_RECORD && isSameRoute && !record.pic) {
+                    const cover = PageData.resolveCoverUrl();
+                    if (cover) record.pic = cover;
+                }
 
                 let commitCompletion;
                 const writeSucceeded = RecordStore.upsertRecord(key, record, {
@@ -10940,6 +11113,12 @@
                 source: 'player'
             });
             record.snapshots = RecordNormalizer.keepSnapshotsWithinLimit(record.snapshots);
+            // 封面（5.16.0）：直播页没有 og:image，靠 PageData 里的 .room-cover 兜底；
+            // 拿不到就留空，等用户点“补齐封面”时走 room_id 接口补。
+            if (CONFIG.COVER_RECORD && !record.pic) {
+                const cover = PageData.resolveCoverUrl();
+                if (cover) record.pic = cover;
+            }
             RecordStore.set(key, record);
         };
 
@@ -12179,6 +12358,60 @@
                 transition: background-color .24s ease, box-shadow .28s ease, transform .28s cubic-bezier(.2,.75,.25,1), border-color .24s ease;
             }
             .bvh-history-item:not(.bvh-history-group-item):hover { background: rgba(245,242,246,.72); }
+            /* [族 D · 封面] 缩略图（5.16.0）。
+               只有拿到合法地址时才加 bvh-has-cover；没有封面、或图片加载失败（onerror 会把
+               这个类撤掉并删掉节点）时，下面这些规则一律不生效，排版与没有这功能时一致。
+               两条硬约束，决定这块能不能稳：
+               1) 图必须绝对定位、且高度跟着条目走（min() + calc(100%)），绝不参与纵向布局。
+                  原先写死 50px 再加 min-height:64px，同一列表里带图/不带图的条目高度不同，
+                  任何一次重渲染之后总高度都变，恢复滚动位置就会来回跳。
+               2) 比例固定 16:9（aspect-ratio），宽度由高度推出来，所以条目矮的时候图自然变窄，
+                  不会拉成竖长条，也不会把文字挤到下一行。 */
+            .bvh-cover {
+                position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
+                height: min(50px, calc(100% - 6px)); width: auto; aspect-ratio: 16 / 9;
+                display: block; object-fit: cover;
+                overflow: hidden; border-radius: 6px;
+                background: rgba(0, 0, 0, .05); pointer-events: none;
+            }
+            .bvh-history-item.bvh-has-cover { position: relative; padding-left: 100px; }
+            .bvh-group-head.bvh-has-cover { position: relative; padding-left: 100px; }
+            .bvh-part-row.bvh-has-cover { position: relative; padding-left: 82px; }
+            .bvh-part-row.bvh-has-cover .bvh-cover { left: 8px; height: min(38px, calc(100% - 4px)); }
+            /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
+            .bvh-cover-fill-mask {
+                position: fixed; inset: 0; z-index: 999999; display: flex;
+                align-items: center; justify-content: center;
+                background: rgba(20, 16, 22, .38);
+            }
+            .bvh-cover-fill-panel {
+                width: min(560px, 92vw); max-height: 78vh; display: flex; flex-direction: column;
+                background: var(--bvh-theme-panel, #fffafd); color: var(--bvh-theme-record-text, #39343a);
+                border: 1px solid var(--bvh-theme-border, #eadfe5); border-radius: 14px;
+                box-shadow: 0 18px 48px rgba(48, 30, 52, .28);
+                font-size: calc(var(--bvh-ui-font-size, 16px) * .8); overflow: hidden;
+            }
+            .bvh-cover-fill-head {
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 12px 14px; font-weight: 650; border-bottom: 1px solid var(--bvh-theme-border, #eadfe5);
+            }
+            .bvh-cover-fill-head button { border: 0; background: transparent; cursor: pointer; font-size: 1.1em; color: inherit; }
+            .bvh-cover-fill-note { margin: 10px 14px 0; color: var(--bvh-theme-muted, #77717c); line-height: 1.6; }
+            .bvh-cover-fill-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; }
+            .bvh-cover-fill-actions button {
+                padding: 4px 10px; border-radius: 8px; cursor: pointer; font-size: .95em;
+                border: 1px solid var(--bvh-theme-border, #eadfe5); background: var(--bvh-theme-card, #fff); color: inherit;
+            }
+            .bvh-cover-fill-actions button[data-start] { border-color: var(--bvh-theme-accent, #fb7299); color: var(--bvh-theme-accent, #fb7299); }
+            .bvh-cover-fill-picked { margin-left: auto; color: var(--bvh-theme-muted, #77717c); }
+            .bvh-cover-fill-progress { margin: 0 14px 8px; padding: 6px 9px; border-radius: 8px; background: rgba(0, 0, 0, .04); }
+            .bvh-cover-fill-list { list-style: none; margin: 0; padding: 0 8px 12px; overflow-y: auto; }
+            .bvh-cover-fill-list li { padding: 3px 6px; border-radius: 7px; }
+            .bvh-cover-fill-list li:hover { background: rgba(0, 0, 0, .035); }
+            .bvh-cover-fill-list li.is-done { opacity: .45; }
+            .bvh-cover-fill-list label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+            .bvh-cover-fill-key { font-variant-numeric: tabular-nums; color: var(--bvh-theme-muted, #77717c); min-width: 78px; }
+            .bvh-cover-fill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
             /* [族 D · 同步明细] 本次同步“新增 + 更新”的临时卡片：默认收起，刷新页面即消失。 */
             .bvh-sync-changes-card {
                 border: 1px dashed rgba(214,198,215,.9); border-radius: 10px; padding: 8px 10px;
@@ -13417,6 +13650,13 @@
                 CONFIG.SHORT_WATCH_MAX_POS_SEC = Math.max(0, Number(short.seconds));
             }
         }
+
+        // 封面开关（5.16.0）：缺省或结构不对一律按“关”处理，保证不加设置的人和旧版行为一致。
+        const cover = GM_getValue(COVER_SETTINGS_KEY, null);
+        if (cover && typeof cover === 'object') {
+            CONFIG.COVER_RECORD = cover.record === true;
+            CONFIG.COVER_SHOW = cover.show === true;
+        }
     }
 
     // ── 油猴菜单：仅保留数据维护操作；普通参数统一由脚本内设置窗口管理 ──
@@ -13806,6 +14046,7 @@
                             <button type="button" data-nav="bvh-group-panel-size">面板尺寸</button>
                             <button type="button" data-nav="bvh-group-dedup">观看去重</button>
                             <button type="button" data-nav="bvh-group-retain">记录与保留</button>
+                        <button type="button" data-nav="bvh-group-cover">视频封面</button>
                             <button type="button" data-nav="bvh-group-cold">冷库与存储</button>
                             <button type="button" data-nav="bvh-group-transfer">数据导入导出</button>
                             <button type="button" data-nav="bvh-group-maint">维护工具</button>
@@ -13884,6 +14125,15 @@
                             <label class="bvh-setting-row"><span>自动获取来源占比 <b id="bvh-setting-quota-value"></b><small title="player 至少占展示名额的该比例；剩余名额从 player 与 official 的未选候选中按观看时间排序补齐。0% 不会排除较新的 player 快照。建议值：0%。">ⓘ</small></span><input id="bvh-setting-quota" type="range" min="0" max="100" step="5"></label>
                             <label class="bvh-setting-row"><span>短观看阈值 <b id="bvh-setting-short-value"></b><small title="播放位置严格小于该秒数的记录会被视为短观看，按下面的保留天数清理。建议值：5 秒。">ⓘ</small></span><input id="bvh-setting-short" type="range" min="0" max="120" step="1"></label>
                             <label class="bvh-setting-row"><span>短观看保留天数 <b id="bvh-setting-retention-value"></b><small title="短观看记录保留多久；0 表示立即符合清理条件。建议值：7 天。">ⓘ</small></span><input id="bvh-setting-retention" type="range" min="0" max="365" step="1"></label>
+                        </div>
+                        <div class="bvh-setting-group" id="bvh-group-cover"><h4>视频封面</h4>
+                            <p class="bvh-setting-note">这一组管理观看记录的封面缩略图。记录里只保存封面地址、不保存图片本体：每条约 100 字节，一万条约 1 MB。缩略图在列表渲染时从 B 站图床按需加载，比例固定 16:9、尺寸随条目高度自适应；地址失效或加载失败时该条目自动回到纯文字排版，不留占位。采集需要在联网状态下打开对应的视频页、番剧页、直播页或官方历史页。</p>
+                            <label class="bvh-setting-row"><span>记录封面 <small title="在视频播放页、番剧页、直播页与官方历史卡片上采集封面地址并写入对应记录。关闭后停止新增采集，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-record><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                            <label class="bvh-setting-row"><span>显示封面 <small title="在历史列表与分组标题中渲染封面缩略图。关闭后只停用渲染，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-show><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                            <div class="bvh-cold-management">
+                                <button type="button" data-cover-fill>补齐封面…</button>
+                            </div>
+                            <p class="bvh-setting-note" data-cover-status>补齐封面用于处理开启采集之前留下的记录：面板先列出所有缺封面的条目，可逐条勾选；请求按并发 2、间隔 350ms 限速执行，连续失败达到阈值自动中止。开关改动后需点“保存设置”生效。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-cold"><h4>冷库与存储</h4>
                             <p class="bvh-setting-note bvh-primary-note" data-primary-note hidden></p>
@@ -14097,6 +14347,8 @@
                 CONFIG.COLD_ARCHIVE_INTERVAL_DAY = Math.max(1, Math.min(90, get('bvh-setting-cold-interval')));
                 CONFIG.COLD_ARCHIVE_ENABLED = overlay.querySelector('[data-cold-auto]')?.checked === true;
                 CONFIG.COLD_SEARCH_AUTO = overlay.querySelector('[data-cold-search-auto]')?.checked === true;
+                CONFIG.COVER_RECORD = overlay.querySelector('[data-cover-record]')?.checked === true;
+                CONFIG.COVER_SHOW = overlay.querySelector('[data-cover-show]')?.checked === true;
                 // 延迟删除必须晚于归档年龄，否则等于回到“归档即删”。
                 CONFIG.COLD_HOT_RETAIN_DAY = Math.max(CONFIG.COLD_ARCHIVE_AGE_DAY, Math.max(0, Math.min(365, Math.round(get('bvh-setting-hot-retain')))));
                 CONFIG.UI_FONT_SIZE = Number(overlay.querySelector('#bvh-setting-font-size').value);
@@ -14129,6 +14381,9 @@
                     hotRetainDays: CONFIG.COLD_HOT_RETAIN_DAY,
                     updatedAt: now
                 });
+                GM_setValue(COVER_SETTINGS_KEY, { record: CONFIG.COVER_RECORD, show: CONFIG.COVER_SHOW, updatedAt: now });
+                // 开关状态变了就清掉"这个键取不到封面"的记忆，允许重新试一次。
+                CoverService.resetFailures();
                 if (HistoryViewIndex._index) HistoryViewIndex._rebuild(HistoryViewIndex._index.itemsByKey, true);
                 updateCleanupButtonLabels();
                 refreshOpenHistoryLists();
@@ -14307,6 +14562,11 @@
         if (coldEnabledControl) coldEnabledControl.checked = CONFIG.COLD_ARCHIVE_ENABLED;
         const coldSearchAutoControl = overlay.querySelector('[data-cold-search-auto]');
         if (coldSearchAutoControl) coldSearchAutoControl.checked = CONFIG.COLD_SEARCH_AUTO;
+        // 封面开关（5.16.0）回填当前状态；没存过就是关。
+        const coverRecordControl = overlay.querySelector('[data-cover-record]');
+        if (coverRecordControl) coverRecordControl.checked = CONFIG.COVER_RECORD === true;
+        const coverShowControl = overlay.querySelector('[data-cover-show]');
+        if (coverShowControl) coverShowControl.checked = CONFIG.COVER_SHOW === true;
         const refreshColdDatabaseInfo = async (afterOperation = false) => {
             const button = overlay.querySelector('[data-cold-refresh]');
             const list = overlay.querySelector('[data-cold-databases]');
@@ -15530,12 +15790,477 @@
         renderDirState();
         renderErrorLog();
         refreshColdDatabaseInfo();
+        // 封面（5.16.0）：开关提示 + 补齐入口。
+        bindCoverToggles(overlay);
+        SettingsOperations.bind(overlay.querySelector('[data-cover-fill]'), 'click', () => openCoverFillPanel(overlay));
+    }
+
+    // 封面开关的状态说明：说明开启后的实际行为与代价，而不是只报“已开启”。
+    function bindCoverToggles(overlay) {
+        const status = overlay.querySelector('[data-cover-status]');
+        const say = text => { if (status) status.textContent = text; };
+        const record = overlay.querySelector('[data-cover-record]');
+        record?.addEventListener('change', () => {
+            say(record.checked
+                ? '采集将启用：在视频页、番剧页、直播页与官方历史卡片上取封面地址写入记录，需要联网；占用约每条 100 字节。点“保存设置”后生效。'
+                : '采集将停用：不再新增封面地址，已采集的地址与显示开关不受影响。点“保存设置”后生效。');
+        });
+        const show = overlay.querySelector('[data-cover-show]');
+        show?.addEventListener('change', () => {
+            say(show.checked
+                ? '显示将启用：历史列表与分组标题按 16:9 渲染缩略图，尺寸随条目高度自适应；加载失败自动回到纯文字。点“保存设置”后生效。'
+                : '显示将停用：列表恢复纯文字排版，已采集的封面地址保留。点“保存设置”后生效。');
+        });
+    }
+
+    // 补齐封面面板（5.16.0）。
+    // 先列清单再执行的原因：每条记录对应一次接口请求，几千条连续请求会触发图床限流。
+    // 先把候选列出来由用户取舍（已删除视频、不关心的条目可以勾掉），再按限速参数成批执行。
+    function openCoverFillPanel() {
+        const index = HistoryViewIndex._index;
+        if (!index || !HistoryViewIndex._ready) {
+            alert('索引还没准备好。先打开一次历史记录页、等列表加载完，再回来补齐。');
+            return;
+        }
+        const itemsByKey = index.itemsByKey || {};
+        const missing = Object.keys(itemsByKey)
+            .filter(key => {
+                const item = itemsByKey[key];
+                return item && !item.pic && CoverService.endpointOf(key);
+            })
+            .map(key => ({
+                key,
+                title: itemsByKey[key].title || '无标题',
+                lastTs: Number(itemsByKey[key].lastTs) || 0,
+                coldIds: itemsByKey[key]._coldDatabaseIds || (itemsByKey[key]._coldDatabaseId ? [itemsByKey[key]._coldDatabaseId] : [])
+            }))
+            .sort((a, b) => b.lastTs - a.lastTs);
+
+        if (!missing.length) {
+            alert('没有需要补齐的记录了。');
+            return;
+        }
+
+        const mask = document.createElement('div');
+        mask.className = 'bvh-cover-fill-mask';
+        const panel = document.createElement('div');
+        panel.className = 'bvh-cover-fill-panel';
+        panel.innerHTML = `
+            <div class="bvh-cover-fill-head">
+                <span>补齐封面</span>
+                <button type="button" data-close aria-label="关闭">✕</button>
+            </div>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。</p>
+            <div class="bvh-cover-fill-actions">
+                <button type="button" data-all>全选</button>
+                <button type="button" data-none>全不选</button>
+                <span class="bvh-cover-fill-picked" data-picked></span>
+                <button type="button" data-start>开始补齐</button>
+                <button type="button" data-stop hidden>停止</button>
+            </div>
+            <div class="bvh-cover-fill-progress" data-progress hidden></div>
+            <ul class="bvh-cover-fill-list" data-list></ul>
+        `;
+
+        const listDom = panel.querySelector('[data-list]');
+        const pickedLabel = panel.querySelector('[data-picked]');
+        const progressDom = panel.querySelector('[data-progress]');
+        const startBtn = panel.querySelector('[data-start]');
+        const stopBtn = panel.querySelector('[data-stop]');
+        const picked = new Set(missing.map(entry => entry.key));
+        const coldIdsByKey = new Map(missing.map(entry => [entry.key, entry.coldIds]));
+        const syncPicked = () => {
+            if (pickedLabel) pickedLabel.textContent = `已选 ${picked.size} / ${missing.length}`;
+        };
+
+        missing.forEach(({ key, title }) => {
+            const li = document.createElement('li');
+            const label = document.createElement('label');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = true;
+            box.value = key;
+            box.addEventListener('change', () => {
+                if (box.checked) picked.add(key); else picked.delete(key);
+                syncPicked();
+            });
+            const keySpan = document.createElement('span');
+            keySpan.className = 'bvh-cover-fill-key';
+            keySpan.textContent = key;
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'bvh-cover-fill-title';
+            titleSpan.textContent = title;
+            label.append(box, keySpan, titleSpan);
+            li.appendChild(label);
+            listDom.appendChild(li);
+        });
+        syncPicked();
+
+        const close = () => mask.remove();
+        panel.querySelector('[data-close]')?.addEventListener('click', close);
+        mask.addEventListener('click', event => { if (event.target === mask) close(); });
+        panel.querySelector('[data-all]')?.addEventListener('click', () => {
+            picked.clear();
+            missing.forEach(entry => picked.add(entry.key));
+            listDom.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = true; });
+            syncPicked();
+        });
+        panel.querySelector('[data-none]')?.addEventListener('click', () => {
+            picked.clear();
+            listDom.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = false; });
+            syncPicked();
+        });
+        stopBtn?.addEventListener('click', () => { CoverService.abort(); });
+
+        startBtn?.addEventListener('click', async () => {
+            const keys = [...picked];
+            if (!keys.length) { alert('一条都没选，没法补。'); return; }
+            startBtn.disabled = true;
+            startBtn.textContent = '补齐中…';
+            stopBtn.hidden = false;
+            progressDom.hidden = false;
+            const result = await CoverService.fillMany(keys, {
+                coldIdsOf: key => coldIdsByKey.get(key) || [],
+                onProgress: ({ done, total, filled, failed, stopped, reasons }) => {
+                    const why = Array.isArray(reasons) && reasons.length ? ` · 最近原因：${reasons.join('、')}` : '';
+                    progressDom.textContent = `${done} / ${total} · 成功 ${filled} · 失败 ${failed}`
+                        + (stopped ? ' · 已停止（连续失败达到阈值，疑似限流，稍后重试）' : '') + why;
+                }
+            });
+            startBtn.disabled = false;
+            startBtn.textContent = '再补一次';
+            stopBtn.hidden = true;
+            progressDom.textContent = `完成：成功 ${result.filled} 条，失败 ${result.failed} 条，共 ${result.total} 条。`
+                + (result.stopped ? '（中途因连续失败停止）' : '')
+                + (Array.isArray(result.reasons) && result.reasons.length ? ` 最近原因：${result.reasons.join('、')}` : '');
+            try { refreshOpenHistoryLists(); } catch (_) { /* 列表没打开时忽略 */ }
+            // 已经补到的条目当场划掉；索引可能还没刷新，所以以本次写入成功的键为准。
+            const doneKeys = new Set(Array.isArray(result.filledKeys) ? result.filledKeys : []);
+            listDom.querySelectorAll('li').forEach(li => {
+                const box = li.querySelector('input[type="checkbox"]');
+                const key = box?.value;
+                if (key && doneKeys.has(key)) {
+                    box.checked = false;
+                    box.disabled = true;
+                    li.classList.add('is-done');
+                    picked.delete(key);
+                }
+            });
+            syncPicked();
+        });
+
+        mask.appendChild(panel);
+        document.body.appendChild(mask);
     }
 
     // 启动时检查本地记录格式，只在归一化结果确有变化时写回。
     // 【模块 M35 · 运维层：批量规范化本地记录】
     // 遍历现有本地记录并使用统一规范化规则修整旧字段、快照结构和容器/分集形态。
     // 该过程服务于兼容性维护，不能把索引缓存当作原始记录来源。
+    // ── 封面服务（5.16.0）──
+    // 【模块 M38 · 采集层：封面链接的获取与批量补齐】
+    //
+    // 只处理"链接"，不碰图片本体。职责有三块：
+    //   1. 按记录键拼出对应的官方接口，拿到封面地址；
+    //   2. 把地址写回正确的存储位置（分 P / 分集要落进容器里的那个 part）；
+    //   3. 批量补齐时的排队、限速、失败短路。
+    //
+    // 为什么不用 wbi 签名：实测 x/web-interface/view、pgc/view/web/season、
+    // live Room/get_info 三个接口都能直接调，加签名只会多一层失败可能。
+    const CoverService = {
+        // 本会话内已经确认拿不到封面的键。放在内存里不落盘：
+        // 下次打开浏览器值得再试一次，但没有必要在同一次浏览里反复打接口。
+        _failed: new Set(),
+        _lastError: new Map(),
+        // 失败分类：'gone' 表示这条本来就没有封面（已删视频、接口无封面、记录找不到），
+        // 不该算进"连续失败"，否则几条死记录就能把整批补齐打断。
+        // 'throttled' 表示网络异常、412/403/429 这类可疑限流，才累计。
+        _lastKind: new Map(),
+        _inflight: new Map(),
+        _aborted: false,
+        // 批量补齐进行中的标记：这期间不接列表渲染的自动补，避免刷新与排队互相触发。
+        _batching: false,
+
+        // 记录键 → 官方接口。不认识的键返回空串，调用方直接跳过。
+        endpointOf(key) {
+            const raw = String(key || '').trim();
+            if (!raw) return '';
+            if (/^BV[0-9A-Za-z]+(?:\?p=\d+)?$/.test(raw)) {
+                // 多 P 视频的每一 P 共用视频主封面，所以接口只认 BV 本身。
+                const bv = raw.split('?')[0];
+                return `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bv)}`;
+            }
+            const ep = raw.match(/^ep(\d+)$/i);
+            if (ep) return `https://api.bilibili.com/pgc/view/web/season?ep_id=${ep[1]}`;
+            const ss = raw.match(/^ss(\d+)$/i);
+            if (ss) return `https://api.bilibili.com/pgc/view/web/season?season_id=${ss[1]}`;
+            const live = raw.match(/^live(\d+)$/i);
+            if (live) return `https://api.live.bilibili.com/room/v1/Room/get_info?room_id=${live[1]}`;
+            return '';
+        },
+
+        // 三个接口的封面字段位置各不相同，统一在这里挑。
+        pickFromJson(json) {
+            if (!json || Number(json.code) !== 0) return '';
+            const data = json.data && typeof json.data === 'object' ? json.data : {};
+            const result = json.result && typeof json.result === 'object' ? json.result : {};
+            return data.pic || result.cover || data.user_cover || data.keyframe || '';
+        },
+
+        // 请求一次封面地址。失败抛异常，由上层决定要不要算"这个键没戏"。
+        async fetchCover(key) {
+            const url = this.endpointOf(key);
+            if (!url) return '';
+            const response = await fetch(url, { credentials: 'include', cache: 'no-store' });
+            if (!response.ok) {
+                const error = new Error(`HTTP ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            return normalizeCoverUrl(this.pickFromJson(await response.json()));
+        },
+
+        // 找出这条记录真实存放的存储键。
+        // 分 P（BV?p=N）实际存在 BV 容器里，分集（epN）实际存在 ss 容器里，
+        // 直接拿记录键去写会读不到原记录、还会凭空造一条同名扁平记录。
+        // 键枚举走 StorageRouter 而不是 GM_listValues：DB 主存模式下记录不在 GM 里，
+        // 只查 GM 会把所有记录都判成"不存在"，表现就是补齐永远失败。
+        storageKeysOf(key) {
+            const list = [];
+            const push = value => {
+                const text = String(value || '').trim();
+                if (text && !list.includes(text)) list.push(text);
+            };
+            push(key);
+            push(RecordKey.getGroupKey(key));
+            if (RecordKey.isEpisodeKey(key)) {
+                // 容器键不依赖当前页面能不能读到 ep 链接：直接在所有季容器里按 parts 的 epKey 反查。
+                const epKey = String(key).toLowerCase();
+                try {
+                    const seasonKeys = StorageRouter.listValues().filter(name => RecordKey.isSeasonKey(name));
+                    for (const seasonKey of seasonKeys) {
+                        const container = StorageRouter.getValue(seasonKey, null);
+                        const parts = Array.isArray(container?.parts) ? container.parts : [];
+                        if (parts.some(part => String(part?.epKey || part?.bv || '').toLowerCase() === epKey)) {
+                            push(String(seasonKey).toLowerCase());
+                            break;
+                        }
+                    }
+                } catch (_) { /* 存储没就绪时按只有自身键处理，批量补齐会再试 */ }
+            }
+            return list;
+        },
+
+        // 判断某条记录当前能不能读到（热层 GM 或 DB 主存缓存都算）。
+        hasRecord(storageKey) {
+            try {
+                const value = StorageRouter.getValue(storageKey, null);
+                return !!value && typeof value === 'object';
+            } catch (_) {
+                return false;
+            }
+        },
+
+        // 把封面贴进一条记录的副本里；没有可改的地方返回 null。
+        // 分 P 记录要 bv 与 p 同时对得上，否则会把封面写到同一视频的别的 P 上。
+        _patchCover(raw, next, target, bvOnly, targetP) {
+            if (!raw || typeof raw !== 'object') return null;
+            if (Array.isArray(raw.parts)) {
+                let hitPart = false;
+                const parts = raw.parts.map(part => {
+                    if (!part || typeof part !== 'object' || part.pic) return part;
+                    const ident = String(part.epKey || part.bv || part.key || '').toLowerCase();
+                    const hit = ident === target || (targetP > 0 && ident === bvOnly && Number(part.p) === targetP);
+                    if (!hit) return part;
+                    hitPart = true;
+                    return { ...part, pic: next };
+                });
+                if (hitPart) return { ...raw, parts };
+                // 分集没命中（比如键就是容器键本身）——写到容器级兜底。
+                return raw.pic ? null : { ...raw, pic: next };
+            }
+            return raw.pic ? null : { ...raw, pic: next };
+        },
+
+        // 把封面写回热层记录（GM 或 DB 主存）。已经有封面的不动，避免每次渲染都重写一遍。
+        async writeCover(key, cover) {
+            const next = normalizeCoverUrl(cover);
+            if (!next) return false;
+            const target = String(key || '').toLowerCase();
+            const bvOnly = target.split('?')[0];
+            const pMatch = target.match(/[?&]p=(\d+)/);
+            const targetP = pMatch ? Number(pMatch[1]) : 0;
+            for (const storageKey of this.storageKeysOf(key)) {
+                if (!this.hasRecord(storageKey)) continue;
+                let changed = false;
+                await RecordStore.updateCommitted(storageKey, raw => {
+                    const patched = this._patchCover(raw, next, target, bvOnly, targetP);
+                    if (!patched) return raw;
+                    changed = true;
+                    return patched;
+                });
+                if (changed) return true;
+            }
+            return false;
+        },
+
+        // 归档进冷库的记录不在热层，走这条路：按冷库 id 逐库合并更新。
+        // silent 默认开着：补封面是批量任务，不能让每条写入都触发一次整表刷新。
+        async writeCoverToCold(coldIds, key, cover, { silent = true } = {}) {
+            const list = Array.isArray(coldIds) ? coldIds.filter(Boolean) : [];
+            if (!list.length) return false;
+            const next = normalizeCoverUrl(cover);
+            if (!next) return false;
+            const target = String(key || '').toLowerCase();
+            const bvOnly = target.split('?')[0];
+            const pMatch = target.match(/[?&]p=(\d+)/);
+            const targetP = pMatch ? Number(pMatch[1]) : 0;
+            let changed = false;
+            try {
+                await ColdArchiveStore.updateMergedRecord(list, key, data => {
+                    const patched = this._patchCover(data, next, target, bvOnly, targetP);
+                    if (!patched) return data;
+                    changed = true;
+                    return patched;
+                }, { silent });
+            } catch (_) {
+                return false;
+            }
+            return changed;
+        },
+
+        // 记一条"这个键彻底没戏"，并把原因留到面板上，用户能看出是接口拒绝还是记录找不到。
+        _giveUp(id, reason, kind = 'unknown') {
+            this._failed.add(id);
+            this._lastKind.set(id, kind);
+            if (reason) this._lastError.set(id, String(reason).slice(0, 80));
+            return false;
+        },
+
+        // 补一条。同一键并发调用会共享同一个请求，不会打两次接口。
+        // coldIds 是这条记录所在冷库的 id 列表，热层找不到时用它兜底。
+        fillOne(key, coldIds = []) {
+            const id = String(key || '').trim();
+            if (!id || this._failed.has(id)) return Promise.resolve(false);
+            if (this._inflight.has(id)) return this._inflight.get(id);
+            const task = (async () => {
+                try {
+                    const cover = await this.fetchCover(id);
+                    if (!cover) return this._giveUp(id, '接口未返回封面', 'gone');
+                    let ok = await this.writeCover(id, cover);
+                    if (!ok) ok = await this.writeCoverToCold(coldIds, id, cover);
+                    if (ok) {
+                        this._lastError.delete(id);
+                        this._lastKind.delete(id);
+                        return true;
+                    }
+                    return this._giveUp(id, '记录不在热层也没有可用的冷库副本', 'gone');
+                } catch (error) {
+                    const status = Number(error?.status) || 0;
+                    // 412 / 403 / 429 与纯网络异常都按可疑限流处理；其余 4xx 视为这条没有封面。
+                    const throttled = !status || status === 412 || status === 403 || status === 429 || status >= 500;
+                    const reason = String(error?.message || error || '请求失败');
+                    if (devModeCached()) {
+                        try { console.debug(`${TAG} [封面] 取不到 ${id}：`, reason); } catch (_) {}
+                    }
+                    return this._giveUp(id, reason, throttled ? 'throttled' : 'gone');
+                } finally {
+                    this._inflight.delete(id);
+                }
+            })();
+            this._inflight.set(id, task);
+            return task;
+        },
+
+        // 列表渲染时按需补：一次最多补 limit 条，且不阻塞渲染。
+        // 失败了会被 _failed 记住，不会每次展开列表都重打一次。
+        // 入参兼容两种形态：记录键字符串，或 { key, coldIds } 对象（冷库条目要用后者）。
+        backfillFromList(entries, limit = 6) {
+            if (!CONFIG.COVER_RECORD || !CONFIG.COVER_SHOW) return [];
+            // 批量补齐进行中时不接列表渲染的自动补：写库会触发刷新，刷新又渲染、渲染又排队，
+            // 两者叠在一起就是"一直跳"的自激循环。
+            if (this._batching) return [];
+            const pending = (Array.isArray(entries) ? entries : [])
+                .map(entry => (entry && typeof entry === 'object'
+                    ? { key: String(entry.key || '').trim(), coldIds: entry.coldIds || entry._coldDatabaseIds || [] }
+                    : { key: String(entry || '').trim(), coldIds: [] }))
+                .filter(item => item.key && !this._failed.has(item.key))
+                .slice(0, Math.max(0, limit));
+            pending.forEach(item => { this.fillOne(item.key, item.coldIds); });
+            return pending.map(item => item.key);
+        },
+
+        // 批量补齐。keys 是用户在面板里勾选的键；中途可 abort()。
+        async fillMany(keys, { onProgress = null, coldIdsOf = null } = {}) {
+            const list = [...new Set((Array.isArray(keys) ? keys : [])
+                .map(key => String(key || '').trim())
+                .filter(Boolean))];
+            this._aborted = false;
+            this._batching = true;
+            const total = list.length;
+            let done = 0, filled = 0, failed = 0, consecutiveFail = 0;
+            const filledKeys = [];
+            const gap = Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0);
+            const width = Math.max(1, Math.min(4, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
+            const report = () => {
+                try {
+                    onProgress?.({
+                        done, total, filled, failed, stopped: this._aborted,
+                        // 最近三条失败原因，用来判断是限流、没这条记录还是接口改结构
+                        reasons: [...this._lastError.values()].slice(-3)
+                    });
+                } catch (_) {}
+            };
+            report();
+
+            const queue = list.slice();
+            const worker = async () => {
+                while (queue.length && !this._aborted) {
+                    const key = queue.shift();
+                    let ok = false;
+                    try {
+                        ok = await this.fillOne(key, typeof coldIdsOf === 'function' ? (coldIdsOf(key) || []) : []);
+                    } catch (_) {
+                        ok = false;
+                    }
+                    done += 1;
+                    if (ok) { filled += 1; filledKeys.push(key); consecutiveFail = 0; } else {
+                        failed += 1;
+                        // 只有可疑限流才累计连续失败；"这条本来没封面"不该打断整批。
+                        if (this._lastKind.get(key) !== 'gone') consecutiveFail += 1;
+                    }
+                    report();
+                    // 连续失败多半是被限流（412 / 频繁请求），立刻停，别把账号拖进去。
+                    if (consecutiveFail >= CONFIG.COVER_BATCH_MAX_FAIL) {
+                        this._aborted = true;
+                        break;
+                    }
+                    if (queue.length && !this._aborted && gap) {
+                        await new Promise(resolve => setTimeout(resolve, gap));
+                    }
+                }
+            };
+            try {
+                await Promise.all(Array.from({ length: width }, () => worker()));
+            } finally {
+                this._batching = false;
+            }
+            report();
+            return { total, done, filled, failed, stopped: this._aborted, filledKeys, reasons: [...this._lastError.values()].slice(-3) };
+        },
+
+        abort() {
+            this._aborted = true;
+        },
+
+        // 用户在设置里重新打开开关时，清掉失败记忆，允许再试一次。
+        resetFailures() {
+            this._failed.clear();
+            this._lastError.clear();
+            this._lastKind.clear();
+        },
+    };
+
     function normalizeAllLocalRecords() {
         let fixed = 0;
         GM_listValues().filter(k => RecordKey.isRecordKey(k)).forEach(key => {

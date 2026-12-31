@@ -1158,6 +1158,12 @@
                 CardDom.mergeAuthorMetadata(record, CardDom.extractAuthorFromVideoPage(context.isBangumi ? 'bangumi' : ''));
                 record.lastTs = nowTs;
                 record.lastProgress = progress;
+                // 封面（5.16.0）：只在“记录封面”开启、且确实是当前这条路由时取。
+                // 切换上一集（isSameRoute=false）时不读新页面的 DOM，避免把这一集的封面贴到上一集上。
+                if (CONFIG.COVER_RECORD && isSameRoute && !record.pic) {
+                    const cover = PageData.resolveCoverUrl();
+                    if (cover) record.pic = cover;
+                }
 
                 let commitCompletion;
                 const writeSucceeded = RecordStore.upsertRecord(key, record, {

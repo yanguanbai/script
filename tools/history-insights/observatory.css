@@ -1089,6 +1089,32 @@ html[data-palette="paper"] .creator-row[aria-pressed="true"] {
   border-color: var(--accent);
 }
 
+/* ---------------------------------------------------------------- 封面缩略图（5.16.0） */
+
+/* 图是 16:9；`.has-cover` 只在图片确实存在时挂上，所以没有封面的老备份布局完全不变。 */
+.cover-thumb {
+  display: block; width: 100%; height: auto; aspect-ratio: 16 / 9;
+  object-fit: cover; border-radius: 6px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+}
+
+.record-row.has-cover {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  column-gap: 12px;
+}
+.record-row.has-cover > .cover-thumb { grid-column: 1; grid-row: 1 / span 3; align-self: start; }
+
+.series-card.has-cover {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  column-gap: 11px;
+  row-gap: 5px;
+  align-items: start;
+}
+.series-card.has-cover > .cover-thumb { grid-column: 1; grid-row: 1 / span 4; }
+
 /* ---------------------------------------------------------------- 打印 */
 .print-head { display: none; }
 

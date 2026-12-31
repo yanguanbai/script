@@ -594,7 +594,10 @@
             head.className = 'bvh-group-head';
             const sortLabel = this._groupSortMode === 'watch' ? '按观看' : '按合集';
             const isBangumiGroup = allParts.some(item => item.isBangumiPart || /^ep\d+$/i.test(String(item.key || '')));
+            // 组头封面：用组内第一个拿得到封面的分集，展开后每一行还有自己的封面。
+            const groupCoverTag = this._coverTag(allParts.find(item => item.pic)?.pic);
             head.innerHTML = `
+    ${groupCoverTag}
     <div class="bvh-group-main">
         <div class="bvh-group-title-line">
             <span class="bvh-count-mark">[总观看${totalCount}次]</span>
@@ -611,6 +614,7 @@
     </div>
 `;
             li.appendChild(head);
+            if (groupCoverTag) this._bindCoverFallback(head, head.querySelector('.bvh-cover'));
 
             const children = document.createElement('div');
             children.className = 'bvh-group-children';
@@ -669,7 +673,9 @@
                 // 绝不在此按分集号强制重拼 ?p：重拼容易落到错误分集，导致点开找不到视频。
                 // 容器展开时已按 part.p 拼好键，这里直接使用即可。
                 const displayPartKey = rawPartKey;
+                const partCoverTag = this._coverTag(part.pic);
                 row.innerHTML = `
+                    ${partCoverTag}
                     <div class="bvh-part-main-line">
                         <span class="bvh-part-label">${escapeHtml(this._partLabel(part))}</span>
                         <span class="bvh-part-title">${this._escapeHtml(part.title || '无标题')}</span>
@@ -716,6 +722,14 @@
                     partNumber: part.partNumber
                 }, part._coldDatabaseIds || part._coldDatabaseId || '', partResumeSecond);
                 rowParent.appendChild(row);
+                if (partCoverTag) this._bindCoverFallback(row, row.querySelector('.bvh-cover'));
+                if (!part.pic && CONFIG.COVER_RECORD && CONFIG.COVER_SHOW && part.key) {
+                    // 连同冷库 id 一起排队：归档过的记录不在热层，补的时候要走冷库那条路。
+                    (this._pendingCoverKeys || (this._pendingCoverKeys = [])).push({
+                        key: part.key,
+                        coldIds: part._coldDatabaseIds || (part._coldDatabaseId ? [part._coldDatabaseId] : [])
+                    });
+                }
             }
             li.appendChild(children);
 
@@ -777,12 +791,34 @@
         },
 
         // 创建一条快照列表项，展示该次观看的时间和进度等信息。
+        // 缩略图标签（5.16.0）。只在“显示封面”开启、且地址合法时才输出，
+        // 否则返回空串——没有封面的条目渲染出来的 HTML 与 5.15.9 一字不差。
+        _coverTag(pic) {
+            if (!CONFIG.COVER_SHOW) return '';
+            const url = normalizeCoverUrl(pic);
+            if (!url) return '';
+            return `<img class="bvh-cover" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
+        },
+
+        // 图片加载失败就把节点和图位一起去掉，退回原有纯文字排版。
+        // 断网、图床换域名、老记录地址失效都走这条路，用户看到的就是“没有封面”。
+        _bindCoverFallback(li, img) {
+            if (!img) return;
+            li.classList.add('bvh-has-cover');
+            img.addEventListener('error', () => {
+                li.classList.remove('bvh-has-cover');
+                img.remove();
+            }, { once: true });
+        },
+
         _renderSnapItem(snap) {
             const li = document.createElement('li');
             li.className = 'bvh-history-item';
             const mediaLabel = this._mediaLabel(snap.mediaType, snap.bvKey);
             const stateMark = this._stateMark(snap);
+            const coverTag = this._coverTag(snap.pic);
             li.innerHTML = `
+                ${coverTag}
                 ${stateMark}
                 <span class="bvh-count-mark">[观看${escapeHtml(snap.watchCount)}次]</span>
                 ${escapeHtml(mediaLabel)} ${escapeHtml(snap.bvKey)} | ${escapeHtml(snap.progress)}
@@ -797,6 +833,7 @@
                 if (url) window.open(url, '_blank');
             };
             this._bindRecordContextMenu(li, snap.bvKey, null, '', RecordKey.pickResumeSecond([snap]));
+            if (coverTag) this._bindCoverFallback(li, li.querySelector('.bvh-cover'));
             return li;
         },
 
@@ -808,7 +845,9 @@
             const snapshotText = it.snapshots.map(s => `${s.watchTimeStr} ${s.progress}`).join(' | ');
             const mediaLabel = this._mediaLabel(it.mediaType, it.key);
             const stateMark = this._stateMark(it);
+            const coverTag = this._coverTag(it.pic);
             li.innerHTML = `
+                ${coverTag}
                 ${stateMark}
                 ${it._coldDatabaseId ? '<span class="bvh-cold-origin">冷库</span> ' : ''}<span class="bvh-count-mark">[观看${escapeHtml(it.watchCount)}次]</span>
                 ${escapeHtml(mediaLabel)} ${escapeHtml(it.key)} | ${escapeHtml(it.lastProgress)}
@@ -830,6 +869,15 @@
                 if (url) window.open(url, '_blank');
             };
             this._bindRecordContextMenu(li, it.key, null, it._coldDatabaseIds || it._coldDatabaseId || '', resumeSecond);
+            if (coverTag) this._bindCoverFallback(li, li.querySelector('.bvh-cover'));
+            // 按需补齐（5.16.0）：这条没有封面、两个开关都开着，就把键记进本轮队列，
+            // 等整批渲染结束再统一补，避免一边渲染一边发请求。
+            if (!it.pic && CONFIG.COVER_RECORD && CONFIG.COVER_SHOW) {
+                (this._pendingCoverKeys || (this._pendingCoverKeys = [])).push({
+                    key: it.key,
+                    coldIds: it._coldDatabaseIds || (it._coldDatabaseId ? [it._coldDatabaseId] : [])
+                });
+            }
             return li;
         },
 
@@ -852,6 +900,14 @@
         // 全部记录区改为流式筛选 + 分批推进，新的搜索输入会立即取消上一次还没跑完的任务。
         renderInto(listDom, filterTxt, variant = 'playback', options = {}) {
             if (!listDom) return;
+
+            // 本轮渲染里缺封面的键，渲染结束统一交给封面服务按需补（5.16.0）。
+            this._pendingCoverKeys = [];
+            const flushCovers = () => {
+                const keys = this._pendingCoverKeys || [];
+                this._pendingCoverKeys = [];
+                if (keys.length) CoverService.backfillFromList(keys, 6);
+            };
 
             this._scheduleStorageLabelUpdate();
 
@@ -879,6 +935,8 @@
                     mediaType: item?.mediaType || snap.mediaType || '',
                     mediaSubtitle: item?.mediaSubtitle || snap.mediaSubtitle || '',
                     mediaTags: item?.mediaTags || snap.mediaTags || [],
+                    // 快照本身不存封面（一次观看不需要重复一张图），从对应记录条目上借。
+                    pic: item?.pic || '',
                     // 快照自身时间比记录时间新时以快照为准，保证过期判定不偏移
                     lastTs: Math.max(Number(item?.lastTs) || 0, Number(snap.ts) || 0)
                 }, exportedMap, nowTs);
@@ -894,8 +952,8 @@
                     return li;
                 });
                 this.renderTasks(listDom, headTasks, variant === 'history-page'
-                    ? { ...options, onFinish: () => { options.onFinish?.(); this._appendSyncChangesCard(listDom); } }
-                    : options);
+                    ? { ...options, onFinish: () => { options.onFinish?.(); this._appendSyncChangesCard(listDom); flushCovers(); } }
+                    : { ...options, onFinish: () => { options.onFinish?.(); flushCovers(); } });
                 HistoryViewIndex._ensureAfterRecentPaint(listDom, variant);
                 return;
             }
@@ -922,9 +980,10 @@
                         onFinish?.();
                         this._appendSyncChangesCard(listDom);
                         this._appendColdSearchCard(listDom, filterTxt, index);
+                        flushCovers();
                     }
                 }
-                : options;
+                : { ...options, onFinish: () => { onFinish?.(); flushCovers(); } };
             this.renderTasks(listDom, source, renderOptions);
         },
 

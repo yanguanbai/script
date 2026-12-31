@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'bilibili-history.user.js'), 'utf8');
 assert.match(source, /\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/);
-const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode, pickThemeSettings };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
+const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode, pickThemeSettings, normalizeCoverUrl, CoverService };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
 const records = new Map();
 const databases = new Map();
 let failWrites = false;
@@ -189,6 +189,67 @@ assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 200, progress: '99%' }]),
 assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 10, progress: '5%', completed: true }]), null, '已看完快照不续播');
 assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 2, progress: '1%' }]), null, '刚开头几秒不续播');
 assert.equal(recordKey.pickResumeSecond([]), null, '没有快照就不续播');
+
+// 5.16.0：封面只存链接。统一成 https + hdslb 白名单 + 固定缩略后缀，脏数据直接丢，不留半截地址。
+const normalizeCoverUrl = ctx.bvhTest.normalizeCoverUrl;
+assert.equal(normalizeCoverUrl('http://i0.hdslb.com/bfs/archive/abc.jpg'),
+  'https://i0.hdslb.com/bfs/archive/abc.jpg@320w_180h_1c.webp', 'http 升级成 https 再追加缩略后缀');
+assert.equal(normalizeCoverUrl('https://i0.hdslb.com/bfs/archive/abc.jpg@1200w_630h_1c.webp'),
+  'https://i0.hdslb.com/bfs/archive/abc.jpg@320w_180h_1c.webp', '已有 @ 尺寸参数先剥掉，不叠成两层');
+assert.equal(normalizeCoverUrl('//i1.hdslb.com/bfs/live/x.jpg'),
+  'https://i1.hdslb.com/bfs/live/x.jpg@320w_180h_1c.webp', '协议相对地址补 https');
+assert.equal(normalizeCoverUrl('https://example.com/a.jpg'), '', '非 hdslb 域名一律不收');
+assert.equal(normalizeCoverUrl('javascript:alert(1)'), '', '非 http(s) 协议丢掉');
+assert.equal(normalizeCoverUrl(''), '', '空值返回空串');
+assert.equal(normalizeCoverUrl(123), '', '非字符串返回空串');
+assert.equal(normalizeCoverUrl(`https://i0.hdslb.com/${'a'.repeat(400)}.jpg`), '', '超长地址直接丢');
+
+const withCover = RecordNormalizer.normalize({ title: 'T', lastTs: 1760000000000, watchCount: 1,
+  pic: 'https://i0.hdslb.com/bfs/archive/abc.jpg', snapshots: [] });
+assert.equal(withCover.pic, 'https://i0.hdslb.com/bfs/archive/abc.jpg@320w_180h_1c.webp', '扁平记录规范化后保留封面');
+const noCover = RecordNormalizer.normalize({ title: 'T', lastTs: 1760000000000, watchCount: 1, snapshots: [] });
+assert.equal(Object.hasOwn(noCover, 'pic'), false, '没有封面时不产生该字段，老备份的数据形态不变');
+
+const partCover = RecordNormalizer.normalize({ type: 'collection', key: 'BVC', title: '合集',
+  parts: [{ p: 1, bv: 'BVP', title: '第一集', pic: 'http://i0.hdslb.com/bfs/archive/p.jpg', snapshots: [] }] });
+assert.equal(partCover.parts[0].pic, 'https://i0.hdslb.com/bfs/archive/p.jpg@320w_180h_1c.webp', '分集封面单独保存');
+
+// 5.16.0：补齐封面的写入必须走存储路由 —— 原先读 GM_getValue 判存在，
+// DB 主存模式下记录不在 GM，会把每条都判成"记录不存在"，表现为补齐永远失败。
+async function verifyCoverWrite() {
+  const { CoverService } = ctx.bvhTest;
+  records.clear();
+  StorageRouter.setValue('BVCVW0001', { title: '封面测试', lastTs: Date.now(), snapshots: [] });
+  await StorageRouter.whenSettled('BVCVW0001');
+  const ok = await CoverService.writeCover('BVCVW0001', 'http://i0.hdslb.com/bfs/archive/a.jpg');
+  assert.equal(ok, true, '扁平记录经存储路由写入封面成功');
+  assert.equal(records.get('BVCVW0001').pic, 'https://i0.hdslb.com/bfs/archive/a.jpg@320w_180h_1c.webp',
+    '写入前先规范化封面地址');
+  assert.equal(await CoverService.writeCover('BVCVW0001', 'http://i0.hdslb.com/bfs/archive/b.jpg'), false,
+    '已有封面时不重写');
+
+  StorageRouter.setValue('BVCVW0002', { type: 'collection', key: 'BVCVW0002', title: '合集',
+    parts: [{ p: 1, bv: 'BVCVW0002' }, { p: 2, bv: 'BVCVW0002' }] });
+  await StorageRouter.whenSettled('BVCVW0002');
+  assert.equal(await CoverService.writeCover('BVCVW0002?p=2', 'http://i0.hdslb.com/bfs/archive/c.jpg'), true,
+    '分 P 记录写入封面成功');
+  const containerWithCover = RecordNormalizer.normalize(records.get('BVCVW0002'));
+  assert.equal(containerWithCover.parts[0].pic, undefined, '第 1 P 不被误写');
+  assert.equal(containerWithCover.parts[1].pic, 'https://i0.hdslb.com/bfs/archive/c.jpg@320w_180h_1c.webp',
+    '只有第 2 P 拿到封面');
+
+  // 番剧分集：记录存在季容器里，容器键靠 parts 里的 epKey 反查，不能只认当前页读到的 ep 链接。
+  StorageRouter.setValue('ss99999', { type: 'collection', key: 'ss99999', title: '测试季',
+    parts: [{ p: 1, epKey: 'ep99999', bv: 'ep99999', title: '第1话' }] });
+  await StorageRouter.whenSettled('ss99999');
+  assert.equal(await CoverService.writeCover('ep99999', 'http://i0.hdslb.com/bfs/bangumi/x.png'), true,
+    '分集封面要写进它所属的季容器');
+  const season = RecordNormalizer.normalize(records.get('ss99999'));
+  assert.equal(season.parts[0].pic, 'https://i0.hdslb.com/bfs/bangumi/x.png@320w_180h_1c.webp',
+    '分集上拿到规范化后的封面');
+  records.clear();
+  console.log('Cover write cases passed');
+}
 
 // 5.15.8：最新一条没有精确秒数时，往前找有限窗口内的其它快照；但"已看完/刚开头"不往前找。
 assert.equal(recordKey.pickResumeSecond([
@@ -858,5 +919,6 @@ await verifyCommittedToleratesColdPromotionMerge();
 await verifyArchivedCollectionTitleRepair();
 verifyCollectionPartTitleRepair();
 verifySiblingCollectionTitleRepair();
+await verifyCoverWrite();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });

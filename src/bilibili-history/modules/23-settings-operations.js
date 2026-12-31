@@ -120,6 +120,13 @@
                 CONFIG.SHORT_WATCH_MAX_POS_SEC = Math.max(0, Number(short.seconds));
             }
         }
+
+        // 封面开关（5.16.0）：缺省或结构不对一律按“关”处理，保证不加设置的人和旧版行为一致。
+        const cover = GM_getValue(COVER_SETTINGS_KEY, null);
+        if (cover && typeof cover === 'object') {
+            CONFIG.COVER_RECORD = cover.record === true;
+            CONFIG.COVER_SHOW = cover.show === true;
+        }
     }
 
     // ── 油猴菜单：仅保留数据维护操作；普通参数统一由脚本内设置窗口管理 ──

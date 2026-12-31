@@ -1,3 +1,24 @@
+    // 封面链接规范化（5.16.0）：只收 B 站图床的地址，统一 https，末尾挂统一尺寸后缀。
+    // 任何不合法的输入都返回空串——调用方据此决定“不加这个字段”，
+    // 这样没有封面的记录存出来的结构和 5.15.9 完全一样，不产生空字段。
+    //
+    // 为什么存带尺寸后缀的地址：列表里几十张图同时加载，原图动辄几百 KB；
+    // @320w_180h_1c 拿到的就是 320×180 的 16:9 裁切图，单张只有几十 KB。
+    // 报告端要更大的图时，把后缀换掉即可，不需要迁移存储。
+    function normalizeCoverUrl(value) {
+        if (typeof value !== 'string') return '';
+        let url = value.trim();
+        if (!url || url.length > CONFIG.COVER_MAX_URL_LENGTH) return '';
+        if (url.startsWith('//')) url = `https:${url}`;
+        if (!/^https?:\/\//i.test(url)) return '';
+        if (!CONFIG.COVER_HOST_PATTERN.test(url)) return '';
+        url = url.replace(/^http:\/\//i, 'https://');
+        // 先剥掉原有的 @ 尺寸参数，否则会叠成 xxx.jpg@480w_270h@320w_180h_1c。
+        url = url.split('@')[0];
+        if (!url) return '';
+        return `${url}${CONFIG.COVER_THUMB_SUFFIX}`;
+    }
+
     const RecordNormalizer = {
         // 优先用有效时间戳生成标准时间文本；时间戳无效时保留原始文本。
         normalizeWatchTime(ts, original) {
@@ -104,6 +125,10 @@
                 : []
             };
 
+            // 封面：只有拿到了合法地址才落字段，没封面时结构不变。
+            const cover = normalizeCoverUrl(rec.pic);
+            if (cover) normalized.pic = cover;
+
             // 合集字段按需保存；普通视频的存储对象不携带空的大标题/小标题/分集排序字段。
             if (hasCollectionStructure) {
                 const collectionTitle = typeof rec.collectionTitle === 'string' ? rec.collectionTitle.trim() : '';
@@ -197,6 +222,9 @@
                 schemaVersion: 4,
                 updatedAt: Number.isFinite(Number(rec.updatedAt)) && Number(rec.updatedAt) > 0 ? Number(rec.updatedAt) : 0
             };
+            // 容器级封面：季 / 合集在没有分集封面的情况下用它兜底。
+            const containerCover = normalizeCoverUrl(rec.pic);
+            if (containerCover) container.pic = containerCover;
             return container;
         },
 
@@ -246,6 +274,9 @@
                 officialHistorySeen: part.officialHistorySeen === true,
                 emptyRecord: false
             };
+            // 分集封面：番剧每一集封面不同，必须落在分集上，不能只存容器级。
+            const partCover = normalizeCoverUrl(part.pic);
+            if (partCover) normalized.pic = partCover;
             if (!hasValidWatchCount && normalized.snapshots.length) normalized.watchCount = normalized.snapshots.length;
             if (normalized.lastTs <= 0 && normalized.snapshots.length) {
                 const newest = normalized.snapshots.reduce((a, b) => Number(a.ts || 0) >= Number(b.ts || 0) ? a : b);
@@ -307,7 +338,8 @@
                     mediaSubtitle: '',
                     mediaTags: [],
                     parts: rec.parts,
-                    hasReachedWatchThreshold: anyThreshold
+                    hasReachedWatchThreshold: anyThreshold,
+                    ...(rec.pic ? { pic: rec.pic } : {})
                 };
             }
             return {
@@ -327,7 +359,8 @@
                 authorName: rec.authorName,
                 mediaType: rec.mediaType,
                 mediaSubtitle: rec.mediaSubtitle,
-                mediaTags: rec.mediaTags
+                mediaTags: rec.mediaTags,
+                ...(rec.pic ? { pic: rec.pic } : {})
             };
         },
 
@@ -383,7 +416,9 @@
                         lastProgress: part.lastProgress || '0%',
                         watchCount: part.watchCount || 0,
                         snapshots: part.snapshots || [],
-                        hasReachedWatchThreshold: part.hasReachedWatchThreshold === true
+                        hasReachedWatchThreshold: part.hasReachedWatchThreshold === true,
+                        // 分集自己的封面优先，没有就用容器的（多 P 视频每一 P 共用主封面）。
+                        ...(part.pic || rec.pic ? { pic: part.pic || rec.pic } : {})
                     };
                 });
             }

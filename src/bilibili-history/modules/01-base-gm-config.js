@@ -104,6 +104,8 @@
     // 写回前的原值留档（最近 10 次），只用于“撤销最近一次写回”。不进备份包，也不计入容量统计。
     const DEV_EDIT_BACKUP_KEY = 'bvh_dev_edit_backup_v1';
     const DEV_EDIT_BACKUP_LIMIT = 10;
+    // 封面开关：记录 / 显示 两个独立开关，默认都关。存的是封面链接，不是图片本体。
+    const COVER_SETTINGS_KEY = 'bvh_cover_settings_v1';
 
     // 【模块 M02 · 常量层：统一运行参数】
     // 集中管理记录过期、最近快照数量与来源配额、存储容量、采集间隔、搜索防抖、
@@ -159,6 +161,22 @@
         COLD_SEARCH_AUTO: false,
         COLD_PRIMARY_MODE: false,
         CONTINUOUS_DEDUP_MODE: 'both', // time：只看时间；progress：只看进度差；both：两项同时满足
+        // ── 封面（5.16.0）──
+        // 只存封面链接，不存图片本体：GM 是文本存储，一张图几百 KB，一万条会撑爆配额。
+        // 代价是断网时列表没有图，退回原来的纯文字排版。两个开关默认关。
+        COVER_RECORD: false,
+        COVER_SHOW: false,
+        // 缩略图尺寸后缀：B 站图片支持 @宽w_高h_裁剪 参数，加在 URL 末尾。
+        // 用 webp + 1c（裁成 16:9）可以把单张压到几十 KB，列表里几十张图也不会拖慢滚动。
+        COVER_THUMB_SUFFIX: '@320w_180h_1c.webp',
+        // 只认这几个域名，避免把 data: / blob: / 第三方图床塞进存储。
+        COVER_HOST_PATTERN: /^https?:\/\/(?:[a-z0-9-]+\.)*hdslb\.com\//i,
+        COVER_MAX_URL_LENGTH: 400,
+        // 批量补齐的节流参数：实测并发 2、间隔 350ms 连打 6 次无风控。
+        COVER_BATCH_CONCURRENCY: 2,
+        COVER_BATCH_INTERVAL: 350,
+        // 连续失败到这个数就判定被限流，立刻停并提示稍后再试。
+        COVER_BATCH_MAX_FAIL: 5,
     };
 
     const COLOR_THEMES = {

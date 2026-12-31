@@ -1,0 +1,304 @@
+    // ── 封面服务（5.16.0）──
+    // 【模块 M38 · 采集层：封面链接的获取与批量补齐】
+    //
+    // 只处理"链接"，不碰图片本体。职责有三块：
+    //   1. 按记录键拼出对应的官方接口，拿到封面地址；
+    //   2. 把地址写回正确的存储位置（分 P / 分集要落进容器里的那个 part）；
+    //   3. 批量补齐时的排队、限速、失败短路。
+    //
+    // 为什么不用 wbi 签名：实测 x/web-interface/view、pgc/view/web/season、
+    // live Room/get_info 三个接口都能直接调，加签名只会多一层失败可能。
+    const CoverService = {
+        // 本会话内已经确认拿不到封面的键。放在内存里不落盘：
+        // 下次打开浏览器值得再试一次，但没有必要在同一次浏览里反复打接口。
+        _failed: new Set(),
+        _lastError: new Map(),
+        // 失败分类：'gone' 表示这条本来就没有封面（已删视频、接口无封面、记录找不到），
+        // 不该算进"连续失败"，否则几条死记录就能把整批补齐打断。
+        // 'throttled' 表示网络异常、412/403/429 这类可疑限流，才累计。
+        _lastKind: new Map(),
+        _inflight: new Map(),
+        _aborted: false,
+        // 批量补齐进行中的标记：这期间不接列表渲染的自动补，避免刷新与排队互相触发。
+        _batching: false,
+
+        // 记录键 → 官方接口。不认识的键返回空串，调用方直接跳过。
+        endpointOf(key) {
+            const raw = String(key || '').trim();
+            if (!raw) return '';
+            if (/^BV[0-9A-Za-z]+(?:\?p=\d+)?$/.test(raw)) {
+                // 多 P 视频的每一 P 共用视频主封面，所以接口只认 BV 本身。
+                const bv = raw.split('?')[0];
+                return `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bv)}`;
+            }
+            const ep = raw.match(/^ep(\d+)$/i);
+            if (ep) return `https://api.bilibili.com/pgc/view/web/season?ep_id=${ep[1]}`;
+            const ss = raw.match(/^ss(\d+)$/i);
+            if (ss) return `https://api.bilibili.com/pgc/view/web/season?season_id=${ss[1]}`;
+            const live = raw.match(/^live(\d+)$/i);
+            if (live) return `https://api.live.bilibili.com/room/v1/Room/get_info?room_id=${live[1]}`;
+            return '';
+        },
+
+        // 三个接口的封面字段位置各不相同，统一在这里挑。
+        pickFromJson(json) {
+            if (!json || Number(json.code) !== 0) return '';
+            const data = json.data && typeof json.data === 'object' ? json.data : {};
+            const result = json.result && typeof json.result === 'object' ? json.result : {};
+            return data.pic || result.cover || data.user_cover || data.keyframe || '';
+        },
+
+        // 请求一次封面地址。失败抛异常，由上层决定要不要算"这个键没戏"。
+        async fetchCover(key) {
+            const url = this.endpointOf(key);
+            if (!url) return '';
+            const response = await fetch(url, { credentials: 'include', cache: 'no-store' });
+            if (!response.ok) {
+                const error = new Error(`HTTP ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            return normalizeCoverUrl(this.pickFromJson(await response.json()));
+        },
+
+        // 找出这条记录真实存放的存储键。
+        // 分 P（BV?p=N）实际存在 BV 容器里，分集（epN）实际存在 ss 容器里，
+        // 直接拿记录键去写会读不到原记录、还会凭空造一条同名扁平记录。
+        // 键枚举走 StorageRouter 而不是 GM_listValues：DB 主存模式下记录不在 GM 里，
+        // 只查 GM 会把所有记录都判成"不存在"，表现就是补齐永远失败。
+        storageKeysOf(key) {
+            const list = [];
+            const push = value => {
+                const text = String(value || '').trim();
+                if (text && !list.includes(text)) list.push(text);
+            };
+            push(key);
+            push(RecordKey.getGroupKey(key));
+            if (RecordKey.isEpisodeKey(key)) {
+                // 容器键不依赖当前页面能不能读到 ep 链接：直接在所有季容器里按 parts 的 epKey 反查。
+                const epKey = String(key).toLowerCase();
+                try {
+                    const seasonKeys = StorageRouter.listValues().filter(name => RecordKey.isSeasonKey(name));
+                    for (const seasonKey of seasonKeys) {
+                        const container = StorageRouter.getValue(seasonKey, null);
+                        const parts = Array.isArray(container?.parts) ? container.parts : [];
+                        if (parts.some(part => String(part?.epKey || part?.bv || '').toLowerCase() === epKey)) {
+                            push(String(seasonKey).toLowerCase());
+                            break;
+                        }
+                    }
+                } catch (_) { /* 存储没就绪时按只有自身键处理，批量补齐会再试 */ }
+            }
+            return list;
+        },
+
+        // 判断某条记录当前能不能读到（热层 GM 或 DB 主存缓存都算）。
+        hasRecord(storageKey) {
+            try {
+                const value = StorageRouter.getValue(storageKey, null);
+                return !!value && typeof value === 'object';
+            } catch (_) {
+                return false;
+            }
+        },
+
+        // 把封面贴进一条记录的副本里；没有可改的地方返回 null。
+        // 分 P 记录要 bv 与 p 同时对得上，否则会把封面写到同一视频的别的 P 上。
+        _patchCover(raw, next, target, bvOnly, targetP) {
+            if (!raw || typeof raw !== 'object') return null;
+            if (Array.isArray(raw.parts)) {
+                let hitPart = false;
+                const parts = raw.parts.map(part => {
+                    if (!part || typeof part !== 'object' || part.pic) return part;
+                    const ident = String(part.epKey || part.bv || part.key || '').toLowerCase();
+                    const hit = ident === target || (targetP > 0 && ident === bvOnly && Number(part.p) === targetP);
+                    if (!hit) return part;
+                    hitPart = true;
+                    return { ...part, pic: next };
+                });
+                if (hitPart) return { ...raw, parts };
+                // 分集没命中（比如键就是容器键本身）——写到容器级兜底。
+                return raw.pic ? null : { ...raw, pic: next };
+            }
+            return raw.pic ? null : { ...raw, pic: next };
+        },
+
+        // 把封面写回热层记录（GM 或 DB 主存）。已经有封面的不动，避免每次渲染都重写一遍。
+        async writeCover(key, cover) {
+            const next = normalizeCoverUrl(cover);
+            if (!next) return false;
+            const target = String(key || '').toLowerCase();
+            const bvOnly = target.split('?')[0];
+            const pMatch = target.match(/[?&]p=(\d+)/);
+            const targetP = pMatch ? Number(pMatch[1]) : 0;
+            for (const storageKey of this.storageKeysOf(key)) {
+                if (!this.hasRecord(storageKey)) continue;
+                let changed = false;
+                await RecordStore.updateCommitted(storageKey, raw => {
+                    const patched = this._patchCover(raw, next, target, bvOnly, targetP);
+                    if (!patched) return raw;
+                    changed = true;
+                    return patched;
+                });
+                if (changed) return true;
+            }
+            return false;
+        },
+
+        // 归档进冷库的记录不在热层，走这条路：按冷库 id 逐库合并更新。
+        // silent 默认开着：补封面是批量任务，不能让每条写入都触发一次整表刷新。
+        async writeCoverToCold(coldIds, key, cover, { silent = true } = {}) {
+            const list = Array.isArray(coldIds) ? coldIds.filter(Boolean) : [];
+            if (!list.length) return false;
+            const next = normalizeCoverUrl(cover);
+            if (!next) return false;
+            const target = String(key || '').toLowerCase();
+            const bvOnly = target.split('?')[0];
+            const pMatch = target.match(/[?&]p=(\d+)/);
+            const targetP = pMatch ? Number(pMatch[1]) : 0;
+            let changed = false;
+            try {
+                await ColdArchiveStore.updateMergedRecord(list, key, data => {
+                    const patched = this._patchCover(data, next, target, bvOnly, targetP);
+                    if (!patched) return data;
+                    changed = true;
+                    return patched;
+                }, { silent });
+            } catch (_) {
+                return false;
+            }
+            return changed;
+        },
+
+        // 记一条"这个键彻底没戏"，并把原因留到面板上，用户能看出是接口拒绝还是记录找不到。
+        _giveUp(id, reason, kind = 'unknown') {
+            this._failed.add(id);
+            this._lastKind.set(id, kind);
+            if (reason) this._lastError.set(id, String(reason).slice(0, 80));
+            return false;
+        },
+
+        // 补一条。同一键并发调用会共享同一个请求，不会打两次接口。
+        // coldIds 是这条记录所在冷库的 id 列表，热层找不到时用它兜底。
+        fillOne(key, coldIds = []) {
+            const id = String(key || '').trim();
+            if (!id || this._failed.has(id)) return Promise.resolve(false);
+            if (this._inflight.has(id)) return this._inflight.get(id);
+            const task = (async () => {
+                try {
+                    const cover = await this.fetchCover(id);
+                    if (!cover) return this._giveUp(id, '接口未返回封面', 'gone');
+                    let ok = await this.writeCover(id, cover);
+                    if (!ok) ok = await this.writeCoverToCold(coldIds, id, cover);
+                    if (ok) {
+                        this._lastError.delete(id);
+                        this._lastKind.delete(id);
+                        return true;
+                    }
+                    return this._giveUp(id, '记录不在热层也没有可用的冷库副本', 'gone');
+                } catch (error) {
+                    const status = Number(error?.status) || 0;
+                    // 412 / 403 / 429 与纯网络异常都按可疑限流处理；其余 4xx 视为这条没有封面。
+                    const throttled = !status || status === 412 || status === 403 || status === 429 || status >= 500;
+                    const reason = String(error?.message || error || '请求失败');
+                    if (devModeCached()) {
+                        try { console.debug(`${TAG} [封面] 取不到 ${id}：`, reason); } catch (_) {}
+                    }
+                    return this._giveUp(id, reason, throttled ? 'throttled' : 'gone');
+                } finally {
+                    this._inflight.delete(id);
+                }
+            })();
+            this._inflight.set(id, task);
+            return task;
+        },
+
+        // 列表渲染时按需补：一次最多补 limit 条，且不阻塞渲染。
+        // 失败了会被 _failed 记住，不会每次展开列表都重打一次。
+        // 入参兼容两种形态：记录键字符串，或 { key, coldIds } 对象（冷库条目要用后者）。
+        backfillFromList(entries, limit = 6) {
+            if (!CONFIG.COVER_RECORD || !CONFIG.COVER_SHOW) return [];
+            // 批量补齐进行中时不接列表渲染的自动补：写库会触发刷新，刷新又渲染、渲染又排队，
+            // 两者叠在一起就是"一直跳"的自激循环。
+            if (this._batching) return [];
+            const pending = (Array.isArray(entries) ? entries : [])
+                .map(entry => (entry && typeof entry === 'object'
+                    ? { key: String(entry.key || '').trim(), coldIds: entry.coldIds || entry._coldDatabaseIds || [] }
+                    : { key: String(entry || '').trim(), coldIds: [] }))
+                .filter(item => item.key && !this._failed.has(item.key))
+                .slice(0, Math.max(0, limit));
+            pending.forEach(item => { this.fillOne(item.key, item.coldIds); });
+            return pending.map(item => item.key);
+        },
+
+        // 批量补齐。keys 是用户在面板里勾选的键；中途可 abort()。
+        async fillMany(keys, { onProgress = null, coldIdsOf = null } = {}) {
+            const list = [...new Set((Array.isArray(keys) ? keys : [])
+                .map(key => String(key || '').trim())
+                .filter(Boolean))];
+            this._aborted = false;
+            this._batching = true;
+            const total = list.length;
+            let done = 0, filled = 0, failed = 0, consecutiveFail = 0;
+            const filledKeys = [];
+            const gap = Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0);
+            const width = Math.max(1, Math.min(4, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
+            const report = () => {
+                try {
+                    onProgress?.({
+                        done, total, filled, failed, stopped: this._aborted,
+                        // 最近三条失败原因，用来判断是限流、没这条记录还是接口改结构
+                        reasons: [...this._lastError.values()].slice(-3)
+                    });
+                } catch (_) {}
+            };
+            report();
+
+            const queue = list.slice();
+            const worker = async () => {
+                while (queue.length && !this._aborted) {
+                    const key = queue.shift();
+                    let ok = false;
+                    try {
+                        ok = await this.fillOne(key, typeof coldIdsOf === 'function' ? (coldIdsOf(key) || []) : []);
+                    } catch (_) {
+                        ok = false;
+                    }
+                    done += 1;
+                    if (ok) { filled += 1; filledKeys.push(key); consecutiveFail = 0; } else {
+                        failed += 1;
+                        // 只有可疑限流才累计连续失败；"这条本来没封面"不该打断整批。
+                        if (this._lastKind.get(key) !== 'gone') consecutiveFail += 1;
+                    }
+                    report();
+                    // 连续失败多半是被限流（412 / 频繁请求），立刻停，别把账号拖进去。
+                    if (consecutiveFail >= CONFIG.COVER_BATCH_MAX_FAIL) {
+                        this._aborted = true;
+                        break;
+                    }
+                    if (queue.length && !this._aborted && gap) {
+                        await new Promise(resolve => setTimeout(resolve, gap));
+                    }
+                }
+            };
+            try {
+                await Promise.all(Array.from({ length: width }, () => worker()));
+            } finally {
+                this._batching = false;
+            }
+            report();
+            return { total, done, filled, failed, stopped: this._aborted, filledKeys, reasons: [...this._lastError.values()].slice(-3) };
+        },
+
+        abort() {
+            this._aborted = true;
+        },
+
+        // 用户在设置里重新打开开关时，清掉失败记忆，允许再试一次。
+        resetFailures() {
+            this._failed.clear();
+            this._lastError.clear();
+            this._lastKind.clear();
+        },
+    };
+

@@ -52,6 +52,16 @@
                     const title = titleEl?.getAttribute('title') || titleEl?.textContent?.trim() || null;
                     const authorName = ident.type === 'bangumi' ? '' : CardDom.extractAuthorFromCard(row);
 
+                    // 封面（5.16.0）：官方历史卡片本来就带封面图，顺手取下来，不必再请求接口。
+                    // 读不到就是空串，写入时不会给记录加这个字段。
+                    let pic = '';
+                    if (CONFIG.COVER_RECORD) {
+                        try {
+                            const coverImg = card.querySelector('.bili-cover-card__image img, .bili-video-card__image img, img');
+                            if (coverImg) pic = normalizeCoverUrl(coverImg.currentSrc || coverImg.src);
+                        } catch (_) { /* 卡片结构异常时留空 */ }
+                    }
+
                     let progress = '0%';
                     if (progressEl) {
                         const style = progressEl.getAttribute('style') || '';
@@ -89,7 +99,7 @@
                     }
 
                     const dateText = dateEl?.textContent?.trim() || '';
-                    return { ident, title, mediaTags, subtitle, mediaType, progress, posSec, dateText, authorName, seasonId };
+                    return { ident, title, mediaTags, subtitle, mediaType, progress, posSec, dateText, authorName, seasonId, pic };
                 } catch (e) {
                     console.warn(TAG, 'extractCardData 单卡失败：', e);
                     return null;
@@ -221,7 +231,7 @@
             for (const data of cardDataList) {
                 let bvid = data.ident.key;
                 try {
-                    const { ident, title, mediaTags, subtitle, mediaType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId } = data;
+                    const { ident, title, mediaTags, subtitle, mediaType, progress: rawProgress, posSec, dateText, authorName, seasonId: detectedSeasonId, pic: cardPic } = data;
                     const progress = clampProgressText(rawProgress);
                     const key = ident.key;
                     bvid = key;
@@ -271,6 +281,7 @@
                         }
                         const seasonRecord = {
                             title: title || seasonAgg.container.title || '',
+                            ...(cardPic && !seasonAgg.container.pic ? { pic: cardPic } : {}),
                             lastTs: officialTs,
                             lastProgress: progress,
                             watchCount: 1,
@@ -340,7 +351,8 @@
                             mediaType: mediaType || '视频',
                             mediaSubtitle: subtitle,
                             mediaTags,
-                            schemaVersion: 2
+                            schemaVersion: 2,
+                            ...(cardPic ? { pic: cardPic } : {})
                         }, ident.type === 'bangumi' && RecordKey.isEpisodeKey(ident.key) && seasonId
                             ? { episodeKey: ident.key, seasonKey: `ss${seasonId}`, seasonId, partTitle: title || '' }
                             : {});
@@ -477,6 +489,8 @@
 
                         // 写入前统一走一次去重，防止历史遗留的重复快照继续存在
                         localRecord.snapshots = RecordNormalizer.keepSnapshotsWithinLimit(localRecord.snapshots);
+                        // 封面：只在还没有封面时补，避免每次同步都判定成“元数据变化”而白写一次盘。
+                        if (cardPic && !localRecord.pic) localRecord.pic = cardPic;
 
                         const writeSucceeded = await RecordStore.upsertRecordCommitted(key, localRecord, ident.type === 'bangumi' && RecordKey.isEpisodeKey(ident.key) && seasonId
                             ? { episodeKey: ident.key, seasonKey: `ss${seasonId}`, seasonId, partTitle: title || '' }

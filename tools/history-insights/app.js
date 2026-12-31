@@ -429,6 +429,29 @@ function toggleCreator(name) {
 }
 
 /* ---------------------------------------------------------------- 番剧 / 电视剧 */
+/* ---------------------------------------------------------------- 封面缩略图 */
+
+// 封面缩略图（5.16.0）。脚本只存链接，报告端按需换成小图，不把原图整张拉下来。
+// 只认 hdslb.com：别的主机名一律不画，避免混进奇怪的远程地址。
+// 图挂了就摘掉节点、去掉 has-cover，排版完全回到原来的样子，不留空框。
+function coverThumb(url, width = 480) {
+  const text = String(url || '').trim();
+  if (!/^https?:\/\/(?:[a-z0-9-]+\.)*hdslb\.com\//i.test(text)) return null;
+  const base = text.split('@')[0];
+  const height = Math.max(1, Math.round(width * 9 / 16));
+  const img = document.createElement('img');
+  img.className = 'cover-thumb';
+  img.alt = '';
+  img.decoding = 'async';
+  img.src = `${base}@${width}w_${height}h_1c.webp`;
+  img.addEventListener('error', () => {
+    const host = img.parentElement;
+    img.remove();
+    host?.classList.remove('has-cover');
+  });
+  return img;
+}
+
 function renderSeries(result) {
   const items = Array.isArray(result.series) ? result.series : [];
   ui.seriesGrid.replaceChildren();
@@ -485,6 +508,8 @@ function renderSeries(result) {
     value.append(total, label);
 
     card.append(head, meta, bar, value);
+    const cover = coverThumb(item.pic, 320);
+    if (cover) { card.classList.add('has-cover'); card.prepend(cover); }
     card.addEventListener('click', () => toggleSeries(item.name));
     ui.seriesGrid.append(card);
   });
@@ -571,6 +596,8 @@ function renderRecords(items) {
     meta.append(snapCount);
 
     row.append(head, meta);
+    const cover = coverThumb(item.pic, 480);
+    if (cover) { row.classList.add('has-cover'); row.prepend(cover); }
 
     if (item.snapshots.length) {
       const toggle = document.createElement('button');

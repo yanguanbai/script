@@ -662,10 +662,12 @@
                 return changed;
             } finally { db.close(); }
         },
-        async updateMergedRecord(ids, key, update) {
+        // silent：批量任务（如补齐封面）逐条写入时不要每写一条就刷新列表，
+        // 否则几百条下来页面一直在重渲染，滚动位置也会来回跳。调用方负责最后刷新一次。
+        async updateMergedRecord(ids, key, update, { silent = false } = {}) {
             return StorageOperations.run([key], async () => {
                 try { return await this._updateMergedRecord(ids, key, update); }
-                finally { refreshOpenHistoryLists(true); }
+                finally { if (!silent) refreshOpenHistoryLists(true); }
             });
         },
         async _updateMergedRecord(ids, key, update) {

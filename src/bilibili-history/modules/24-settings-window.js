@@ -108,6 +108,7 @@
                             <button type="button" data-nav="bvh-group-panel-size">面板尺寸</button>
                             <button type="button" data-nav="bvh-group-dedup">观看去重</button>
                             <button type="button" data-nav="bvh-group-retain">记录与保留</button>
+                        <button type="button" data-nav="bvh-group-cover">视频封面</button>
                             <button type="button" data-nav="bvh-group-cold">冷库与存储</button>
                             <button type="button" data-nav="bvh-group-transfer">数据导入导出</button>
                             <button type="button" data-nav="bvh-group-maint">维护工具</button>
@@ -186,6 +187,15 @@
                             <label class="bvh-setting-row"><span>自动获取来源占比 <b id="bvh-setting-quota-value"></b><small title="player 至少占展示名额的该比例；剩余名额从 player 与 official 的未选候选中按观看时间排序补齐。0% 不会排除较新的 player 快照。建议值：0%。">ⓘ</small></span><input id="bvh-setting-quota" type="range" min="0" max="100" step="5"></label>
                             <label class="bvh-setting-row"><span>短观看阈值 <b id="bvh-setting-short-value"></b><small title="播放位置严格小于该秒数的记录会被视为短观看，按下面的保留天数清理。建议值：5 秒。">ⓘ</small></span><input id="bvh-setting-short" type="range" min="0" max="120" step="1"></label>
                             <label class="bvh-setting-row"><span>短观看保留天数 <b id="bvh-setting-retention-value"></b><small title="短观看记录保留多久；0 表示立即符合清理条件。建议值：7 天。">ⓘ</small></span><input id="bvh-setting-retention" type="range" min="0" max="365" step="1"></label>
+                        </div>
+                        <div class="bvh-setting-group" id="bvh-group-cover"><h4>视频封面</h4>
+                            <p class="bvh-setting-note">这一组管理观看记录的封面缩略图。记录里只保存封面地址、不保存图片本体：每条约 100 字节，一万条约 1 MB。缩略图在列表渲染时从 B 站图床按需加载，比例固定 16:9、尺寸随条目高度自适应；地址失效或加载失败时该条目自动回到纯文字排版，不留占位。采集需要在联网状态下打开对应的视频页、番剧页、直播页或官方历史页。</p>
+                            <label class="bvh-setting-row"><span>记录封面 <small title="在视频播放页、番剧页、直播页与官方历史卡片上采集封面地址并写入对应记录。关闭后停止新增采集，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-record><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                            <label class="bvh-setting-row"><span>显示封面 <small title="在历史列表与分组标题中渲染封面缩略图。关闭后只停用渲染，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-show><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                            <div class="bvh-cold-management">
+                                <button type="button" data-cover-fill>补齐封面…</button>
+                            </div>
+                            <p class="bvh-setting-note" data-cover-status>补齐封面用于处理开启采集之前留下的记录：面板先列出所有缺封面的条目，可逐条勾选；请求按并发 2、间隔 350ms 限速执行，连续失败达到阈值自动中止。开关改动后需点“保存设置”生效。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-cold"><h4>冷库与存储</h4>
                             <p class="bvh-setting-note bvh-primary-note" data-primary-note hidden></p>
@@ -399,6 +409,8 @@
                 CONFIG.COLD_ARCHIVE_INTERVAL_DAY = Math.max(1, Math.min(90, get('bvh-setting-cold-interval')));
                 CONFIG.COLD_ARCHIVE_ENABLED = overlay.querySelector('[data-cold-auto]')?.checked === true;
                 CONFIG.COLD_SEARCH_AUTO = overlay.querySelector('[data-cold-search-auto]')?.checked === true;
+                CONFIG.COVER_RECORD = overlay.querySelector('[data-cover-record]')?.checked === true;
+                CONFIG.COVER_SHOW = overlay.querySelector('[data-cover-show]')?.checked === true;
                 // 延迟删除必须晚于归档年龄，否则等于回到“归档即删”。
                 CONFIG.COLD_HOT_RETAIN_DAY = Math.max(CONFIG.COLD_ARCHIVE_AGE_DAY, Math.max(0, Math.min(365, Math.round(get('bvh-setting-hot-retain')))));
                 CONFIG.UI_FONT_SIZE = Number(overlay.querySelector('#bvh-setting-font-size').value);
@@ -431,6 +443,9 @@
                     hotRetainDays: CONFIG.COLD_HOT_RETAIN_DAY,
                     updatedAt: now
                 });
+                GM_setValue(COVER_SETTINGS_KEY, { record: CONFIG.COVER_RECORD, show: CONFIG.COVER_SHOW, updatedAt: now });
+                // 开关状态变了就清掉"这个键取不到封面"的记忆，允许重新试一次。
+                CoverService.resetFailures();
                 if (HistoryViewIndex._index) HistoryViewIndex._rebuild(HistoryViewIndex._index.itemsByKey, true);
                 updateCleanupButtonLabels();
                 refreshOpenHistoryLists();
@@ -609,6 +624,11 @@
         if (coldEnabledControl) coldEnabledControl.checked = CONFIG.COLD_ARCHIVE_ENABLED;
         const coldSearchAutoControl = overlay.querySelector('[data-cold-search-auto]');
         if (coldSearchAutoControl) coldSearchAutoControl.checked = CONFIG.COLD_SEARCH_AUTO;
+        // 封面开关（5.16.0）回填当前状态；没存过就是关。
+        const coverRecordControl = overlay.querySelector('[data-cover-record]');
+        if (coverRecordControl) coverRecordControl.checked = CONFIG.COVER_RECORD === true;
+        const coverShowControl = overlay.querySelector('[data-cover-show]');
+        if (coverShowControl) coverShowControl.checked = CONFIG.COVER_SHOW === true;
         const refreshColdDatabaseInfo = async (afterOperation = false) => {
             const button = overlay.querySelector('[data-cold-refresh]');
             const list = overlay.querySelector('[data-cold-databases]');
@@ -1832,6 +1852,167 @@
         renderDirState();
         renderErrorLog();
         refreshColdDatabaseInfo();
+        // 封面（5.16.0）：开关提示 + 补齐入口。
+        bindCoverToggles(overlay);
+        SettingsOperations.bind(overlay.querySelector('[data-cover-fill]'), 'click', () => openCoverFillPanel(overlay));
+    }
+
+    // 封面开关的状态说明：说明开启后的实际行为与代价，而不是只报“已开启”。
+    function bindCoverToggles(overlay) {
+        const status = overlay.querySelector('[data-cover-status]');
+        const say = text => { if (status) status.textContent = text; };
+        const record = overlay.querySelector('[data-cover-record]');
+        record?.addEventListener('change', () => {
+            say(record.checked
+                ? '采集将启用：在视频页、番剧页、直播页与官方历史卡片上取封面地址写入记录，需要联网；占用约每条 100 字节。点“保存设置”后生效。'
+                : '采集将停用：不再新增封面地址，已采集的地址与显示开关不受影响。点“保存设置”后生效。');
+        });
+        const show = overlay.querySelector('[data-cover-show]');
+        show?.addEventListener('change', () => {
+            say(show.checked
+                ? '显示将启用：历史列表与分组标题按 16:9 渲染缩略图，尺寸随条目高度自适应；加载失败自动回到纯文字。点“保存设置”后生效。'
+                : '显示将停用：列表恢复纯文字排版，已采集的封面地址保留。点“保存设置”后生效。');
+        });
+    }
+
+    // 补齐封面面板（5.16.0）。
+    // 先列清单再执行的原因：每条记录对应一次接口请求，几千条连续请求会触发图床限流。
+    // 先把候选列出来由用户取舍（已删除视频、不关心的条目可以勾掉），再按限速参数成批执行。
+    function openCoverFillPanel() {
+        const index = HistoryViewIndex._index;
+        if (!index || !HistoryViewIndex._ready) {
+            alert('索引还没准备好。先打开一次历史记录页、等列表加载完，再回来补齐。');
+            return;
+        }
+        const itemsByKey = index.itemsByKey || {};
+        const missing = Object.keys(itemsByKey)
+            .filter(key => {
+                const item = itemsByKey[key];
+                return item && !item.pic && CoverService.endpointOf(key);
+            })
+            .map(key => ({
+                key,
+                title: itemsByKey[key].title || '无标题',
+                lastTs: Number(itemsByKey[key].lastTs) || 0,
+                coldIds: itemsByKey[key]._coldDatabaseIds || (itemsByKey[key]._coldDatabaseId ? [itemsByKey[key]._coldDatabaseId] : [])
+            }))
+            .sort((a, b) => b.lastTs - a.lastTs);
+
+        if (!missing.length) {
+            alert('没有需要补齐的记录了。');
+            return;
+        }
+
+        const mask = document.createElement('div');
+        mask.className = 'bvh-cover-fill-mask';
+        const panel = document.createElement('div');
+        panel.className = 'bvh-cover-fill-panel';
+        panel.innerHTML = `
+            <div class="bvh-cover-fill-head">
+                <span>补齐封面</span>
+                <button type="button" data-close aria-label="关闭">✕</button>
+            </div>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。</p>
+            <div class="bvh-cover-fill-actions">
+                <button type="button" data-all>全选</button>
+                <button type="button" data-none>全不选</button>
+                <span class="bvh-cover-fill-picked" data-picked></span>
+                <button type="button" data-start>开始补齐</button>
+                <button type="button" data-stop hidden>停止</button>
+            </div>
+            <div class="bvh-cover-fill-progress" data-progress hidden></div>
+            <ul class="bvh-cover-fill-list" data-list></ul>
+        `;
+
+        const listDom = panel.querySelector('[data-list]');
+        const pickedLabel = panel.querySelector('[data-picked]');
+        const progressDom = panel.querySelector('[data-progress]');
+        const startBtn = panel.querySelector('[data-start]');
+        const stopBtn = panel.querySelector('[data-stop]');
+        const picked = new Set(missing.map(entry => entry.key));
+        const coldIdsByKey = new Map(missing.map(entry => [entry.key, entry.coldIds]));
+        const syncPicked = () => {
+            if (pickedLabel) pickedLabel.textContent = `已选 ${picked.size} / ${missing.length}`;
+        };
+
+        missing.forEach(({ key, title }) => {
+            const li = document.createElement('li');
+            const label = document.createElement('label');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = true;
+            box.value = key;
+            box.addEventListener('change', () => {
+                if (box.checked) picked.add(key); else picked.delete(key);
+                syncPicked();
+            });
+            const keySpan = document.createElement('span');
+            keySpan.className = 'bvh-cover-fill-key';
+            keySpan.textContent = key;
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'bvh-cover-fill-title';
+            titleSpan.textContent = title;
+            label.append(box, keySpan, titleSpan);
+            li.appendChild(label);
+            listDom.appendChild(li);
+        });
+        syncPicked();
+
+        const close = () => mask.remove();
+        panel.querySelector('[data-close]')?.addEventListener('click', close);
+        mask.addEventListener('click', event => { if (event.target === mask) close(); });
+        panel.querySelector('[data-all]')?.addEventListener('click', () => {
+            picked.clear();
+            missing.forEach(entry => picked.add(entry.key));
+            listDom.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = true; });
+            syncPicked();
+        });
+        panel.querySelector('[data-none]')?.addEventListener('click', () => {
+            picked.clear();
+            listDom.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = false; });
+            syncPicked();
+        });
+        stopBtn?.addEventListener('click', () => { CoverService.abort(); });
+
+        startBtn?.addEventListener('click', async () => {
+            const keys = [...picked];
+            if (!keys.length) { alert('一条都没选，没法补。'); return; }
+            startBtn.disabled = true;
+            startBtn.textContent = '补齐中…';
+            stopBtn.hidden = false;
+            progressDom.hidden = false;
+            const result = await CoverService.fillMany(keys, {
+                coldIdsOf: key => coldIdsByKey.get(key) || [],
+                onProgress: ({ done, total, filled, failed, stopped, reasons }) => {
+                    const why = Array.isArray(reasons) && reasons.length ? ` · 最近原因：${reasons.join('、')}` : '';
+                    progressDom.textContent = `${done} / ${total} · 成功 ${filled} · 失败 ${failed}`
+                        + (stopped ? ' · 已停止（连续失败达到阈值，疑似限流，稍后重试）' : '') + why;
+                }
+            });
+            startBtn.disabled = false;
+            startBtn.textContent = '再补一次';
+            stopBtn.hidden = true;
+            progressDom.textContent = `完成：成功 ${result.filled} 条，失败 ${result.failed} 条，共 ${result.total} 条。`
+                + (result.stopped ? '（中途因连续失败停止）' : '')
+                + (Array.isArray(result.reasons) && result.reasons.length ? ` 最近原因：${result.reasons.join('、')}` : '');
+            try { refreshOpenHistoryLists(); } catch (_) { /* 列表没打开时忽略 */ }
+            // 已经补到的条目当场划掉；索引可能还没刷新，所以以本次写入成功的键为准。
+            const doneKeys = new Set(Array.isArray(result.filledKeys) ? result.filledKeys : []);
+            listDom.querySelectorAll('li').forEach(li => {
+                const box = li.querySelector('input[type="checkbox"]');
+                const key = box?.value;
+                if (key && doneKeys.has(key)) {
+                    box.checked = false;
+                    box.disabled = true;
+                    li.classList.add('is-done');
+                    picked.delete(key);
+                }
+            });
+            syncPicked();
+        });
+
+        mask.appendChild(panel);
+        document.body.appendChild(mask);
     }
 
     // 启动时检查本地记录格式，只在归一化结果确有变化时写回。

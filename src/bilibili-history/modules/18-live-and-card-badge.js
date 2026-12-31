@@ -42,6 +42,12 @@
                 source: 'player'
             });
             record.snapshots = RecordNormalizer.keepSnapshotsWithinLimit(record.snapshots);
+            // 封面（5.16.0）：直播页没有 og:image，靠 PageData 里的 .room-cover 兜底；
+            // 拿不到就留空，等用户点“补齐封面”时走 room_id 接口补。
+            if (CONFIG.COVER_RECORD && !record.pic) {
+                const cover = PageData.resolveCoverUrl();
+                if (cover) record.pic = cover;
+            }
             RecordStore.set(key, record);
         };
 

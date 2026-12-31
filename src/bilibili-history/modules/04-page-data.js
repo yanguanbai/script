@@ -1,4 +1,33 @@
     const PageData = {
+        // 当前播放页的封面地址（5.16.0）。只在“记录封面”开启时调用。
+        //
+        // 主来源是 og:image：普通视频页和番剧页都有，而且指向的正是当前这一集/这个视频的封面，
+        // 不会像列表页那样指向别人。实测普通视频给 @1200w_630h、番剧给原图，
+        // 统一交给 normalizeCoverUrl 剥掉后缀换小图。
+        // 直播页没有 og:image，退回 DOM 里的封面图；实在拿不到就留空，后面由批量补齐兜。
+        resolveCoverUrl() {
+            const candidates = [];
+            try {
+                const og = document.querySelector('meta[property="og:image"]');
+                if (og) candidates.push(og.getAttribute('content'));
+            } catch (_) { /* 页面结构异常时忽略 */ }
+            try {
+                const s = window.__INITIAL_STATE__;
+                candidates.push(s?.videoData?.pic, s?.epInfo?.cover, s?.seasonInfo?.cover);
+            } catch (_) { /* 没有 SSR 数据时忽略 */ }
+            try {
+                const img = document.querySelector(
+                    '.bpx-player-video-poster img, .room-cover img, .live-room-cover img, .bili-video-card__image img'
+                );
+                if (img) candidates.push(img.currentSrc || img.src);
+            } catch (_) { /* 选择器失效时忽略 */ }
+            for (const value of candidates) {
+                const cover = normalizeCoverUrl(value);
+                if (cover) return cover;
+            }
+            return '';
+        },
+
         // DOM/SSR 无法精确确认当前 ep 所属季时，按 ep_id 查询官方剧集接口。
         // 缓存以 ep ID 为键，避免 SPA 切集时把上一集的 seasonId 套到当前集。
         _episodeSeasonIdCache: new Map(),

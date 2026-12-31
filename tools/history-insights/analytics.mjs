@@ -132,6 +132,9 @@ function normalizeRecord(raw, key, parent = {}) {
     count: number(first(record, ['watchCount', 'watch_count', 'viewCount', 'playCount', 'views', 'count'], 0)),
     lastTs: Math.max(lastTs, ...normalizedSnapshots.map(snapshot => snapshot.ts)),
     lastProgress: String(first(record, ['lastProgress', 'last_progress', 'progress'], '0%')),
+    // 封面（5.16.0）：脚本只存链接。分集自己的封面优先，没有就用容器的。
+    // 老备份没有这个字段，取到空串；渲染端据此不画图，布局与以前一致。
+    pic: String(first(record, ['pic', 'cover'], first(parent, ['pic', 'cover'], ''))),
     snapshots: normalizedSnapshots
   };
 }
@@ -383,9 +386,11 @@ export function analyze(records, start = 0, end = Infinity) {
     const kind = SERIES_TYPES.has(record.mediaType) ? 'series' : 'collection';
     let row = seriesRows.get(record.series);
     if (!row) {
-      row = { name: record.series, kind, type: record.mediaType, parts: 0, partTotal: 0, watches: 0, lastTs: 0, topTitle: '' };
+      row = { name: record.series, kind, type: record.mediaType, parts: 0, partTotal: 0, watches: 0, lastTs: 0, topTitle: '', pic: '' };
       seriesRows.set(record.series, row);
     }
+    // 剧集封面取该剧任意一条有图的记录（同剧封面一般一致，取到就用）。
+    if (!row.pic && record.pic) row.pic = record.pic;
     if (kind === 'series' && row.kind !== 'series') { row.kind = 'series'; row.type = record.mediaType; }
     row.parts += 1;
     row.watches += Math.max(0, record.count);
@@ -404,6 +409,7 @@ export function analyze(records, start = 0, end = Infinity) {
     target.partTotal = Math.max(target.partTotal, row.partTotal);
     target.lastTs = Math.max(target.lastTs, row.lastTs);
     if ((row.topCount || 0) > (target.topCount || 0)) { target.topCount = row.topCount; target.topTitle = row.topTitle; }
+    if (!target.pic && row.pic) target.pic = row.pic;
     seriesRows.delete(name);
   }
   const cleaned = [...seriesRows.values()]

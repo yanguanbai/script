@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.9
+// @version      5.16.0
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,8 +27,18 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 5.15.9：源码按功能拆成 modules/，构建生成产物，脚本行为不变。
-//         - 原 15688 行单文件切成 26 个模块（modules/00-head.js … 25-main.js），
+// 5.16.0：观看记录与历史列表支持封面缩略图。
+//         - 封面以链接形式存储：record.pic、容器 pic 与分集 pic 统一规范为 https 的 hdslb 地址
+//           加固定缩略后缀；无值时字段不落盘，读写链路对旧数据保持原样。
+//         - 设置新增「视频封面」分组，含记录封面、显示封面两个独立开关与补齐封面入口；
+//           采集覆盖视频播放页、番剧页、直播页与官方历史卡片，渲染覆盖列表条目、分组标题与分集行。
+//         - 缩略图绝对定位、比例固定 16:9、高度随条目自适应，不参与纵向布局，
+//           列表重渲染与滚动位置恢复不会因封面产生高度漂移。
+//         - 新增 25-cover-service.js：按记录键映射 view / season / Room 三个接口，并发 2、
+//           间隔 350ms、连续失败达到阈值中止；失败键在本次会话内短路，不再重复请求。
+//         - 补齐封面面板按条勾选，写入成功的条目不再列出。
+//         - 观看报告在「最常看的视频」与「追过的番剧与电视剧」两处渲染缩略图。// 5.15.9：源码按功能拆成 modules/，构建生成产物，脚本行为不变。
+//         - 原 15688 行单文件切成模块（modules/00-head.js … 26-main.js），
 //           仍按原顺序拼进同一个 IIFE，作用域与拆分前完全一致；
 //           拆分后产出的脚本与 5.15.8 原文逐字节相同。
 //         - 新增 tools/build-userjs.mjs：拼接模块生成 .user.js，--check 校验产物是否过期。
