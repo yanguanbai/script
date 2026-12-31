@@ -1,0 +1,1078 @@
+    function escapeHtml(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[ch]);
+    }
+
+    const HistoryListRenderer = {
+        _states: new WeakMap(),
+        _storageUpdateScheduled: false,
+        _expandedGroups: new Set(),
+        _groupSortMode: 'watch', // 'watch' = 按观看时间；'collection' = 按合集原始顺序
+
+
+        // 存储统计会遍历并序列化全部 GM 数据，不能放在最近快照首屏的同步路径上。
+        // 延后到首屏绘制之后更新，并用较长缓存窗口避免每次输入搜索都重复扫描。
+        _scheduleStorageLabelUpdate() {
+            const label = document.getElementById('bvh-hp-storage');
+            if (!label || this._storageUpdateScheduled) return;
+            this._storageUpdateScheduled = true;
+            setTimeout(() => {
+                this._storageUpdateScheduled = false;
+                if (!label.isConnected) return;
+                const info = ByteTool.getStorageInfo();
+                label.textContent = `存储：已用 ${info.usedStr} / 剩余 ${info.freeStr}（上限 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}） / 总条数 ${info.recordCount}`;
+            }, 300);
+        },
+        // 开发者模式专用：把整条记录摊成 JSON，改完整条覆盖。只有 DevMode 打开时才会被右键菜单调用。
+        // 读写都走现有通道：热层用 RecordStore/StorageRouter，冷库用多库合并读 + updateMergedRecord 覆盖。
+        async _openDevEditDialog(containerKey, coldDatabaseIds = []) {
+            const key = String(containerKey || '');
+            if (!key) return;
+            const dbIds = [...new Set((Array.isArray(coldDatabaseIds) ? coldDatabaseIds : [coldDatabaseIds]).filter(Boolean))];
+            let data = null;
+            let sourceLabel = '热层';
+            try {
+                if (dbIds.length) {
+                    sourceLabel = `冷库 · ${dbIds.length} 个库合并读取`;
+                    for (const id of dbIds) {
+                        const row = await ColdArchiveStore.getRecord(id, key);
+                        if (row?.data) data = data ? StorageRouter._mergeRecords(key, data, row.data) : row.data;
+                    }
+                } else {
+                    data = StorageRouter.getValue(key, null);
+                    if (!data) {
+                        const episode = RecordKey.isEpisodeKey(key) ? RecordStore.readEpisodeExact(key) : null;
+                        data = episode?.container || null;
+                    }
+                }
+            } catch (error) {
+                alert(`读取本地记录失败：${error.message}`);
+                return;
+            }
+            if (!data) {
+                alert('这条记录已不存在。');
+                refreshOpenHistoryLists();
+                return;
+            }
+            const original = RecordNormalizer.normalize(data) || data;
+            const overlay = document.createElement('div');
+            overlay.id = 'bvh-dev-edit-dialog';
+            overlay.className = 'bvh-record-dialog-overlay';
+            overlay.innerHTML = `
+                <section class="bvh-record-dialog bvh-dev-edit-dialog" role="dialog" aria-modal="true" aria-labelledby="bvh-dev-edit-title">
+                    <div class="bvh-record-dialog-title" id="bvh-dev-edit-title">☠ 开发者 · 写回原始数据</div>
+                    <div class="bvh-record-dialog-desc">${this._escapeHtml(key)}（${this._escapeHtml(sourceLabel)}）。保存会<b>整条覆盖</b>这份记录：不合并、不校验业务含义，仅检查能不能解析成 JSON 与结构类型是否被改掉。</div>
+                    <div class="bvh-dev-edit-note">⚠ 写回前会自动留一份原值（最近 10 份）；改坏了到 设置 → 开发者模式 → 撤销最近一次写回 还原。</div>
+                    <textarea class="bvh-dev-edit-json" spellcheck="false"></textarea>
+                    <div class="bvh-dev-edit-hint" aria-live="polite"></div>
+                    <div class="bvh-record-dialog-actions">
+                        <button type="button" class="bvh-record-dialog-btn" data-action="reset">恢复原值</button>
+                        <button type="button" class="bvh-record-dialog-btn" data-action="cancel">取消</button>
+                        <button type="button" class="bvh-record-dialog-btn is-danger" data-action="save">☠ 保存并覆盖</button>
+                    </div>
+                </section>`;
+            document.body.appendChild(overlay);
+            const textarea = overlay.querySelector('.bvh-dev-edit-json');
+            const hint = overlay.querySelector('.bvh-dev-edit-hint');
+            const renderText = value => { textarea.value = JSON.stringify(value, null, 2); };
+            renderText(original);
+            const closeDialog = () => {
+                overlay.remove();
+                document.removeEventListener('keydown', onEscape, true);
+            };
+            const onEscape = e => { if (e.key === 'Escape') closeDialog(); };
+            overlay.addEventListener('click', e => { if (e.target === overlay) closeDialog(); });
+            overlay.querySelector('[data-action="cancel"]').addEventListener('click', closeDialog);
+            overlay.querySelector('[data-action="reset"]').addEventListener('click', () => {
+                renderText(original);
+                hint.textContent = '已恢复为读取到的原值（尚未保存）。';
+            });
+            overlay.querySelector('[data-action="save"]').addEventListener('click', async () => {
+                let parsed;
+                try {
+                    parsed = JSON.parse(textarea.value);
+                } catch (error) {
+                    hint.textContent = `JSON 解析失败：${error.message}`;
+                    return;
+                }
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    hint.textContent = '顶层必须是一个 JSON 对象。';
+                    return;
+                }
+                if ((parsed.type === 'collection') !== (original.type === 'collection')) {
+                    hint.textContent = '结构类型不能改：合集容器与普通记录不能互相顶替。';
+                    return;
+                }
+                // 键就是这条记录的身份：写回时按打开窗口时的键落盘，所以强制对齐，避免改键后索引对不上。
+                parsed.key = key;
+                // 原值留档先落盘，写回失败也还能撤销。
+                DevMode.pushBackup({ key, coldDatabaseIds: dbIds.slice(), data: JSON.parse(JSON.stringify(original)) });
+                hint.textContent = '正在写回…';
+                try {
+                    if (dbIds.length) {
+                        await ColdArchiveStore.updateMergedRecord(dbIds, key, () => parsed);
+                    } else {
+                        const normalized = RecordNormalizer.normalize(parsed);
+                        if (!normalized) {
+                            hint.textContent = '这个对象不像一条观看记录（缺少可识别字段），已中止。';
+                            return;
+                        }
+                        await RecordStore.setCommitted(key, normalized);
+                    }
+                    closeDialog();
+                    refreshOpenHistoryLists(true);
+                } catch (error) {
+                    hint.textContent = `写回失败：${error.message}`;
+                    reportError('E5004', `开发者写回失败：${key}｜${error?.message || String(error)}`, { where: 'devEdit', silent: true });
+                }
+            });
+            document.addEventListener('keydown', onEscape, true);
+            requestAnimationFrame(() => textarea.focus());
+        },
+
+        // 在查询结果上右键，使用与脚本其他面板一致的粉色玻璃拟态菜单。
+        _bindRecordContextMenu(li, key, collectionContext = null, coldDatabaseId = '', resumeSecond = null) {
+            const coldDatabaseIds = [...new Set((Array.isArray(coldDatabaseId) ? coldDatabaseId : [coldDatabaseId]).filter(Boolean))];
+            li.addEventListener('contextmenu', event => {
+                if (!RecordKey.isRecordKey(key)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                document.getElementById('bvh-record-context-menu')?.remove();
+                document.getElementById('bvh-record-count-dialog')?.remove();
+
+                const menu = document.createElement('div');
+                menu.id = 'bvh-record-context-menu';
+                menu.className = 'bvh-record-context-menu';
+                menu.style.left = `${Math.max(8, Math.min(event.clientX, window.innerWidth - 210))}px`;
+                menu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - 170))}px`;
+
+                const title = document.createElement('div');
+                title.className = 'bvh-record-context-title';
+                title.textContent = '记录操作';
+                menu.appendChild(title);
+
+                const closeMenu = () => {
+                    menu.remove();
+                    document.removeEventListener('pointerdown', closeOutside, true);
+                    document.removeEventListener('keydown', closeEscape, true);
+                };
+                const closeOutside = e => {
+                    if (!menu.contains(e.target)) closeMenu();
+                };
+                const closeEscape = e => { if (e.key === 'Escape') closeMenu(); };
+                const makeButton = (label, action, danger = false) => {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = `bvh-record-context-action${danger ? ' is-danger' : ''}`;
+                    button.textContent = label;
+                    button.addEventListener('click', () => { closeMenu(); action(); });
+                    menu.appendChild(button);
+                };
+                // 默认点击是续播；想从头看就走这一项，免得被强制跳转。
+                if (Number(resumeSecond) > 0) {
+                    makeButton('从头播放', () => {
+                        const url = RecordKey.buildUrl(key);
+                        if (url) window.open(url, '_blank');
+                    });
+                }
+                makeButton('调整观看次数', async () => {
+                    let rec;
+                    if (coldDatabaseIds.length) {
+                        try {
+                            let data = null;
+                            for (const id of coldDatabaseIds) {
+                                const row = await ColdArchiveStore.getRecord(id, collectionContext?.containerKey || key);
+                                if (row?.data) data = data ? StorageRouter._mergeRecords(collectionContext?.containerKey || key, data, row.data) : row.data;
+                            }
+                            rec = collectionContext?.containerKey
+                                ? RecordStore.findCollectionPart(data, collectionContext.partKey || key, collectionContext.partNumber)
+                                : data;
+                        } catch (error) {
+                            alert(`读取冷库记录失败：${error.message}`);
+                            return;
+                        }
+                    } else {
+                        const collectionPart = collectionContext?.containerKey
+                            ? RecordStore.readCollectionPart(collectionContext.containerKey, collectionContext.partKey || key, collectionContext.partNumber)
+                            : null;
+                        const episode = !collectionContext?.containerKey && RecordKey.isEpisodeKey(key) ? RecordStore.readEpisodeExact(key) : null;
+                        rec = collectionContext?.containerKey ? collectionPart?.part : (episode?.flat || RecordNormalizer.normalize(GM_getValue(key)));
+                    }
+                    if (!rec) {
+                        alert('这条观看记录已不存在。');
+                        refreshOpenHistoryLists();
+                        return;
+                    }
+                    const overlay = document.createElement('div');
+                    overlay.id = 'bvh-record-count-dialog';
+                    overlay.className = 'bvh-record-dialog-overlay';
+                    overlay.innerHTML = `<section class="bvh-record-dialog" role="dialog" aria-modal="true" aria-labelledby="bvh-record-dialog-title"><div class="bvh-record-dialog-title" id="bvh-record-dialog-title">调整观看次数</div><div class="bvh-record-dialog-desc">修改次数会保留该视频的快照、标题、作者和进度信息。</div><label class="bvh-record-count-label" for="bvh-record-count-input">观看次数（0–10000）</label><input id="bvh-record-count-input" class="bvh-record-count-input" type="number" min="0" max="10000" step="1" value="${Math.max(0, Math.floor(Number(rec.watchCount) || 0))}"><div class="bvh-record-dialog-actions"><button type="button" class="bvh-record-dialog-btn" data-action="cancel">取消</button><button type="button" class="bvh-record-dialog-btn is-primary" data-action="save">保存</button></div></section>`;
+                    document.body.appendChild(overlay);
+                    recordDialogWheelLocked = true;
+                    if (recordDialogWheelUnlockTimer) { clearTimeout(recordDialogWheelUnlockTimer); recordDialogWheelUnlockTimer = null; }
+                    const input = overlay.querySelector('#bvh-record-count-input');
+                    const closeDialog = () => {
+                        overlay.remove();
+                        if (recordDialogWheelUnlockTimer) clearTimeout(recordDialogWheelUnlockTimer);
+                        recordDialogWheelUnlockTimer = setTimeout(() => { recordDialogWheelLocked = false; recordDialogWheelUnlockTimer = null; }, 200);
+                        document.removeEventListener('keydown', dialogEscape, true);
+                    };
+                    const dialogEscape = e => { if (e.key === 'Escape') closeDialog(); };
+                    overlay.addEventListener('click', e => { if (e.target === overlay) closeDialog(); });
+                    overlay.querySelector('[data-action="cancel"]').addEventListener('click', closeDialog);
+                    const save = () => {
+                        const raw = input.value.trim();
+                        if (!/^\d+$/.test(raw) || Number(raw) > 10000) { input.setCustomValidity('请输入 0 到 10000 之间的整数。'); input.reportValidity(); return; }
+                        closeDialog();
+                        if (!coldDatabaseIds.length) { StorageApi.setWatchCount(key, Number(raw), collectionContext); return; }
+                        const coldKey = collectionContext?.containerKey || key;
+                        ColdArchiveStore.updateMergedRecord(coldDatabaseIds, coldKey, data => {
+                            const target = collectionContext?.containerKey ? RecordStore.findCollectionPart(data, collectionContext.partKey || key, collectionContext.partNumber) : data;
+                            if (!target) return null;
+                            target.watchCount = Number(raw);
+                            return data;
+                        }).then(changed => { if (!changed) alert('冷库记录已不存在，或没有完成修改。'); refreshOpenHistoryLists(true); })
+                            .catch(error => alert(`冷库记录修改失败：${error.message}`));
+                    };
+                    overlay.querySelector('[data-action="save"]').addEventListener('click', save);
+                    input.addEventListener('keydown', e => { if (e.key === 'Enter') save(); });
+                    input.addEventListener('input', () => input.setCustomValidity(''));
+                    document.addEventListener('keydown', dialogEscape, true);
+                    requestAnimationFrame(() => { input.focus(); input.select(); });
+                });
+                if (DevMode.isOn()) {
+                    makeButton('☠ 开发者：写回原始数据', () => {
+                        this._openDevEditDialog(collectionContext?.containerKey || key, coldDatabaseIds);
+                    }, true);
+                }
+                makeButton('删除整条记录', () => {
+                    if (!coldDatabaseIds.length) return StorageApi.deleteSingleRecord(key);
+                    if (!confirm(`⚠ 确定删除这条归档记录？\n${key}\n\n删除后无法恢复。`)) return;
+                    const coldKey = collectionContext?.containerKey || key;
+                    const update = collectionContext?.containerKey ? data => {
+                        const target = RecordStore.findCollectionPart(data, collectionContext.partKey || key, collectionContext.partNumber);
+                        if (!target) return data;
+                        data.parts = data.parts.filter(part => part !== target);
+                        return data.parts.length || data.legacyAggregate ? data : null;
+                    } : null;
+                    if (update) {
+                        ColdArchiveStore.updateMergedRecord(coldDatabaseIds, coldKey, data => update(data))
+                            .then(changed => { if (!changed) alert('冷库记录已不存在。'); refreshOpenHistoryLists(true); })
+                            .catch(error => alert(`删除冷库记录失败：${error.message}`));
+                        return;
+                    }
+                    ColdArchiveStore.deleteMergedRecord(coldDatabaseIds, coldKey)
+                        .then(changed => { if (!changed) alert('冷库记录已不存在。'); refreshOpenHistoryLists(true); })
+                        .catch(error => alert(`删除冷库记录失败：${error.message}`));
+                }, true);
+                document.body.appendChild(menu);
+                setTimeout(() => {
+                    document.addEventListener('pointerdown', closeOutside, true);
+                    document.addEventListener('keydown', closeEscape, true);
+                }, 0);
+            });
+        },
+
+        // 分批推进列表任务。与旧版的关键差别：旧版只把【建 DOM】分批，
+        // tasks 在进入本函数前已经全量筛选完毕；现在任务源是一个可暂停的取数器，
+        // 每帧同时受两个预算约束 —— 最多推进多少条筛选、最多插入多少节点，
+        // 因此搜索时的数据整理也是分批的。
+        // generation 令牌：新搜索（或任何一次重新渲染）会让旧任务立即停止，
+        // 旧搜索剩下没扫完的记录不会被继续处理，结果也不会混进新列表。
+        renderTasks(listDom, tasks, options = {}) {
+            let state = this._states.get(listDom);
+            if (!state) {
+                state = { generation: 0 };
+                this._states.set(listDom, state);
+            }
+            state.generation++;
+            const generation = state.generation;
+
+            // 任务源：数组（快照区那几条固定任务）或取数器（全部记录的流式筛选）
+            const next = Array.isArray(tasks)
+                ? (() => {
+                    let i = 0;
+                    return () => (i < tasks.length ? tasks[i++] : null);
+                })()
+                : tasks;
+
+            // preserveScrollTop：渲染期间用遮罩挡住"列表清空后滚动条归零"的过程，
+            // 渲染完成后先滚回目标位置、再移除遮罩，避免用户看到"先回顶部再滑回来"。
+            const preserveScrollTop = Number.isFinite(options.preserveScrollTop)
+                ? options.preserveScrollTop
+                : null;
+            const useMask = preserveScrollTop != null;
+
+            if (useMask) listDom.classList.add('bvh-list-rendering');
+            listDom.replaceChildren();
+
+            const PULL_BUDGET = 240;  // 每帧最多推进多少条筛选
+            const APPEND_BUDGET = 80; // 每帧最多插入多少个节点
+
+            const flush = () => {
+                if (state.generation !== generation) {
+                    if (useMask) listDom.classList.remove('bvh-list-rendering');
+                    return; // 已被新渲染取消
+                }
+                let pulls = 0;
+                let appended = 0;
+                let finished = false;
+                while (pulls < PULL_BUDGET && appended < APPEND_BUDGET) {
+                    const makeNode = next();
+                    pulls++;
+                    if (makeNode === null) {
+                        finished = true;
+                        break;
+                    }
+                    if (typeof makeNode !== 'function') continue; // 该条未命中，不占插入预算
+                    try {
+                        const node = makeNode();
+                        if (node) {
+                            listDom.appendChild(node);
+                            appended++;
+                        }
+                    } catch (err) {
+                        console.warn('[Bilibili History] 创建历史列表行失败：', err);
+                    }
+                }
+                if (finished) {
+                    if (useMask) {
+                        listDom.scrollTop = preserveScrollTop;
+                        listDom.classList.remove('bvh-list-rendering');
+                    }
+                    if (typeof options.onFinish === 'function') options.onFinish();
+                    return;
+                }
+                if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(flush);
+                else setTimeout(flush, 16);
+            };
+            if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(flush);
+            else setTimeout(flush, 0);
+        },
+
+        // 把一次搜索的条件按类型分好，供逐条判定时跳过不相关的检查，
+        // 避免每条记录都把 conditions 重新过滤一遍。
+        _splitConditions(query) {
+            const parts = { count: [], totalcount: [], progress: [], time: [], snapshot: [] };
+            for (const cond of (query.conditions || [])) {
+                if (parts[cond.type]) parts[cond.type].push(cond);
+            }
+            return parts;
+        },
+
+        // 快照行的判定器。没有关键词时完全跳过 _buildHaystack（那是逐条最贵的一步）。
+        _buildSnapMatcher(query, index) {
+            const parts = this._splitConditions(query);
+            const keywords = (query.keywords || []).length > 0;
+            const groupTotals = new Map();
+            if (parts.totalcount.length && index?.itemsByKey) {
+                for (const key of index.sortedKeys || Object.keys(index.itemsByKey)) {
+                    const item = index.itemsByKey[key];
+                    if (!item) continue;
+                    const bv = String(item.key || key).match(/^(BV[a-zA-Z0-9]+)/i)?.[1] || String(key);
+                    const group = item.collectionKey ? `collection:${item.collectionKey}` : `bv:${bv}`;
+                    groupTotals.set(group, (groupTotals.get(group) || 0) + Math.max(0, Number(item.watchCount) || 0));
+                }
+            }
+            return snap => {
+                if (keywords && !SearchQuery.matchKeywords(query, this._buildHaystack(snap))) return false;
+                if (parts.count.length && !SearchQuery.matchCount(query, snap.watchCount)) return false;
+                if (parts.totalcount.length && index?.itemsByKey) {
+                    const item = index.itemsByKey[snap.bvKey];
+                    const bv = String(snap.bvKey || '').match(/^(BV[a-zA-Z0-9]+)/i)?.[1] || String(snap.bvKey || '');
+                    const group = item?.collectionKey ? `collection:${item.collectionKey}` : `bv:${bv}`;
+                    if (!parts.totalcount.every(c => SearchQuery.compare(c.op, groupTotals.get(group) || 0, c.value))) return false;
+                }
+                if (parts.progress.length && !SearchQuery.matchProgress(query, snap.progress)) return false;
+                if (parts.time.length && !SearchQuery.matchTime(query, snap.watchTimeStr, snap.ts)) return false;
+                return true;
+            };
+        },
+
+        // 整记录行的判定器。时间条件不存在时不做 formatTimestamp，
+        // 快照条件不存在时不拼接快照文本 —— 两者原本每次输入都对全部记录各跑一遍。
+        _buildRecordMatcher(query, index) {
+            const parts = this._splitConditions(query);
+            const keywords = (query.keywords || []).length > 0;
+            // 总观看按显示层的合集分组口径统计：同 collectionKey 的记录求和；
+            // 没有合集元数据时退回同 BV 的各 P，避免把不同视频混在一起。
+            const groupTotals = new Map();
+            if (parts.totalcount.length && index?.itemsByKey) {
+                for (const key of index.sortedKeys || Object.keys(index.itemsByKey)) {
+                    const item = index.itemsByKey[key];
+                    if (!item) continue;
+                    const bv = String(item.key || key).match(/^(BV[a-zA-Z0-9]+)/i)?.[1] || String(key);
+                    const group = item.collectionKey ? `collection:${item.collectionKey}` : `bv:${bv}`;
+                    groupTotals.set(group, (groupTotals.get(group) || 0) + Math.max(0, Number(item.watchCount) || 0));
+                }
+            }
+            return it => {
+                if (keywords && !SearchQuery.matchKeywords(query, this._buildHaystack(it))) return false;
+                if (parts.count.length && !SearchQuery.matchCount(query, it.watchCount)) return false;
+                if (parts.totalcount.length) {
+                    const bv = String(it.key || '').match(/^(BV[a-zA-Z0-9]+)/i)?.[1] || String(it.key || '');
+                    const group = it.collectionKey ? `collection:${it.collectionKey}` : `bv:${bv}`;
+                    if (!parts.totalcount.every(c => SearchQuery.compare(c.op, groupTotals.get(group) || 0, c.value))) return false;
+                }
+                if (parts.progress.length && !SearchQuery.matchProgress(query, it.lastProgress)) return false;
+                if (parts.time.length) {
+                    const times = (it.snapshots || []).map(s => s.watchTimeStr || TimeTool.formatTimestamp(s.ts));
+                    if (it.lastTs) times.push(TimeTool.formatTimestamp(it.lastTs));
+                    if (!SearchQuery.matchTime(query, times, it.lastTs)) return false;
+                }
+                if (parts.snapshot.length && !SearchQuery.matchSnapshot(query, it.snapshots)) return false;
+                return true;
+            };
+        },
+
+        // 全部记录流：普通视频若有多个已记录分 P，则在显示层归为一个可展开主项；
+        // 原始记录和索引仍按每个 P 独立保存，展开项继续使用各自的 key、次数与快照。
+        _recordStream(index, matcher, exportedMap, nowTs) {
+            const keys = index.sortedKeys;
+            const itemsByKey = index.itemsByKey;
+            const groups = new Map();
+            const collectionByBv = new Map();
+            for (const key of keys) {
+                const item = itemsByKey[key];
+                const bv = String(key || '').match(/^(BV[a-zA-Z0-9]+)(?:\?p=\d+)?$/i);
+                if (item?.collectionKey && bv) collectionByBv.set(bv[1], item.collectionKey);
+            }
+            const groupIdFor = item => {
+                if (!item) return null;
+                // 先按合集指纹归组，不能先要求 key 是 BV；番剧/电视剧分集键是 ep123...。
+                if (item.collectionKey) return `collection:${item.collectionKey}`;
+                const bv = String(item.key || '').match(/^(BV[a-zA-Z0-9]+)(?:\?p=\d+)?$/i);
+                if (!bv) return null;
+                const collectionKey = collectionByBv.get(bv[1]);
+                if (collectionKey) return `collection:${collectionKey}`;
+                return `bv:${bv[1]}`;
+            };
+            for (const key of keys) {
+                const source = itemsByKey[key];
+                if (!source) continue;
+                const groupId = groupIdFor(source);
+                if (!groupId) continue;
+                if (!groups.has(groupId)) groups.set(groupId, []);
+                groups.get(groupId).push(key);
+            }
+            const multiGroups = new Map();
+            for (const [groupId, groupKeys] of groups) {
+                if (groupKeys.length > 1 || groupKeys.some(groupKey => !!itemsByKey[groupKey]?.collectionKey)) {
+                    multiGroups.set(groupId, groupKeys);
+                }
+            }
+
+            let cursor = 0;
+            const emittedGroups = new Set();
+            return () => {
+                while (cursor < keys.length) {
+                    const key = keys[cursor++];
+                    const source = itemsByKey[key];
+                    if (!source) continue;
+                    const groupId = groupIdFor(source);
+                    const groupKeys = groupId && multiGroups.get(groupId);
+                    if (groupKeys) {
+                        if (emittedGroups.has(groupId)) continue;
+                        emittedGroups.add(groupId);
+                        const allParts = groupKeys
+                        .map(partKey => itemsByKey[partKey])
+                        .filter(Boolean);
+
+                        const smallKeyOf = item => {
+                            const t = String(item.smallCollectionTitle || '').trim();
+                            return t ? `small:${t}` : `item:${item.key}`;
+                        };
+
+                        if (this._groupSortMode === 'watch') {
+                            // 小合集整体成组，组间按组内最新观看时间降序，组内也按观看时间降序。
+                            // 普通 item 各自成组，不会打断小合集的连续性。
+                            const groupMaxTs = new Map();
+                            allParts.forEach(item => {
+                                const g = smallKeyOf(item);
+                                const ts = Number(item.lastTs) || 0;
+                                if (!groupMaxTs.has(g) || ts > groupMaxTs.get(g)) groupMaxTs.set(g, ts);
+                            });
+                            allParts.sort((a, b) => {
+                                const ga = smallKeyOf(a), gb = smallKeyOf(b);
+                                if (ga !== gb) {
+                                    const ta = groupMaxTs.get(ga) || 0, tb = groupMaxTs.get(gb) || 0;
+                                    if (ta !== tb) return tb - ta;
+                                    const oa = Number(a.collectionOrder) || 0, ob = Number(b.collectionOrder) || 0;
+                                    if (oa !== ob) return oa - ob;
+                                    return 0;
+                                }
+                                const ta = Number(a.lastTs) || 0, tb = Number(b.lastTs) || 0;
+                                if (ta !== tb) return tb - ta;
+                                const na = Number(a.partNumber) || 0, nb = Number(b.partNumber) || 0;
+                                if (na !== nb) return na - nb;
+                                return 0;
+                            });
+                        } else {
+                            allParts.sort((a, b) => {
+                                if (a.collectionKey && a.collectionKey === b.collectionKey) {
+                                    const orderA = Number(a.collectionOrder) || 0;
+                                    const orderB = Number(b.collectionOrder) || 0;
+                                    if (orderA !== orderB) return orderA - orderB;
+                                    const na = Number(a.partNumber) || 0;
+                                    const nb = Number(b.partNumber) || 0;
+                                    if (na && nb && na !== nb) return na - nb;
+                                }
+                                const getP = item => {
+                                    const m = String(item.key).match(/\?p=(\d+)/i);
+                                    return m ? Number(m[1]) : 1;
+                                };
+                                return getP(a) - getP(b);
+                            });
+                        }
+                        const matchedParts = allParts.filter(matcher);
+                        if (!matchedParts.length) continue;
+                        return () => this._renderRecordGroup(allParts, matchedParts, exportedMap, nowTs);
+                    }
+                    if (!matcher(source)) continue;
+                    return () => this._renderRecordItem(decorateEntry(source, exportedMap, nowTs));
+                }
+                return null;
+            };
+        },
+
+        // 分 P 标签统一用小尺寸圆角胶囊，沿用历史面板的粉色/浅色视觉语言。
+        _partLabel(itemOrKey) {
+            let pn = 0;
+            if (itemOrKey && typeof itemOrKey === 'object') {
+                if (Number(itemOrKey.partNumber) > 0) pn = Number(itemOrKey.partNumber);
+                if (!pn && itemOrKey.key) {
+                    const m = String(itemOrKey.key).match(/\?p=(\d+)/i);
+                    if (m) pn = Number(m[1]);
+                }
+                if (pn) return `第${pn}集`;
+                itemOrKey = itemOrKey.key;
+            }
+            const match = String(itemOrKey || '').match(/\?p=(\d+)/i);
+            return match ? `第${Number(match[1])}集` : '视频';
+        },
+
+        // 创建同一 BV 多分 P 的汇总项。总次数只用于外层展示；每个子项仍绑定原始记录 key。
+        _renderRecordGroup(allParts, matchedParts, exportedMap, nowTs) {
+            const li = document.createElement('li');
+            li.className = 'bvh-history-item bvh-history-group-item';
+            if (allParts[0]?._coldDatabaseId) li.classList.add('bvh-cold-history-item');
+            const totalCount = allParts.reduce((sum, item) => sum + Math.max(0, Number(item.watchCount) || 0), 0);
+            const snapshotCandidates = allParts.flatMap(item =>
+                                                        (Array.isArray(item.snapshots) ? item.snapshots : [])
+                                                        .filter(snap => Number(snap.ts || 0) > 0)
+                                                        .map(snap => ({ item, snap, ts: Number(snap.ts) }))
+                                                       );
+            let latest = snapshotCandidates.reduce((best, candidate) =>
+                                                   !best || candidate.ts > best.ts ? candidate : best, null);
+            // 兼容没有快照但仍有记录时间的旧数据；有真实快照时绝不以记录级时间冒充快照时间。
+            if (!latest) {
+                const latestRecord = allParts.reduce((best, item) =>
+                                                     !best || Number(item.lastTs || 0) > Number(best.lastTs || 0) ? item : best, null);
+                if (latestRecord) latest = { item: latestRecord, snap: null, ts: Number(latestRecord.lastTs) || 0 };
+            }
+            const isCollectionGroup = allParts.some(item => !!item.collectionKey);
+            const latestPart = latest
+            ? this._partLabel(latest.item)
+            : '';
+            const collectionVideoCount = isCollectionGroup
+            ? new Set(allParts.map(item => {
+                const key = String(item.key || '');
+                return (key.match(/^(BV[a-zA-Z0-9]+)/i) || key.match(/^(ep\d+)/i) || [])[1] || key;
+            }).filter(Boolean)).size
+            : 0;
+            const latestTime = latest?.snap?.watchTimeStr || (latest?.ts ? TimeTool.formatTimestamp(latest.ts) : '无记录');
+            const latestProgress = latest?.snap?.progress || latest?.item?.lastProgress || '0%';
+            const title = isCollectionGroup
+            ? (allParts.find(item => String(item.collectionTitle || '').trim())?.collectionTitle || '未命名合集')
+            : (latest?.item?.title || allParts.find(item => item.title)?.title || '无标题');
+            const groupAuthor = allParts.find(item => String(item.authorName || '').trim())?.authorName || '作者未知';
+            const stableGroupKey = isCollectionGroup ? `collection:${allParts.find(item => item.collectionKey)?.collectionKey}` : `bv:${RecordKey.getGroupKey(allParts[0].key)}`;
+            const expanded = this._expandedGroups.has(stableGroupKey);
+
+            const head = document.createElement('div');
+            head.className = 'bvh-group-head';
+            const sortLabel = this._groupSortMode === 'watch' ? '按观看' : '按合集';
+            const isBangumiGroup = allParts.some(item => item.isBangumiPart || /^ep\d+$/i.test(String(item.key || '')));
+            head.innerHTML = `
+    <div class="bvh-group-main">
+        <div class="bvh-group-title-line">
+            <span class="bvh-count-mark">[总观看${totalCount}次]</span>
+            <span class="bvh-part-label">${isCollectionGroup ? `${collectionVideoCount} 个${isBangumiGroup ? '分集' : '视频'}有记录` : `${allParts.length} 个分 P`}</span>
+        </div>
+        <div class="bvh-group-title">${this._escapeHtml(title)}</div>
+        <div class="bvh-group-author">UP：${this._escapeHtml(groupAuthor)}</div>
+        <div class="bvh-group-latest">最新快照：${this._escapeHtml(latestTime)} · ${escapeHtml(latestPart)} · ${this._escapeHtml(latestProgress)}</div>
+    </div>
+    <div class="bvh-group-actions">
+
+        <button type="button" class="bvh-group-toggle bvh-group-sort" title="当前排序：${this._groupSortMode === 'watch' ? '按观看时间' : '按合集顺序'}，点击切换">${sortLabel}</button>
+        <button type="button" class="bvh-group-toggle bvh-group-expand" aria-expanded="${expanded ? 'true' : 'false'}">${expanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼')}</button>
+    </div>
+`;
+            li.appendChild(head);
+
+            const children = document.createElement('div');
+            children.className = 'bvh-group-children';
+            children.hidden = !expanded;
+            let activeSmallCollectionKey = null;
+            let activeSmallCollectionBox = null;
+            let activeSmallCollectionTitle = '';
+            for (const rawPart of matchedParts) {
+                const part = decorateEntry(rawPart, exportedMap, nowTs);
+                const smallTitle = String(part.smallCollectionTitle || '').trim();
+                // 同一个大合集内，小合集按标题连续成组；不再按 BV 分组，否则一个小合集跨多个 BV 时会被拆散。
+                const smallGroupKey = smallTitle ? `small:${smallTitle}` : '';
+                let rowParent = children;
+                if (smallGroupKey) {
+                    if (smallGroupKey !== activeSmallCollectionKey) {
+                        activeSmallCollectionKey = smallGroupKey;
+                        activeSmallCollectionTitle = smallTitle;
+                        activeSmallCollectionBox = document.createElement('section');
+                        activeSmallCollectionBox.className = 'bvh-small-collection-box is-collapsed';
+                        const smallCount = matchedParts.filter(item => String(item.smallCollectionTitle || '').trim() === smallTitle).length;
+                        const subHead = document.createElement('div');
+                        subHead.className = 'bvh-small-collection-head';
+                        subHead.innerHTML = `
+                            <span class="bvh-small-collection-mark" aria-hidden="true"></span>
+                            <span class="bvh-small-collection-name">${this._escapeHtml(smallTitle)}</span>
+                            <span class="bvh-small-collection-count">${smallCount} 条记录</span>
+                            <span class="bvh-small-collection-chevron" aria-hidden="true">⌄</span>
+                        `;
+                        const smallBody = document.createElement('div');
+                        smallBody.className = 'bvh-small-collection-body';
+                        activeSmallCollectionBox.append(subHead, smallBody);
+                        children.appendChild(activeSmallCollectionBox);
+                        subHead.addEventListener('click', event => {
+                            event.stopPropagation();
+                            const collapsed = subHead.parentElement.classList.toggle('is-collapsed');
+                            subHead.setAttribute('aria-expanded', String(!collapsed));
+                        });
+                    }
+                    rowParent = activeSmallCollectionBox.querySelector('.bvh-small-collection-body');
+                } else {
+                    activeSmallCollectionKey = null;
+                    activeSmallCollectionBox = null;
+                    activeSmallCollectionTitle = '';
+                }
+
+                const row = document.createElement('div');
+                row.className = 'bvh-part-row';
+                const snapshots = (part.snapshots || []).slice().sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+                const snapshotMarkup = snapshots.length
+                ? snapshots.map(snap => `<div class="bvh-snapshot-item"><span class="bvh-snapshot-time">${this._escapeHtml(snap.watchTimeStr || TimeTool.formatTimestamp(snap.ts))}</span><span class="bvh-snapshot-progress">${this._escapeHtml(snap.progress || '0%')}</span></div>`).join('')
+                : '<div class="bvh-snapshot-empty">暂无快照</div>';
+                const recentTime = part.lastTs ? TimeTool.formatTimestamp(part.lastTs) : '无记录';
+                const rawPartKey = String(part.key || '');
+                const partBv = (rawPartKey.match(/^(BV[a-zA-Z0-9]+)/i) || [])[1] || '';
+                // 跳转/显示一律用记录的原始键（原始 BV、原始 ?p 原样保留），
+                // 绝不在此按分集号强制重拼 ?p：重拼容易落到错误分集，导致点开找不到视频。
+                // 容器展开时已按 part.p 拼好键，这里直接使用即可。
+                const displayPartKey = rawPartKey;
+                row.innerHTML = `
+                    <div class="bvh-part-main-line">
+                        <span class="bvh-part-label">${escapeHtml(this._partLabel(part))}</span>
+                        <span class="bvh-part-title">${this._escapeHtml(part.title || '无标题')}</span>
+                        <button type="button" class="bvh-part-detail-toggle" aria-expanded="false" title="查看观看详情">详情⌄</button>
+                    </div>
+                    <div class="bvh-part-quick-meta">
+                        <span class="bvh-part-bv">${this._escapeHtml(displayPartKey)}</span>
+                        <span>UP：${this._escapeHtml(part.authorName || groupAuthor || '作者未知')}</span>
+                        <span>观看 <strong>${Number(part.watchCount) || 0}</strong> 次</span>
+                        <span>进度 <strong>${this._escapeHtml(part.lastProgress || '0%')}</strong></span>
+                        <span class="bvh-part-quick-time">${this._escapeHtml(recentTime)}</span>
+                    </div>
+                    <div class="bvh-part-details" hidden>
+                        <div class="bvh-part-detail-line"><span>最近观看</span><span>${this._escapeHtml(recentTime)}</span></div>
+                        <div class="bvh-part-snapshots"><div class="bvh-part-section-title">观看快照</div>${snapshotMarkup}</div>
+                    </div>
+                `;
+                // 续播秒数取自该分集自己的快照；拿不到就是 null，退回从头播。
+                const partDecision = RecordKey.describeResume(part.snapshots);
+                const partResumeSecond = partDecision.second;
+                if (!partResumeSecond && devModeCached()) {
+                    try {
+                        console.debug(`${TAG} 续播跳过 ${displayPartKey}：${partDecision.reason}（快照 ${(part.snapshots || []).length} 条）`);
+                    } catch (_) { /* 控制台不可用时忽略 */ }
+                }
+                row.addEventListener('click', event => {
+                    if (event.target.closest('.bvh-part-detail-toggle, .bvh-part-details')) return;
+                    event.stopPropagation();
+                    const url = RecordKey.buildUrl(displayPartKey, { startSeconds: partResumeSecond });
+                    if (url) window.open(url, '_blank');
+                });
+                const detailToggle = row.querySelector('.bvh-part-detail-toggle');
+                const detailBox = row.querySelector('.bvh-part-details');
+                detailToggle.addEventListener('click', event => {
+                    event.stopPropagation();
+                    detailBox.hidden = !detailBox.hidden;
+                    detailToggle.setAttribute('aria-expanded', String(!detailBox.hidden));
+                    detailToggle.textContent = detailBox.hidden ? '详情⌄' : '收起⌃';
+                    row.classList.toggle('is-detail-open', !detailBox.hidden);
+                });
+                        this._bindRecordContextMenu(row, part.key, {
+                    containerKey: part.containerKey,
+                    partKey: part.key,
+                    partNumber: part.partNumber
+                }, part._coldDatabaseIds || part._coldDatabaseId || '', partResumeSecond);
+                rowParent.appendChild(row);
+            }
+            li.appendChild(children);
+
+            const groupKey = stableGroupKey;
+            const expandBtn = head.querySelector('.bvh-group-expand');
+            const toggle = () => {
+                const nextExpanded = children.hidden;
+                children.hidden = !nextExpanded;
+                expandBtn.textContent = nextExpanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼');
+                expandBtn.setAttribute('aria-expanded', String(nextExpanded));
+                if (nextExpanded) this._expandedGroups.add(groupKey);
+                else this._expandedGroups.delete(groupKey);
+            };
+            head.querySelector('.bvh-group-sort').addEventListener('click', event => {
+                event.stopPropagation();
+                this._groupSortMode = this._groupSortMode === 'watch' ? 'collection' : 'watch';
+                refreshOpenHistoryLists(true);
+            });
+            head.addEventListener('click', toggle);
+            return li;
+        },
+
+        _escapeHtml(value) {
+            return escapeHtml(value);
+        },
+
+        // 根据内容类型或记录键生成列表使用的类型标签。
+        _mediaLabel(mediaType, key) {
+            if (mediaType) return `[${mediaType}]`;
+            if (RecordKey.isLiveKey(key)) return '[直播]';
+            if (RecordKey.isBangumiKey(key)) return '[番剧/电影]';
+            return '';
+        },
+
+        // 生成记录状态标记，例如备份、过期或可清理状态。
+        _stateMark(entry) {
+            if (entry.canClean) return '<span class="bvh-exp-mark">[可清理]</span>';
+            if (entry.isExported) return '<span class="bvh-exp-mark">[已备份]</span>';
+            if (entry.isUnknownTime) return '<span class="bvh-exp-mark">[时间不明]</span>';
+            return '';
+        },
+
+        // 关键词搜索的统一来源：把能拿到的字段都拼进同一个字符串，
+        // 快照行（有 bvKey/watchTimeStr）和整记录行（有 key/snapshots）都走这里。
+        _buildHaystack(entity) {
+            const parts = [
+                entity.key, entity.bvKey,
+                entity.title, entity.authorName, entity.collectionTitle, entity.smallCollectionTitle,
+                entity.watchTimeStr,
+                entity.mediaType, entity.mediaSubtitle, entity.partTitle, entity.partNumber, entity.partTotal,
+                entity.collectionOrder, entity.totalWatchCount, entity.bvId, entity.watchCount, entity.lastProgress, entity.collectionKey
+            ];
+            if (entity.collectionKey) parts.push('总观看 总观看次数 总次数 totalcount groupcount 合集');
+            if (Array.isArray(entity.mediaTags)) parts.push(entity.mediaTags.join(' '));
+            if (Array.isArray(entity.snapshots)) {
+                entity.snapshots.forEach(s => parts.push(s.watchTimeStr, s.progress, s.pos, s.completed ? '已看完 完播' : ''));
+            }
+            return parts.filter(v => v != null && v !== '').join(' ').toLowerCase();
+        },
+
+        // 创建一条快照列表项，展示该次观看的时间和进度等信息。
+        _renderSnapItem(snap) {
+            const li = document.createElement('li');
+            li.className = 'bvh-history-item';
+            const mediaLabel = this._mediaLabel(snap.mediaType, snap.bvKey);
+            const stateMark = this._stateMark(snap);
+            li.innerHTML = `
+                ${stateMark}
+                <span class="bvh-count-mark">[观看${escapeHtml(snap.watchCount)}次]</span>
+                ${escapeHtml(mediaLabel)} ${escapeHtml(snap.bvKey)} | ${escapeHtml(snap.progress)}
+                <br/>${escapeHtml(snap.title || '无标题')}
+                ${snap.mediaSubtitle ? `<br/><small style="color:#888;">${escapeHtml(snap.mediaSubtitle)}</small>` : ''}
+                ${(snap.mediaTags || []).length ? `<br/><small style="color:#888;">标签：${escapeHtml(snap.mediaTags.join('、'))}</small>` : ''}
+                <br/><small>UP：${escapeHtml(snap.authorName || '作者未知')}</small>
+                <br/><small>观看时间：${escapeHtml(snap.watchTimeStr)}</small>
+            `;
+            li.onclick = () => {
+                const url = RecordKey.buildUrl(snap.bvKey, { startSeconds: RecordKey.pickResumeSecond([snap]) });
+                if (url) window.open(url, '_blank');
+            };
+            this._bindRecordContextMenu(li, snap.bvKey, null, '', RecordKey.pickResumeSecond([snap]));
+            return li;
+        },
+
+        // 创建一条视频记录列表项，并附上观看次数及状态信息。
+        _renderRecordItem(it) {
+            const li = document.createElement('li');
+            li.dataset.recordKey = it.key || '';
+            li.className = 'bvh-history-item' + (it._coldDatabaseId ? ' bvh-cold-history-item' : '');
+            const snapshotText = it.snapshots.map(s => `${s.watchTimeStr} ${s.progress}`).join(' | ');
+            const mediaLabel = this._mediaLabel(it.mediaType, it.key);
+            const stateMark = this._stateMark(it);
+            li.innerHTML = `
+                ${stateMark}
+                ${it._coldDatabaseId ? '<span class="bvh-cold-origin">冷库</span> ' : ''}<span class="bvh-count-mark">[观看${escapeHtml(it.watchCount)}次]</span>
+                ${escapeHtml(mediaLabel)} ${escapeHtml(it.key)} | ${escapeHtml(it.lastProgress)}
+                <br/>${escapeHtml(it.title || '无标题')}
+                ${(it.mediaTags || []).length ? `<br/><small style="color:#888;">标签：${escapeHtml(it.mediaTags.join('、'))}</small>` : ''}
+                <br/><small>UP：${escapeHtml(it.authorName || '作者未知')}</small>
+                <br/><small>最近${escapeHtml(CONFIG.MAX_RECORD_COUNT)}次快照：${escapeHtml(snapshotText || '暂无快照')}</small>
+            `;
+            const resumeDecision = RecordKey.describeResume(it.snapshots);
+            const resumeSecond = resumeDecision.second;
+            // 开发者模式：把"为什么这条不续播"打到控制台，排查点了没跳时不用再猜。
+            if (!resumeSecond && devModeCached()) {
+                try {
+                    console.debug(`${TAG} 续播跳过 ${it.key}：${resumeDecision.reason}（快照 ${(it.snapshots || []).length} 条）`);
+                } catch (_) { /* 控制台不可用时忽略 */ }
+            }
+            li.onclick = () => {
+                const url = RecordKey.buildUrl(it.key, { startSeconds: resumeSecond });
+                if (url) window.open(url, '_blank');
+            };
+            this._bindRecordContextMenu(li, it.key, null, it._coldDatabaseIds || it._coldDatabaseId || '', resumeSecond);
+            return li;
+        },
+
+        // 创建列表分组标题，并按需使用绿色样式。
+        _header(text, green = false) {
+            const li = document.createElement('li');
+            li.className = 'bvh-history-header' + (green ? ' bvh-history-header-green' : '');
+            li.innerText = text;
+            return li;
+        },
+
+        // 创建分组之间的视觉分隔线。
+        _divider() {
+            const li = document.createElement('li');
+            li.className = 'bvh-history-divider';
+            return li;
+        },
+
+        // 渲染列表。最近快照区直接从热池取数（与记录总量无关，永不等待全量整理）；
+        // 全部记录区改为流式筛选 + 分批推进，新的搜索输入会立即取消上一次还没跑完的任务。
+        renderInto(listDom, filterTxt, variant = 'playback', options = {}) {
+            if (!listDom) return;
+
+            this._scheduleStorageLabelUpdate();
+
+            const nowTs = TimeTool.now();
+            // 先判断完整索引是否已在内存中；没有就只读独立最近快照缓存，暂不碰大索引。
+            const index = HistoryViewIndex._index && HistoryViewIndex._ready
+            ? HistoryViewIndex._index : null;
+            const recentSource = index || HistoryViewIndex._readRecentCache();
+            const query = SearchQuery.parse(filterTxt);
+            const exportedMap = RecordStore._exportedMap();
+
+            const isBuilding = !index || HistoryViewIndex._building === true || index.building === true;
+            const latestHeaderText = variant === 'playback'
+            ? `【最近${CONFIG.RECENT_SNAPSHOT_COUNT}次观看记录（快照）】`
+            : `最近${CONFIG.RECENT_SNAPSHOT_COUNT}次快照`;
+            const allHeaderText = variant === 'playback' ? '【全部内容 · 按观看次数排名】' : '全部内容 · 按观看次数';
+
+            // ── 最近 N 次快照：候选恒为 2N，读热池即可，不扫描全部记录 ──
+            const snapMatcher = this._buildSnapMatcher(query, index || recentSource);
+            const headTasks = [() => this._header(latestHeaderText)];
+            for (const snap of HistoryViewIndex.recentDisplaySnapshots(CONFIG.RECENT_SNAPSHOT_COUNT, recentSource)) {
+                const item = index?.itemsByKey?.[snap.bvKey];
+                const decorated = decorateEntry({
+                    ...snap,
+                    mediaType: item?.mediaType || snap.mediaType || '',
+                    mediaSubtitle: item?.mediaSubtitle || snap.mediaSubtitle || '',
+                    mediaTags: item?.mediaTags || snap.mediaTags || [],
+                    // 快照自身时间比记录时间新时以快照为准，保证过期判定不偏移
+                    lastTs: Math.max(Number(item?.lastTs) || 0, Number(snap.ts) || 0)
+                }, exportedMap, nowTs);
+                if (!snapMatcher(decorated)) continue;
+                headTasks.push(() => this._renderSnapItem(decorated));
+            }
+
+            if (isBuilding) {
+                headTasks.push(() => {
+                    const li = document.createElement('li');
+                    li.className = 'bvh-history-loading bvh-history-loading-inline';
+                    li.innerHTML = '<span class="bvh-loading-spinner" aria-hidden="true"></span><span>正在后台整理全部记录，完成后自动显示…</span>';
+                    return li;
+                });
+                this.renderTasks(listDom, headTasks, variant === 'history-page'
+                    ? { ...options, onFinish: () => { options.onFinish?.(); this._appendSyncChangesCard(listDom); } }
+                    : options);
+                HistoryViewIndex._ensureAfterRecentPaint(listDom, variant);
+                return;
+            }
+
+            // ── 全部记录：流式筛选，不复制整份中间数组 ──
+            headTasks.push(() => this._divider());
+            headTasks.push(() => this._header(allHeaderText, true));
+
+            const head = headTasks;
+            let headCursor = 0;
+            let stream = null;
+            const source = () => {
+                if (headCursor < head.length) return head[headCursor++];
+                if (!stream) {
+                    stream = this._recordStream(index, this._buildRecordMatcher(query, index), exportedMap, nowTs);
+                }
+                return stream();
+            };
+            const onFinish = options.onFinish;
+            const renderOptions = variant === 'history-page'
+                ? {
+                    ...options,
+                    onFinish: () => {
+                        onFinish?.();
+                        this._appendSyncChangesCard(listDom);
+                        this._appendColdSearchCard(listDom, filterTxt, index);
+                    }
+                }
+                : options;
+            this.renderTasks(listDom, source, renderOptions);
+        },
+
+        _shouldAutoSearchCold(queryText, hotIndex) {
+            if (!String(queryText || '').trim()) return false;
+            const matcher = this._buildRecordMatcher(SearchQuery.parse(queryText), hotIndex);
+            return !(hotIndex?.sortedKeys || []).some(key => {
+                const item = hotIndex.itemsByKey[key];
+                return item && matcher(item);
+            });
+        },
+
+        // 本次同步的“新增 + 更新”明细卡片：默认收起，可展开、可复制、可关闭。
+        // 数据只来自 sessionStorage（SyncChangeTrace），刷新页面即消失，不写任何油猴存储。
+        _appendSyncChangesCard(listDom) {
+            if (!listDom?.isConnected) return;
+            if (location.pathname !== '/history' && !location.pathname.startsWith('/history/')) return;
+            listDom.querySelector('[data-sync-changes-card]')?.remove();
+            const trace = SyncChangeTrace.read();
+            if (!trace) return;
+            const items = Array.isArray(trace.items) ? trace.items : [];
+            const added = Number(trace.added) || 0;
+            const updated = Number(trace.updated) || 0;
+
+            const card = document.createElement('li');
+            card.className = 'bvh-history-item bvh-sync-changes-card';
+            card.dataset.syncChangesCard = 'true';
+            const rows = items.map(item =>
+                `<li class="bvh-sync-change-row"><span class="bvh-sync-change-kind">${this._escapeHtml(item.kind)}</span><span class="bvh-sync-change-key">${this._escapeHtml(item.key)}</span><span class="bvh-sync-change-detail">${this._escapeHtml(item.detail)}</span></li>`
+            ).join('');
+            const emptyText = items.length === 0
+                ? '<li class="bvh-sync-change-empty">本次同步没有新增或更新，全部跳过。</li>'
+                : '';
+            card.innerHTML = `
+                <div class="bvh-sync-changes-head">
+                    <span class="bvh-sync-changes-title">本次同步明细</span>
+                    <span class="bvh-sync-changes-count">新增 ${added} · 更新 ${updated}</span>
+                    <button type="button" class="bvh-sync-changes-toggle" aria-expanded="false">展开 ▾</button>
+                </div>
+                <div class="bvh-sync-changes-note">仅本次会话可见，刷新页面即消失；完整失败记录见 设置 → 运行日志。</div>
+                <div class="bvh-sync-changes-body" hidden>
+                    <ul class="bvh-sync-changes-list">${rows}${emptyText}</ul>
+                    <div class="bvh-sync-changes-actions">
+                        <button type="button" data-action="copy">复制明细</button>
+                        <button type="button" data-action="close">不再显示</button>
+                    </div>
+                </div>
+            `;
+            const toggle = card.querySelector('.bvh-sync-changes-toggle');
+            const body = card.querySelector('.bvh-sync-changes-body');
+            const setExpanded = expanded => {
+                body.hidden = !expanded;
+                toggle.setAttribute('aria-expanded', String(expanded));
+                toggle.textContent = expanded ? '收起 ▴' : '展开 ▾';
+            };
+            card.querySelector('.bvh-sync-changes-head').addEventListener('click', event => {
+                if (event.target === toggle) return;
+                setExpanded(body.hidden);
+            });
+            toggle.addEventListener('click', event => {
+                event.stopPropagation();
+                setExpanded(body.hidden);
+            });
+            card.querySelector('[data-action="copy"]').addEventListener('click', async event => {
+                event.stopPropagation();
+                const text = items.length
+                    ? items.map(item => `${item.kind}｜${item.key}｜${item.detail}`).join('\n')
+                    : '本次同步没有新增或更新，全部跳过。';
+                try {
+                    await navigator.clipboard.writeText(text);
+                    toggle.textContent = '已复制';
+                    setTimeout(() => setExpanded(body.hidden), 1200);
+                } catch (_) {
+                    toggle.textContent = '复制失败';
+                }
+            });
+            card.querySelector('[data-action="close"]').addEventListener('click', event => {
+                event.stopPropagation();
+                SyncChangeTrace.clear();
+                card.remove();
+            });
+            // 放在列表最上方，压在“最近 N 次快照”之上：这是刚发生的事，比快照更需要先看到。
+            listDom.insertBefore(card, listDom.firstChild || null);
+        },
+
+        _appendColdSearchCard(listDom, filterText, hotIndex) {
+            if (StorageRouter.isPrimaryMode()) return;
+            if (!listDom?.isConnected || (location.pathname !== '/history' && !location.pathname.startsWith('/history/'))) return;
+            listDom.querySelector('[data-cold-search-card]')?.remove();
+            const card = document.createElement('li');
+            card.className = 'bvh-history-item bvh-cold-search-card';
+            card.dataset.coldSearchCard = 'true';
+            card.innerHTML = '<strong>深度搜索归档记录</strong><br><small>搜索本地 IndexedDB 冷库。</small><br><button type="button">搜索旧记录</button>';
+            const button = card.querySelector('button');
+            const generation = this._states.get(listDom)?.generation;
+            const queryText = document.getElementById('bvh-hp-search')?.value ?? filterText ?? '';
+            const isCurrent = () => card.isConnected && this._states.get(listDom)?.generation === generation
+                && document.getElementById('bvh-hp-search')?.value === queryText
+                && document.getElementById('bvh-history-page-panel')?.classList.contains('bvh-hp-show');
+            const search = async () => {
+                if (button.disabled || !isCurrent()) return;
+                button.disabled = true;
+                button.textContent = '正在搜索冷库…';
+                try {
+                    const hotKeys = new Set([...(hotIndex?.sortedKeys || []), ...GM_listValues().filter(RecordKey.isRecordKey)]);
+                    const { index, matcher, matchedCount } = await ColdArchiveStore.search(SearchQuery.parse(queryText), hotKeys);
+                    if (!isCurrent()) return;
+                    if (!matchedCount) { button.textContent = '没有匹配的归档记录'; return; }
+                    const stream = this._recordStream(index, matcher, {}, Date.now());
+                    let shown = 0;
+                    let exhausted = false;
+                    const appendNextBatch = () => {
+                        if (!isCurrent() || button.disabled && button.textContent !== '正在搜索冷库…') return;
+                        button.disabled = true;
+                        const fragment = document.createDocumentFragment();
+                        let pulled = 0;
+                        while (!exhausted && pulled < 240 && fragment.childNodes.length < 50) {
+                            const task = stream();
+                            pulled++;
+                            if (task === null) { exhausted = true; break; }
+                            const row = task();
+                            if (row) { fragment.appendChild(row); shown++; }
+                        }
+                        card.before(fragment);
+                        if (exhausted) {
+                            button.textContent = `归档搜索完成：${shown} 组/条`;
+                            return;
+                        }
+                        button.disabled = false;
+                        button.textContent = `继续加载归档记录（${shown} 组/条，命中 ${matchedCount} 条）`;
+                    };
+                    button.removeEventListener('click', search);
+                    button.addEventListener('click', appendNextBatch);
+                    appendNextBatch();
+                } catch (error) {
+                    if (!isCurrent()) return;
+                    button.disabled = false;
+                    button.textContent = '搜索失败，点击重试';
+                    button.title = error.message;
+                }
+            };
+            button.addEventListener('click', search);
+            listDom.appendChild(card);
+            if (CONFIG.COLD_SEARCH_AUTO && this._shouldAutoSearchCold(queryText, hotIndex)) search();
+        }
+    };
+
+    // 【模块 M19 · 采集层：B 站视频卡片 DOM 识别】
+    // 从首页、搜索、动态、个人空间等页面的卡片中提取标签、链接、BV/分集身份和作者信息，
+    // 并把可识别的卡片与本地观看记录对应起来。优先依据稳定的链接/数据标记判断身份，
+    // 不应仅依赖容易变化的标题文本或页面样式类名。

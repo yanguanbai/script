@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.8
+// @version      5.15.9
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.9：源码按功能拆成 modules/，构建生成产物，脚本行为不变。
+//         - 原 15688 行单文件切成 26 个模块（modules/00-head.js … 25-main.js），
+//           仍按原顺序拼进同一个 IIFE，作用域与拆分前完全一致；
+//           拆分后产出的脚本与 5.15.8 原文逐字节相同。
+//         - 新增 tools/build-userjs.mjs：拼接模块生成 .user.js，--check 校验产物是否过期。
+//           安装地址与 @downloadURL 不变，仍然是这个单文件。
+//         - 模块不能单独 node --check（首尾两块是 IIFE 的开头和收尾），也不能调整拼接顺序。
 // 5.15.8：续播的两处补强。
 //         - 挑秒数改成"从新到旧找第一条有精确秒数的快照"：官方历史同步来的快照只有百分比
 //           （pos 为 null），原来只要它是最新一条就直接放弃续播，前面明明有秒数也用不上。

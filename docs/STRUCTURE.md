@@ -1,8 +1,51 @@
 # 代码结构说明
 
-以 `src/bilibili-history/bilibili-history.user.js` 为主体。结构用两个轴描述：**功能层**（按数据流，M 编号）和**样式族**（按相似视觉语言，A–I）。
+源码在 `src/bilibili-history/modules/`，`src/bilibili-history/bilibili-history.user.js` 是由它拼出来的产物（5.15.9 起）。结构用两个轴描述：**功能层**（按数据流，M 编号）和**样式族**（按相似视觉语言，A–I）。
 
 编号只用于检索，不代表执行顺序；执行顺序只看文件位置。
+
+---
+
+## 源码文件（modules/）与功能层的对应
+
+26 个模块按文件名顺序拼回**同一个 IIFE**，作用域和 5.15.8 的单文件完全一致，只是把 15688 行切成了便于定位的若干段。
+
+| 文件 | 行数 | 功能层 | 主要内容 |
+|---|---:|---|---|
+| `00-head.js` | 217 | — | UserScript 头、版本历史注释、IIFE 开口与 `'use strict'` |
+| `01-base-gm-config.js` | 329 | M01–M03 | 存储键名、`GM_*` 桥接、`CONFIG`、`COLOR_THEMES` 与主题读取、`CSV_COLUMNS` |
+| `02-tools-logger.js` | 320 | M04–M05b | `TimeTool`、`ByteTool`、`ERR`、`ErrorLog`、`SyncChangeTrace`、`DevMode`、`debounce` 等通用工具 |
+| `03-record-key.js` | 151 | M06 | `RecordKey`：键解析、续播秒数判定、`buildUrl` |
+| `04-page-data.js` | 336 | M07–M08 | `PageData`、`LegacyMigration` |
+| `05-record-normalizer.js` | 706 | M09–M11 | `RecordNormalizer`、容器标题对齐、`mergeContainers`、`findLocalContainerToMerge` |
+| `06-history-view-index.js` | 666 | M12–M13 | `HistoryViewIndex`、`refreshOpenHistoryLists` |
+| `07-record-store.js` | 942 | M14 | `RecordStore`：热层记录读写与去重 |
+| `08-cold-archive-store.js` | 921 | M14 | `StorageOperations`、`ColdArchiveStore` |
+| `09-storage-router.js` | 743 | M14 | `StorageRouter`：热层与冷库的路由 |
+| `10-cold-archive-api.js` | 137 | M14 | `ColdArchiveApi`、`BackupDirStore`、清理按钮文案 |
+| `11-storage-api.js` | 1978 | M15 | `StorageApi`：导入导出、迁移、清理 |
+| `12-search.js` | 127 | M16–M17 | `decorateEntry`、`SearchQuery` |
+| `13-history-list-renderer.js` | 1078 | M18 | `HistoryListRenderer`：条目/分组/快照渲染与右键菜单 |
+| `14-card-dom.js` | 121 | M19 | `CardDom`：卡片 DOM 识别 |
+| `15-official-history-sync.js` | 604 | M20 | `OfficialHistorySync` |
+| `16-recorder-router.js` | 110 | M21 | `Router`、`PageRecorderController` |
+| `17-playback-recorder.js` | 1405 | M21 | `startPlaybackRecorder`：播放位置采集主体 |
+| `18-live-and-card-badge.js` | 330 | M21–M22 | `startLiveRecorder`、`startCardBadgeRenderer` |
+| `19-ui-helpers.js` | 490 | M23–M25 | 拖动、尺寸记忆、停靠吸附、面板高度 |
+| `20-inject-style.js` | 957 | M26 | `injectStyle`：全部内嵌 CSS |
+| `21-playback-ui.js` | 496 | M27–M29 | 悬浮窗构建、历史解析、`PlaybackUI` |
+| `22-history-page-ui.js` | 126 | M30 | `HistoryPageUI` |
+| `23-settings-operations.js` | 401 | M31–M33 | 自动同步、`loadSettings`、`registerMenus`、`SettingsOperations` |
+| `24-settings-window.js` | 1840 | M34 | 三步确认、`createSettingsWindow`、`refreshSettingsWindow` |
+| `25-main.js` | 157 | M35–M37 | 本地记录修复、`mainInit`、IIFE 收尾与调用 |
+
+**构建规则**
+
+- 改代码只改 `modules/`，改完必须 `node tools/build-userjs.mjs` 重新生成产物。
+- 提交前跑 `node tools/build-userjs.mjs --check`，产物与模块不一致会直接失败。
+- 结构校验：5.15.8 的产物与拆分后的产物逐字节相同（943722 字符），拆分本身不含任何语义变化。
+- **不要单独对模块跑 `node --check`**：`00-head.js` 只有 IIFE 开口、`25-main.js` 只有收尾，单独看语法不完整是预期的。
+- **不要调整模块顺序**：拼接顺序等于原文件顺序，`const` 存在 TDZ，换顺序会炸。
 
 ---
 
