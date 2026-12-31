@@ -443,6 +443,10 @@ function coverThumb(url, width = 480) {
   img.className = 'cover-thumb';
   img.alt = '';
   img.decoding = 'async';
+  // B 站图床有防盗链：Referer 是 127.0.0.1 / 其他站点时直接 403，只有空 Referer
+  // 或 bilibili.com 才放行。报告页跑在本地 http 服务上，浏览器默认会带上本地 Referer，
+  // 所以这里必须声明不发 Referer，否则图一张都出不来（表现就是"报告里没有封面"）。
+  img.referrerPolicy = 'no-referrer';
   img.src = `${base}@${width}w_${height}h_1c.webp`;
   img.addEventListener('error', () => {
     const host = img.parentElement;
