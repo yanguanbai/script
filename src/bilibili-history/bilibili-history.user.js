@@ -3987,7 +3987,7 @@
                 StorageRouter.initialize().then(() => {
                     this.clearIndex();
                     HistoryViewIndex._rebuildAsync();
-                    refreshOpenHistoryLists(true);
+                    refreshOpenHistoryLists(true, { quiet: true });
                 }).catch(error => console.warn(`${TAG} 主存模式同步失败，待处理记录保留`, error));
             });
             GM_addValueChangeListener(RECORD_CHANGE_SIGNAL_KEY, (_key, _oldValue, newValue, remote) => {
@@ -10749,12 +10749,10 @@
             // 但页面未整页刷新前不再用后续 DOM 扫描结果替换这批 official 候选。
             HistoryViewIndex.pinOfficialSnapshotsFromHistoryCards(cardDataList, nowTs);
 
-            const listDom = document.getElementById('bvh-hp-list');
-            if (listDom) {
-                HistoryListRenderer.renderInto(listDom, document.getElementById('bvh-hp-search')?.value || '', 'history-page');
-            }
-            // 同步是用户主动点的动作：盘完这一次就把列表重新铺一遍，顺便清掉有新记录未展示。
-            try { setHistoryHasNewData(false); } catch (_) { /* 忽略 */ }
+            // 同步结束不重画列表（5.16.22 用户要求）：在官方历史页翻页会反复触发自动同步，
+            // 每同步完就整表重画一次，用户正看的列表就被顶掉一次。
+            // 记录已经落库，这里只点亮「刷新」按钮，什么时候看由用户决定。
+            try { setHistoryHasNewData(true); } catch (_) { /* 忽略 */ }
 
             return summary;
         },

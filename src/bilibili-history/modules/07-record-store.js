@@ -926,7 +926,7 @@
                 StorageRouter.initialize().then(() => {
                     this.clearIndex();
                     HistoryViewIndex._rebuildAsync();
-                    refreshOpenHistoryLists(true);
+                    refreshOpenHistoryLists(true, { quiet: true });
                 }).catch(error => console.warn(`${TAG} 主存模式同步失败，待处理记录保留`, error));
             });
             GM_addValueChangeListener(RECORD_CHANGE_SIGNAL_KEY, (_key, _oldValue, newValue, remote) => {
