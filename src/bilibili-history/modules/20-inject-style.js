@@ -484,12 +484,21 @@
                这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。
                现在统一改成 flex 横排：图是普通子项，宽度由内容决定；组头标题限两行，
                分集行标题单行省略，完整信息仍走「详情⌄」展开，不会因为加图丢掉。 */
-            .bvh-group-head.bvh-group-cover { padding-left: 8px; }
+            .bvh-group-head.bvh-group-cover {
+                padding-left: 8px;
+                /* 面板窄的时候这一行放不下"图 + 文字列 + 两个按钮"：
+                   文字列会被压到几个像素宽，中文逐字换行，整块变成竖排。
+                   所以给文字列留一个最小可读宽度，按钮放不下就整体折到第二行。 */
+                flex-wrap: wrap; align-items: flex-start; row-gap: 8px;
+            }
             .bvh-group-head.bvh-group-cover > .bvh-cover {
                 position: static; left: auto; top: auto; transform: none;
                 flex: 0 0 auto; height: 54px; width: auto; aspect-ratio: 16 / 9;
                 border-radius: 6px; object-fit: cover;
             }
+            .bvh-group-head.bvh-group-cover .bvh-group-main { flex: 1 1 170px; min-width: 140px; }
+            .bvh-group-head.bvh-group-cover .bvh-group-actions { flex: 0 0 auto; margin-left: auto; }
+            .bvh-group-head.bvh-group-cover .bvh-group-title-line { flex-wrap: wrap; row-gap: 2px; }
             .bvh-group-head.bvh-group-cover .bvh-group-title {
                 display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
                 overflow: hidden; word-break: break-word;

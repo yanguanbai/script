@@ -386,7 +386,18 @@
             const maxCool = Math.max(0, Number(CONFIG.COVER_BATCH_MAX_COOL) || 0);
             let coolCount = 0;
             const state = { coolingUntil: 0, coolingAttempt: 0, resting: false };
-            const report = () => {
+            // 分页补齐：一次几千条连着跑，界面会被 Promise 链和每条几千次的 DOM 更新拖住。
+            // 所以按页切片，每页跑完让出主线程、强制刷新一次进度，观感上就是"一页一页走"。
+            const pageSize = Math.max(1, Number(CONFIG.COVER_FILL_PAGE) || 120);
+            const pageTotal = Math.max(1, Math.ceil(total / pageSize));
+            let pageIndex = 0;
+            let lastReportAt = 0;
+            // force 用于状态切换点（开始/冷却/休整/换页/结束）：这些必须立刻反映到界面，
+            // 否则用户会看到"卡在同一个数字上"。中间的逐条进度最多 200ms 刷一次。
+            const report = (force = false) => {
+                const now = Date.now();
+                if (!force && now - lastReportAt < 200) return;
+                lastReportAt = now;
                 try {
                     const left = state.coolingUntil ? Math.max(1, Math.ceil((state.coolingUntil - Date.now()) / 1000)) : 0;
                     onProgress?.({
@@ -396,12 +407,13 @@
                         coolingSeconds: left,
                         coolingAttempt: state.coolingAttempt,
                         resting: state.resting,
+                        pageIndex, pageTotal,
                         // 最近三条失败原因，用来判断是限流、没这条记录还是接口改结构
                         reasons: [...this._lastError.values()].slice(-3)
                     });
                 } catch (_) {}
             };
-            report();
+            report(true);
 
             // 可中断的等待：点「停止」立刻返回，不用等冷却或休整走完。
             const wait = ms => new Promise(resolve => {
@@ -413,7 +425,8 @@
                 tick();
             });
 
-            const queue = list.slice();
+            // queue 现在只装当前页要处理的键，由外层按页往里推。
+            const queue = [];
             // 分段休整：每补完 chunk 条主动歇一次，把累计请求摊薄。
             // 多个 worker 共享同一道闸，先到的负责开门，其余在门外等。
             let restedAt = 0;
@@ -423,11 +436,11 @@
                 if (restGate) { await restGate; return; }
                 restedAt = done;
                 state.resting = true;
-                report();
+                report(true);
                 restGate = wait(restSeconds * 1000).then(() => {
                     state.resting = false;
                     restGate = null;
-                    report();
+                    report(true);
                 });
                 await restGate;
             };
@@ -444,7 +457,8 @@
                 const ms = coolSeconds * 1000 * Math.pow(2, coolCount - 1);
                 state.coolingUntil = Date.now() + ms;
                 state.coolingAttempt = coolCount;
-                report();
+                // 状态切换必须立刻反映到界面：否则节流会把"冷却中"吞掉，看起来像卡住。
+                report(true);
                 coolGate = wait(ms).then(() => {
                     state.coolingUntil = 0;
                     coolGate = null;
@@ -461,7 +475,7 @@
                     failed = Math.max(0, failed - retry.length);
                     queue.push(...retry);
                 }
-                report();
+                report(true);
                 return true;
             };
 
@@ -495,8 +509,21 @@
                 }
             };
             try {
-                await Promise.all(Array.from({ length: width }, () => worker()));
+                // 补齐期间压住列表刷新：每写一条都重建列表，面板就会以固定节奏不停重绘，
+                // 观感就是"一直在闪"。这里只记一个待刷标志，跑完统一刷一次。
+                try { setHistoryListRefreshHold(true); } catch (_) {}
+                // 页与页之间让出主线程：给界面一次重绘和响应的机会。
+                // 单页内部仍然是并发 worker，只是把"一口气几千条"切成一页一页。
+                for (let start = 0; start < total && !this._aborted; start += pageSize) {
+                    pageIndex += 1;
+                    queue.push(...list.slice(start, start + pageSize));
+                    await Promise.all(Array.from({ length: width }, () => worker()));
+                    report(true);
+                    if (this._aborted) break;
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
             } finally {
+                try { setHistoryListRefreshHold(false); } catch (_) {}
                 this._batching = false;
                 // 整批结束（含中止）统一落盘一次：中途每条都写会把主循环拖慢。
                 try { CoverMissStore.flush(true); } catch (_) {}

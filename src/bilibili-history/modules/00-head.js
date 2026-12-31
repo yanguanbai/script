@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.8
+// @version      5.16.9
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,18 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.9：补齐改分页推进，并且补齐期间列表不再闪。
+//         - 分页：fillMany 按 COVER_FILL_PAGE（默认 120 条）切片，一页跑完让出主线程、
+//           强制刷新一次进度再推下一页；进度行显示"第 X/Y 页"。原来几千条连成一条
+//           Promise 链，界面没有插空刷新的机会。
+//         - 进度节流：逐条进度最多 200ms 刷一次 DOM；开始/冷却/休整/换页/结束用 force
+//           立即刷。原来每条改一次文本，几千次 DOM 写入也在拖慢主线程。
+//         - 不闪：每条写入都会触发索引更新与整表重渲染，面板就以固定节奏不停重绘。
+//           补齐期间用 setHistoryListRefreshHold 压住 refreshOpenHistoryLists 与
+//           _scheduleRefresh（只记一个待刷标志），跑完统一刷一次。
+//         - 合集组头：面板窄时"图 + 文字列 + 两个按钮"挤在一行，文字列被压到几像素宽，
+//           中文逐字换行，整块变竖排。改成 flex-wrap：文字列留 140px 最小宽，按钮放不下
+//           就整体折到第二行。
 // 5.16.8：点「补齐封面」不再一卡几秒 —— 面板先出来，冷库边扫边列。
 //         - 冷库扫描改分页续读（scanRecords 新增 pageSize，默认 800 行一页）：
 //           IndexedDB 事务一让出事件循环就失效，所以不能在同一条 cursor 链里 sleep，

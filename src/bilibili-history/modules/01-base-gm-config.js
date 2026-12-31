@@ -199,6 +199,9 @@
         // 记下来的条目以后不再请求接口，也只有它们能从候选里被"重扫"放出来。
         COVER_MISS_TTL_DAYS: 30,
         COVER_MISS_MAX: 8000,
+        // 补齐按页推进：每页跑完让出主线程并刷新一次进度。
+        // 一次几千条连着跑，界面会被 Promise 链和每条几次 DOM 更新拖住，看起来像卡死。
+        COVER_FILL_PAGE: 120,
     };
 
     const COLOR_THEMES = {

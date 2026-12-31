@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.8
+// @version      5.16.9
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,18 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.9：补齐改分页推进，并且补齐期间列表不再闪。
+//         - 分页：fillMany 按 COVER_FILL_PAGE（默认 120 条）切片，一页跑完让出主线程、
+//           强制刷新一次进度再推下一页；进度行显示"第 X/Y 页"。原来几千条连成一条
+//           Promise 链，界面没有插空刷新的机会。
+//         - 进度节流：逐条进度最多 200ms 刷一次 DOM；开始/冷却/休整/换页/结束用 force
+//           立即刷。原来每条改一次文本，几千次 DOM 写入也在拖慢主线程。
+//         - 不闪：每条写入都会触发索引更新与整表重渲染，面板就以固定节奏不停重绘。
+//           补齐期间用 setHistoryListRefreshHold 压住 refreshOpenHistoryLists 与
+//           _scheduleRefresh（只记一个待刷标志），跑完统一刷一次。
+//         - 合集组头：面板窄时"图 + 文字列 + 两个按钮"挤在一行，文字列被压到几像素宽，
+//           中文逐字换行，整块变竖排。改成 flex-wrap：文字列留 140px 最小宽，按钮放不下
+//           就整体折到第二行。
 // 5.16.8：点「补齐封面」不再一卡几秒 —— 面板先出来，冷库边扫边列。
 //         - 冷库扫描改分页续读（scanRecords 新增 pageSize，默认 800 行一页）：
 //           IndexedDB 事务一让出事件循环就失效，所以不能在同一条 cursor 链里 sleep，
@@ -503,6 +515,9 @@
         // 记下来的条目以后不再请求接口，也只有它们能从候选里被"重扫"放出来。
         COVER_MISS_TTL_DAYS: 30,
         COVER_MISS_MAX: 8000,
+        // 补齐按页推进：每页跑完让出主线程并刷新一次进度。
+        // 一次几千条连着跑，界面会被 Promise 链和每条几次 DOM 更新拖住，看起来像卡死。
+        COVER_FILL_PAGE: 120,
     };
 
     const COLOR_THEMES = {
@@ -2657,6 +2672,9 @@
             this._refreshTimer = setTimeout(() => {
                 this._refreshTimer = null;
                 if (!this._index || this._building) return;
+                // 批量任务期间不重建索引：几千条写入时每 700ms 重建一次排序同样会把界面顶住。
+                // 结束时由 setHistoryListRefreshHold(false) 触发一次完整刷新。
+                if (listRefreshHold) { listRefreshPending = true; return; }
                 if (this._refreshIdleId && typeof window.cancelIdleCallback === 'function') {
                     window.cancelIdleCallback(this._refreshIdleId);
                 }
@@ -2879,11 +2897,27 @@
         }
     };
 
+    // 批量任务（补齐封面这类一条条写库的长任务）期间的列表刷新闸门。
+    // 每条写入都会触发索引更新与整表重渲染，面板就会以固定节奏不停重绘 —— 观感就是"一直在闪"。
+    // 期间只记一个待刷标志，任务结束时统一刷一次。
+    let listRefreshHold = 0;
+    let listRefreshPending = false;
+    function setHistoryListRefreshHold(on) {
+        listRefreshHold = Math.max(0, listRefreshHold + (on ? 1 : -1));
+        if (listRefreshHold || !listRefreshPending) return;
+        listRefreshPending = false;
+        // 被压住的索引重建这时补一次；列表渲染跟着它走，只刷这一次。
+        try { HistoryViewIndex._scheduleRefresh(); } catch (_) {}
+        refreshOpenHistoryLists(true);
+    }
+
     // 只刷新当前已经打开的历史列表，并保留用户正在输入的搜索条件。
     // 【模块 M13 · 索引层：刷新已打开的历史列表】
     // 当存储记录发生增删改或跨标签页同步时，通知当前页面中已打开的列表重新读取数据并渲染。
     // 根据参数决定是否尽量保留当前滚动位置，避免同步更新打断用户正在浏览的位置。
     function refreshOpenHistoryLists(preserveScroll = false) {
+        // 批量任务进行中：不重建列表，只记一笔，任务结束后统一刷。
+        if (listRefreshHold) { listRefreshPending = true; return; }
         const pagePanel = document.getElementById('bvh-history-page-panel');
         if (pagePanel && pagePanel.classList.contains('bvh-hp-show')) {
             const listDom = document.getElementById('bvh-hp-list');
@@ -12765,12 +12799,21 @@
                这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。
                现在统一改成 flex 横排：图是普通子项，宽度由内容决定；组头标题限两行，
                分集行标题单行省略，完整信息仍走「详情⌄」展开，不会因为加图丢掉。 */
-            .bvh-group-head.bvh-group-cover { padding-left: 8px; }
+            .bvh-group-head.bvh-group-cover {
+                padding-left: 8px;
+                /* 面板窄的时候这一行放不下"图 + 文字列 + 两个按钮"：
+                   文字列会被压到几个像素宽，中文逐字换行，整块变成竖排。
+                   所以给文字列留一个最小可读宽度，按钮放不下就整体折到第二行。 */
+                flex-wrap: wrap; align-items: flex-start; row-gap: 8px;
+            }
             .bvh-group-head.bvh-group-cover > .bvh-cover {
                 position: static; left: auto; top: auto; transform: none;
                 flex: 0 0 auto; height: 54px; width: auto; aspect-ratio: 16 / 9;
                 border-radius: 6px; object-fit: cover;
             }
+            .bvh-group-head.bvh-group-cover .bvh-group-main { flex: 1 1 170px; min-width: 140px; }
+            .bvh-group-head.bvh-group-cover .bvh-group-actions { flex: 0 0 auto; margin-left: auto; }
+            .bvh-group-head.bvh-group-cover .bvh-group-title-line { flex-wrap: wrap; row-gap: 2px; }
             .bvh-group-head.bvh-group-cover .bvh-group-title {
                 display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
                 overflow: hidden; word-break: break-word;
@@ -16595,7 +16638,7 @@
                 + `（并发 ${width}、间隔 ${gap}ms，可随时停止；补齐期间设置窗口已锁定，改配置请先停）`;
             const result = await CoverService.fillMany(keys, {
                 coldIdsOf: key => [...(candidates.get(key)?.coldIds || [])],
-                onProgress: ({ done, total, filled, failed, stopped, stopReason, coolingSeconds, coolingAttempt, resting, reasons }) => {
+                onProgress: ({ done, total, filled, failed, stopped, stopReason, coolingSeconds, coolingAttempt, resting, reasons, pageIndex, pageTotal }) => {
                     if (!done) return; // 首帧已经写过预计耗时，别被 0/总数 覆盖掉
                     const elapsed = (Date.now() - startedAt) / 1000;
                     const eta = elapsed > 0 && done > 0 ? elapsed / done * (total - done) : estimatedSeconds;
@@ -16604,8 +16647,11 @@
                     const phase = coolingSeconds
                         ? ` · 被限流，冷却中 剩 ${fmtSeconds(coolingSeconds)}（第 ${coolingAttempt} 次，冷却后自动继续）`
                         : resting ? ' · 分段休整中' : '';
+                    // 分页推进：一段一段走，页号要显示出来，用户才知道它还在动。
+                    const pageText = pageTotal > 1 ? ` · 第 ${pageIndex}/${pageTotal} 页` : '';
                     progressDom.textContent = `${done} / ${total} · 成功 ${filled} · 失败 ${failed}`
                         + ` · 已用 ${fmtSeconds(elapsed)} · 剩余约 ${fmtSeconds(eta)}`
+                        + pageText
                         + phase
                         + (stopped && stopReason === 'throttled' ? ' · 已停止：冷却后仍被限流，过一段时间再点「再补一次」' : '')
                         + why;
@@ -17094,7 +17140,18 @@
             const maxCool = Math.max(0, Number(CONFIG.COVER_BATCH_MAX_COOL) || 0);
             let coolCount = 0;
             const state = { coolingUntil: 0, coolingAttempt: 0, resting: false };
-            const report = () => {
+            // 分页补齐：一次几千条连着跑，界面会被 Promise 链和每条几千次的 DOM 更新拖住。
+            // 所以按页切片，每页跑完让出主线程、强制刷新一次进度，观感上就是"一页一页走"。
+            const pageSize = Math.max(1, Number(CONFIG.COVER_FILL_PAGE) || 120);
+            const pageTotal = Math.max(1, Math.ceil(total / pageSize));
+            let pageIndex = 0;
+            let lastReportAt = 0;
+            // force 用于状态切换点（开始/冷却/休整/换页/结束）：这些必须立刻反映到界面，
+            // 否则用户会看到"卡在同一个数字上"。中间的逐条进度最多 200ms 刷一次。
+            const report = (force = false) => {
+                const now = Date.now();
+                if (!force && now - lastReportAt < 200) return;
+                lastReportAt = now;
                 try {
                     const left = state.coolingUntil ? Math.max(1, Math.ceil((state.coolingUntil - Date.now()) / 1000)) : 0;
                     onProgress?.({
@@ -17104,12 +17161,13 @@
                         coolingSeconds: left,
                         coolingAttempt: state.coolingAttempt,
                         resting: state.resting,
+                        pageIndex, pageTotal,
                         // 最近三条失败原因，用来判断是限流、没这条记录还是接口改结构
                         reasons: [...this._lastError.values()].slice(-3)
                     });
                 } catch (_) {}
             };
-            report();
+            report(true);
 
             // 可中断的等待：点「停止」立刻返回，不用等冷却或休整走完。
             const wait = ms => new Promise(resolve => {
@@ -17121,7 +17179,8 @@
                 tick();
             });
 
-            const queue = list.slice();
+            // queue 现在只装当前页要处理的键，由外层按页往里推。
+            const queue = [];
             // 分段休整：每补完 chunk 条主动歇一次，把累计请求摊薄。
             // 多个 worker 共享同一道闸，先到的负责开门，其余在门外等。
             let restedAt = 0;
@@ -17131,11 +17190,11 @@
                 if (restGate) { await restGate; return; }
                 restedAt = done;
                 state.resting = true;
-                report();
+                report(true);
                 restGate = wait(restSeconds * 1000).then(() => {
                     state.resting = false;
                     restGate = null;
-                    report();
+                    report(true);
                 });
                 await restGate;
             };
@@ -17152,7 +17211,8 @@
                 const ms = coolSeconds * 1000 * Math.pow(2, coolCount - 1);
                 state.coolingUntil = Date.now() + ms;
                 state.coolingAttempt = coolCount;
-                report();
+                // 状态切换必须立刻反映到界面：否则节流会把"冷却中"吞掉，看起来像卡住。
+                report(true);
                 coolGate = wait(ms).then(() => {
                     state.coolingUntil = 0;
                     coolGate = null;
@@ -17169,7 +17229,7 @@
                     failed = Math.max(0, failed - retry.length);
                     queue.push(...retry);
                 }
-                report();
+                report(true);
                 return true;
             };
 
@@ -17203,8 +17263,21 @@
                 }
             };
             try {
-                await Promise.all(Array.from({ length: width }, () => worker()));
+                // 补齐期间压住列表刷新：每写一条都重建列表，面板就会以固定节奏不停重绘，
+                // 观感就是"一直在闪"。这里只记一个待刷标志，跑完统一刷一次。
+                try { setHistoryListRefreshHold(true); } catch (_) {}
+                // 页与页之间让出主线程：给界面一次重绘和响应的机会。
+                // 单页内部仍然是并发 worker，只是把"一口气几千条"切成一页一页。
+                for (let start = 0; start < total && !this._aborted; start += pageSize) {
+                    pageIndex += 1;
+                    queue.push(...list.slice(start, start + pageSize));
+                    await Promise.all(Array.from({ length: width }, () => worker()));
+                    report(true);
+                    if (this._aborted) break;
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
             } finally {
+                try { setHistoryListRefreshHold(false); } catch (_) {}
                 this._batching = false;
                 // 整批结束（含中止）统一落盘一次：中途每条都写会把主循环拖慢。
                 try { CoverMissStore.flush(true); } catch (_) {}

@@ -2146,7 +2146,7 @@
                 + `（并发 ${width}、间隔 ${gap}ms，可随时停止；补齐期间设置窗口已锁定，改配置请先停）`;
             const result = await CoverService.fillMany(keys, {
                 coldIdsOf: key => [...(candidates.get(key)?.coldIds || [])],
-                onProgress: ({ done, total, filled, failed, stopped, stopReason, coolingSeconds, coolingAttempt, resting, reasons }) => {
+                onProgress: ({ done, total, filled, failed, stopped, stopReason, coolingSeconds, coolingAttempt, resting, reasons, pageIndex, pageTotal }) => {
                     if (!done) return; // 首帧已经写过预计耗时，别被 0/总数 覆盖掉
                     const elapsed = (Date.now() - startedAt) / 1000;
                     const eta = elapsed > 0 && done > 0 ? elapsed / done * (total - done) : estimatedSeconds;
@@ -2155,8 +2155,11 @@
                     const phase = coolingSeconds
                         ? ` · 被限流，冷却中 剩 ${fmtSeconds(coolingSeconds)}（第 ${coolingAttempt} 次，冷却后自动继续）`
                         : resting ? ' · 分段休整中' : '';
+                    // 分页推进：一段一段走，页号要显示出来，用户才知道它还在动。
+                    const pageText = pageTotal > 1 ? ` · 第 ${pageIndex}/${pageTotal} 页` : '';
                     progressDom.textContent = `${done} / ${total} · 成功 ${filled} · 失败 ${failed}`
                         + ` · 已用 ${fmtSeconds(elapsed)} · 剩余约 ${fmtSeconds(eta)}`
+                        + pageText
                         + phase
                         + (stopped && stopReason === 'throttled' ? ' · 已停止：冷却后仍被限流，过一段时间再点「再补一次」' : '')
                         + why;

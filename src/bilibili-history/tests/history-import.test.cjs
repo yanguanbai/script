@@ -1083,6 +1083,41 @@ async function verifyCoverTaskLock() {
   console.log('Cover task lock cases passed');
 }
 
+// 分页补齐：一页跑完让出主线程再推下一页，且进度里能报出页号。
+async function verifyCoverFillPaging() {
+  const { CoverService, CONFIG } = ctx.bvhTest;
+  const saved = { ...CONFIG };
+  const savedFetch = CoverService.fetchCover;
+  const savedWrite = CoverService.writeCover;
+  const savedCold = CoverService.writeCoverToCold;
+  try {
+    CONFIG.COVER_BATCH_CONCURRENCY = 2;
+    CONFIG.COVER_BATCH_INTERVAL = 0;
+    CONFIG.COVER_BATCH_CHUNK = 0;
+    CONFIG.COVER_FILL_PAGE = 2;
+    CoverService.fetchCover = async () => 'https://i0.hdslb.com/bfs/archive/page.jpg';
+    CoverService.writeCover = async () => true;
+    CoverService.writeCoverToCold = async () => true;
+    CoverService.resetFailures();
+
+    const keys = Array.from({ length: 5 }, (unused, index) => `BV1pagefill${index}`);
+    const seen = [];
+    const result = await CoverService.fillMany(keys, {
+      onProgress: state => { if (state.pageIndex) seen.push(state.pageIndex); }
+    });
+    assert.equal(result.filled, 5, '分页补齐要把所有页都跑完');
+    assert.equal(result.total, 5);
+    assert.ok(Math.max(...seen) === 3, '5 条按每页 2 条应分 3 页');
+  } finally {
+    Object.assign(CONFIG, saved);
+    CoverService.fetchCover = savedFetch;
+    CoverService.writeCover = savedWrite;
+    CoverService.writeCoverToCold = savedCold;
+    CoverService.resetFailures();
+  }
+  console.log('Cover fill paging cases passed');
+}
+
 // 冷库扫描要能分页续读：页与页之间让出主线程，同时不能漏行、不能重行。
 async function verifyColdScanPaging() {
   const { ColdArchiveStore } = ctx.bvhTest;
@@ -1121,6 +1156,7 @@ await verifyCoverWrite();
 await verifyCoverBatchBackoff();
 await verifyCoverMissMemory();
 await verifyCoverTaskLock();
+await verifyCoverFillPaging();
 await verifyColdScanPaging();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });

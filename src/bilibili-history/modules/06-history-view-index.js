@@ -407,6 +407,9 @@
             this._refreshTimer = setTimeout(() => {
                 this._refreshTimer = null;
                 if (!this._index || this._building) return;
+                // 批量任务期间不重建索引：几千条写入时每 700ms 重建一次排序同样会把界面顶住。
+                // 结束时由 setHistoryListRefreshHold(false) 触发一次完整刷新。
+                if (listRefreshHold) { listRefreshPending = true; return; }
                 if (this._refreshIdleId && typeof window.cancelIdleCallback === 'function') {
                     window.cancelIdleCallback(this._refreshIdleId);
                 }
@@ -629,11 +632,27 @@
         }
     };
 
+    // 批量任务（补齐封面这类一条条写库的长任务）期间的列表刷新闸门。
+    // 每条写入都会触发索引更新与整表重渲染，面板就会以固定节奏不停重绘 —— 观感就是"一直在闪"。
+    // 期间只记一个待刷标志，任务结束时统一刷一次。
+    let listRefreshHold = 0;
+    let listRefreshPending = false;
+    function setHistoryListRefreshHold(on) {
+        listRefreshHold = Math.max(0, listRefreshHold + (on ? 1 : -1));
+        if (listRefreshHold || !listRefreshPending) return;
+        listRefreshPending = false;
+        // 被压住的索引重建这时补一次；列表渲染跟着它走，只刷这一次。
+        try { HistoryViewIndex._scheduleRefresh(); } catch (_) {}
+        refreshOpenHistoryLists(true);
+    }
+
     // 只刷新当前已经打开的历史列表，并保留用户正在输入的搜索条件。
     // 【模块 M13 · 索引层：刷新已打开的历史列表】
     // 当存储记录发生增删改或跨标签页同步时，通知当前页面中已打开的列表重新读取数据并渲染。
     // 根据参数决定是否尽量保留当前滚动位置，避免同步更新打断用户正在浏览的位置。
     function refreshOpenHistoryLists(preserveScroll = false) {
+        // 批量任务进行中：不重建列表，只记一笔，任务结束后统一刷。
+        if (listRefreshHold) { listRefreshPending = true; return; }
         const pagePanel = document.getElementById('bvh-history-page-panel');
         if (pagePanel && pagePanel.classList.contains('bvh-hp-show')) {
             const listDom = document.getElementById('bvh-hp-list');
