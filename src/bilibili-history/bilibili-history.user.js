@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.2
+// @version      6.1.3
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,17 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.3：搜索条件改用空格写法，旧符号写法继续可用。
+//        一、写法
+//         - 标签 汽车、分区 183、次数 3、次数 大于 3、总观看 至少 10、进度 大于 50、
+//           时间 2024-05、快照 已看完：参数名与值之间只用空格，不必记冒号与斜杠；
+//           多个日期、多个标签词按“任一命中”。
+//         - 比较词的常用中文写法（大于、小于、至少、至多、等于、不等于）与符号等价；
+//           次数>=3、进度>50、标签:汽车、分区:183、时间:2024-05、快照:45% 仍可解析。
+//         - 参数名后面收不出合法值时整体退回普通关键词（如“时间 简史”“分区 汽车”），
+//           不会把用户的搜索词当条件吞掉。
+//        二、界面
+//         - 两处搜索说明面板新增“标签与分区”一节，示例统一改成空格写法。
 // 6.1.2：平台元数据接入查询与导出，导入入口收敛到一组。
 //        一、查询
 //         - 新增结构化条件：标签:汽车（可用 / 分隔多个，任一命中）、分区:183（编号精确相等）。
@@ -7975,23 +7986,51 @@
 
     // ── 高级搜索解析器：把搜索框输入拆成"普通关键词"和"结构化条件" ──
     //
-    // 用法（多个条件用空格隔开，全部满足才命中）：
-    //   普通词           BV号 / 标题 / 作者 / 标签 / 分集 任意字段包含即命中
-    //   标签:汽车        平台标签包含该文本；可用 / 分隔多个（标签:汽车/自行车 = 任一命中）
-    //   分区:183         平台分区编号精确相等；没有补全过分区的记录不会命中
-    //   次数>=3          观看次数比较：支持 次数>5  观看<=2  count:>=10
-    //   进度>50          最后进度比较（百分比数值）：支持 进度=100  progress:<80
-    //   2024-05-01       时间匹配：年 / 年月 / 年月日，命中任一快照时间
-    //   快照:45%         只在快照内容（时间+进度+位置+完播状态）里检索
+    // 写法（全部用空格分隔，不必记符号；符号写法继续可用）：
+    //   普通词            BV号 / 标题 / 作者 / 标签 / 分集 任意字段包含即命中
+    //   标签 汽车          平台标签包含该文本；多个词按“任一命中”，如 标签 汽车 自行车
+    //   分区 183           平台分区编号精确相等；没有补全过分区的记录不会命中
+    //   次数 3             观看次数等于 3；次数 大于 3、次数 至少 3 表示比较
+    //   总观看 至少 10     同一合集（无合集时同一 BV）的观看次数之和
+    //   进度 大于 50       最后播放进度百分比比较；进度 100 表示正好 100%
+    //   时间 2024 2024-05  观看时间匹配，多个日期按“任一命中”
+    //   快照 45%           只在快照内容（时间+进度+位置+完播状态）里检索
     //
     // 示例：
-    //   "次数>=3 进度>50"        → 看过至少 3 次、且进度超过 50% 的
-    //   "2024-05 老番茄"         → 2024 年 5 月看过、标题/作者含"老番茄"
-    //   "快照:100%"              → 任何带"已看完"快照的记录
+    //   "次数 至少 3 进度 大于 50"     → 看过至少 3 次、且进度超过 50% 的
+    //   "时间 2024-05 老番茄"          → 2024 年 5 月看过、标题/作者含“老番茄”
+    //   "标签 汽车 次数 2"             → 带“汽车”标签、且看过 2 次的
+    //   "快照 100%"                    → 任何带“已看完”快照的记录
+    //
+    // 兼容旧写法：次数>=3、进度>50、标签:汽车、分区:183、时间:2024-05、快照:45% 等价于上面的空格写法。
     // 【模块 M17 · 查询层：历史记录搜索语法与条件匹配】
     // 解析用户输入中的普通关键词和结构化条件，再分别匹配观看次数、进度、时间及快照内容。
     // 普通关键词用于标题、作者、合集等可搜索文本；条件查询用于精确筛选记录。
     // 多个条件如何组合由各匹配函数明确规定，避免把搜索语法的含义散落在渲染代码中。
+    // 空格写法的参数名：命中这些词后，紧随其后的词按该参数解释，不必再写冒号或斜杠。
+    // 中文与英文别名并存，老写法（次数>=3、标签:汽车、快照:45%）继续可用。
+    const SEARCH_PREFIX_KINDS = {
+        标签: 'tag', tag: 'tag', label: 'tag',
+        分区: 'region', tid: 'region', region: 'region',
+        时间: 'time', 日期: 'time', time: 'time', date: 'time',
+        快照: 'snapshot', snap: 'snapshot',
+        次数: 'count', 观看: 'count', 观看次数: 'count', 单条观看: 'count', count: 'count', watchcount: 'count',
+        总观看: 'totalcount', 总观看次数: 'totalcount', 总次数: 'totalcount', totalcount: 'totalcount',
+        进度: 'progress', progress: 'progress'
+    };
+    // 比较符的写法：符号本身与常用中文词都收，供“次数 大于 3”“进度 至少 50”这类全空格输入。
+    const SEARCH_OP_WORDS = {
+        大于等于: '>=', 不小于: '>=', 至少: '>=',
+        小于等于: '<=', 不大于: '<=', 至多: '<=',
+        不等于: '!=',
+        大于: '>', 超过: '>', 多于: '>', 高于: '>',
+        小于: '<', 低于: '<', 少于: '<',
+        等于: '=',
+        '>=': '>=', '<=': '<=', '!=': '!=', '>': '>', '<': '<', '=': '='
+    };
+    // 时间值只认年份、年月、完整日期与月日；其它词不当作日期，避免“时间 简史”这类搜索词被吞掉。
+    const SEARCH_DATE_TOKEN = /^(?:\d{4}(?:[-/]\d{1,2}(?:[-/]\d{1,2})?)?|\d{1,2}[-/]\d{1,2})$/;
+
     const SearchQuery = {
         // 将搜索框内容拆成普通关键词和结构化条件。
         parse(raw) {
@@ -7999,12 +8038,72 @@
             const keywords = [];
             const conditions = [];
             if (!text) return { keywords, conditions };
-            text.split(/\s+/).forEach(token => {
-                const cond = this._parseCondition(token);
+            const tokens = text.split(/\s+/);
+            let i = 0;
+            while (i < tokens.length) {
+                const kind = SEARCH_PREFIX_KINDS[String(tokens[i]).toLowerCase()];
+                if (kind) {
+                    const picked = this._collectByPrefix(kind, tokens, i + 1);
+                    if (picked) {
+                        conditions.push(...picked.conds);
+                        i = picked.next;
+                        continue;
+                    }
+                }
+                const cond = this._parseCondition(tokens[i]);
                 if (cond) conditions.push(cond);
-                else keywords.push(token.toLowerCase());
-            });
+                else keywords.push(tokens[i].toLowerCase());
+                i += 1;
+            }
             return { keywords, conditions };
+        },
+
+        // 把参数名之后的词收成条件：返回 { conds, next }，收不出合法值就返回 null，
+        // 由调用方退回普通关键词。这样“时间”“标签”作为正文出现时不会把搜索词吃掉。
+        _collectByPrefix(kind, tokens, start) {
+            const isBoundary = token => SEARCH_PREFIX_KINDS[String(token).toLowerCase()] || this._parseCondition(token);
+            // 标签与快照吃任意文本：前者按“或”命中，后者把多词拼成一句做包含比较。
+            if (kind === 'tag' || kind === 'snapshot') {
+                const values = [];
+                let i = start;
+                while (i < tokens.length && !isBoundary(tokens[i])) {
+                    values.push(tokens[i].toLowerCase());
+                    i += 1;
+                }
+                if (!values.length) return null;
+                return kind === 'tag'
+                    ? { conds: [{ type: 'tag', needles: values }], next: i }
+                    : { conds: [{ type: 'snapshot', needle: values.join(' ') }], next: i };
+            }
+            // 分区只认编号；后续若是别的词（例如“分区 汽车”），整体退回普通关键词。
+            if (kind === 'region') {
+                const value = tokens[start];
+                if (!/^\d+$/.test(String(value || ''))) return null;
+                return { conds: [{ type: 'region', value: Number(value) }], next: start + 1 };
+            }
+            // 时间可连写多个日期，多个条件之间按“或”命中。
+            if (kind === 'time') {
+                const conds = [];
+                let i = start;
+                while (i < tokens.length && SEARCH_DATE_TOKEN.test(tokens[i])) {
+                    conds.push({ type: 'time', needle: tokens[i].replace(/\//g, '-') });
+                    i += 1;
+                }
+                return conds.length ? { conds, next: i } : null;
+            }
+            // 次数、总观看、进度：比较词可有可无，值必须是数字。
+            let op = '=';
+            let valueToken = tokens[start];
+            let next = start + 1;
+            const opWord = SEARCH_OP_WORDS[String(tokens[start] || '').toLowerCase()];
+            if (opWord) {
+                op = opWord;
+                valueToken = tokens[start + 1];
+                next = start + 2;
+            }
+            const numeric = String(valueToken || '').replace(/[%次]$/, '');
+            if (!/^\d+(?:\.\d+)?$/.test(numeric)) return null;
+            return { conds: [{ type: kind, op, value: Number(numeric) }], next };
         },
 
         // 把一个 token 解析成结构化条件；识别不了就当普通关键词
@@ -14850,7 +14949,7 @@
                 <div class="bvh-search-row">
                     <input id="bvh-history-search" placeholder="搜索标题、作者、BV号或条件…" aria-label="搜索本地观看历史">
                     <button class="bvh-search-help-btn" type="button" aria-label="查看搜索规则" aria-expanded="false">!</button>
-                        <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集等字段都可搜索。空格分隔的普通关键词必须全部命中。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数示例：次数&gt;=3、总观看&gt;=10、观看&lt;5、count:!=2。进度示例：进度&gt;50、progress:&lt;=80。比较符支持 &gt;、&lt;、&gt;=、&lt;=、=、!=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间可写 2024、2024-05、2024-05-01、05-01，也可写 时间:2024-05 或 time:2024-05。多个日期条件按“任一命中”处理。快照可写 快照:45%、snap:2024-05 或 快照:已看完；快照条件需全部命中。无法识别的写法会按普通关键词处理。</p></section></div>
+                        <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集等字段都可搜索。空格分隔的普通关键词必须全部命中。</p></section><section class="bvh-search-help-section"><strong>标签与分区</strong><p>标签 汽车 —— 平台标签含该词才命中，多个词按“任一命中”（标签 汽车 自行车）；分区 183 —— 平台分区编号相等才命中，未补全分区的记录不会命中。两者都用空格连写，不必写冒号。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数 3、次数 大于 3、次数 至少 3、总观看 至少 10、进度 大于 50、进度 100。比较词可写 大于、小于、至少、至多、等于、不等于，也可直接写 &gt;、&lt;、&gt;=、&lt;=、=、!=；旧写法 次数&gt;=3 继续可用。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间 2024、时间 2024-05、时间 2024-05-01、时间 05-01，可连写多个（时间 2024 2025），任一命中即可；直接写 2024-05 也认。快照 45%、快照 已看完 —— 在快照内容里检索，多个快照条件需全部命中。无法识别的写法按普通关键词处理。</p></section></div>
                 </div>
                 <ul id="bvh-history-list"></ul>
             `;
@@ -15101,7 +15200,7 @@
                     <div class="bvh-search-row">
                         <input id="bvh-hp-search" placeholder="搜索标题、作者、BV号或条件…" aria-label="搜索本地观看历史">
                         <button class="bvh-search-help-btn" type="button" aria-label="查看搜索规则" aria-expanded="false">!</button>
-                        <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集等字段都可搜索。空格分隔的普通关键词必须全部命中。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数示例：次数&gt;=3、总观看&gt;=10、观看&lt;5、count:!=2。进度示例：进度&gt;50、progress:&lt;=80。比较符支持 &gt;、&lt;、&gt;=、&lt;=、=、!=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间可写 2024、2024-05、2024-05-01、05-01，也可写 时间:2024-05 或 time:2024-05。多个日期条件按“任一命中”处理。快照可写 快照:45%、snap:2024-05 或 快照:已看完；快照条件需全部命中。无法识别的写法会按普通关键词处理。</p></section></div>
+                        <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集等字段都可搜索。空格分隔的普通关键词必须全部命中。</p></section><section class="bvh-search-help-section"><strong>标签与分区</strong><p>标签 汽车 —— 平台标签含该词才命中，多个词按“任一命中”（标签 汽车 自行车）；分区 183 —— 平台分区编号相等才命中，未补全分区的记录不会命中。两者都用空格连写，不必写冒号。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数 3、次数 大于 3、次数 至少 3、总观看 至少 10、进度 大于 50、进度 100。比较词可写 大于、小于、至少、至多、等于、不等于，也可直接写 &gt;、&lt;、&gt;=、&lt;=、=、!=；旧写法 次数&gt;=3 继续可用。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间 2024、时间 2024-05、时间 2024-05-01、时间 05-01，可连写多个（时间 2024 2025），任一命中即可；直接写 2024-05 也认。快照 45%、快照 已看完 —— 在快照内容里检索，多个快照条件需全部命中。无法识别的写法按普通关键词处理。</p></section></div>
                     </div>
                     <div class="bvh-hp-actions">
                         <button id="hp-refresh" title="重新读取本地记录并刷新列表">刷新</button>

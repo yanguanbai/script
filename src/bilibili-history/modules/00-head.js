@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.2
+// @version      6.1.3
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,17 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.3：搜索条件改用空格写法，旧符号写法继续可用。
+//        一、写法
+//         - 标签 汽车、分区 183、次数 3、次数 大于 3、总观看 至少 10、进度 大于 50、
+//           时间 2024-05、快照 已看完：参数名与值之间只用空格，不必记冒号与斜杠；
+//           多个日期、多个标签词按“任一命中”。
+//         - 比较词的常用中文写法（大于、小于、至少、至多、等于、不等于）与符号等价；
+//           次数>=3、进度>50、标签:汽车、分区:183、时间:2024-05、快照:45% 仍可解析。
+//         - 参数名后面收不出合法值时整体退回普通关键词（如“时间 简史”“分区 汽车”），
+//           不会把用户的搜索词当条件吞掉。
+//        二、界面
+//         - 两处搜索说明面板新增“标签与分区”一节，示例统一改成空格写法。
 // 6.1.2：平台元数据接入查询与导出，导入入口收敛到一组。
 //        一、查询
 //         - 新增结构化条件：标签:汽车（可用 / 分隔多个，任一命中）、分区:183（编号精确相等）。

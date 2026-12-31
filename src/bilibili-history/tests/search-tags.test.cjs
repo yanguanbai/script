@@ -36,6 +36,73 @@ test('标签条件按包含比较命中，多个 needle 之间是或关系', () 
     assert.equal(SearchQuery.matchTags(multi, ['跑步']), false);
 });
 
+test('空格写法：标签、分区不必写冒号', () => {
+    const tag = SearchQuery.parse('标签 汽车');
+    assert.deepEqual(tag.keywords, []);
+    assert.equal(tag.conditions.length, 1);
+    assert.deepEqual(tag.conditions[0].needles, ['汽车']);
+    assert.equal(SearchQuery.matchTags(tag, ['汽车', '自动挡']), true);
+    assert.equal(SearchQuery.matchTags(tag, ['自行车']), false);
+
+    const multi = SearchQuery.parse('标签 汽车 自行车');
+    assert.deepEqual(multi.conditions[0].needles, ['汽车', '自行车']);
+    assert.equal(SearchQuery.matchTags(multi, ['自行车']), true);
+
+    const region = SearchQuery.parse('分区 183');
+    assert.equal(region.conditions[0].type, 'region');
+    assert.equal(SearchQuery.matchRegion(region, 183), true);
+    assert.equal(SearchQuery.matchRegion(region, 182), false);
+});
+
+test('空格写法：次数、进度、时间、快照都不必写符号', () => {
+    const equal = SearchQuery.parse('次数 3');
+    assert.equal(equal.conditions[0].type, 'count');
+    assert.equal(equal.conditions[0].op, '=');
+    assert.equal(equal.conditions[0].value, 3);
+    assert.equal(SearchQuery.matchCount(equal, 3), true);
+    assert.equal(SearchQuery.matchCount(equal, 4), false);
+
+    const greater = SearchQuery.parse('次数 大于 3');
+    assert.equal(greater.conditions[0].op, '>');
+    assert.equal(SearchQuery.matchCount(greater, 5), true);
+
+    const least = SearchQuery.parse('总观看 至少 10');
+    assert.equal(least.conditions[0].type, 'totalcount');
+    assert.equal(least.conditions[0].op, '>=');
+
+    const progress = SearchQuery.parse('进度 大于 50');
+    assert.equal(progress.conditions[0].type, 'progress');
+    assert.equal(SearchQuery.matchProgress(progress, '64%'), true);
+    assert.equal(SearchQuery.matchProgress(progress, '20%'), false);
+
+    const dates = SearchQuery.parse('时间 2024 2025-01');
+    assert.equal(dates.conditions.length, 2);
+    assert.equal(dates.conditions.every(c => c.type === 'time'), true);
+
+    const snap = SearchQuery.parse('快照 已看完');
+    assert.equal(snap.conditions[0].type, 'snapshot');
+    assert.equal(snap.conditions[0].needle, '已看完');
+});
+
+test('参数名收不出合法值时退回普通关键词，不吞搜索词', () => {
+    const text = SearchQuery.parse('时间 简史');
+    assert.deepEqual(text.keywords, ['时间', '简史']);
+    assert.equal(text.conditions.length, 0);
+
+    const badRegion = SearchQuery.parse('分区 汽车');
+    assert.deepEqual(badRegion.keywords, ['分区', '汽车']);
+
+    const lone = SearchQuery.parse('标签');
+    assert.deepEqual(lone.keywords, ['标签']);
+});
+
+test('空格写法与旧符号写法可以混用', () => {
+    const mixed = SearchQuery.parse('次数>=3 标签 汽车 进度 大于 50');
+    assert.deepEqual(mixed.keywords, []);
+    const types = mixed.conditions.map(c => c.type);
+    assert.deepEqual(types, ['count', 'tag', 'progress']);
+});
+
 test('没有标签条件时不拦截任何记录，旧查询行为不变', () => {
     const plain = SearchQuery.parse('原神');
     assert.equal(plain.conditions.length, 0);
