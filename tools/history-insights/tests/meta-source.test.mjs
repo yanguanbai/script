@@ -29,7 +29,14 @@ test('来源顺序覆盖：platform-meta 表比抓取缓存后读，冲突时以
   assert.deepEqual(tags.BV2, ['缓存独有']);
   const regions = buildMetaEndpoint(root, false);
   assert.deepEqual(regions.BV1, { tid: 183 });
-  assert.deepEqual(Object.keys(metaSources(root)).length, 4);
+  // 来源顺序固定：仓库内的四项在前，用户数据目录（若存在）排在最后，靠后读覆盖先读拿到最高优先级。
+  const sources = metaSources(root);
+  assert.ok(sources.length >= 4);
+  assert.equal(sources[0], path.join(root, 'data', 'tag-cache.json'));
+  assert.equal(sources[3], path.join(root, '..', '..', 'platform-meta.json'));
+  if (sources.length > 4) {
+    assert.ok(process.env.APPDATA && sources[4].startsWith(process.env.APPDATA), '多出来的来源只能是用户数据目录');
+  }
 });
 
 test('单条三种写法都能解析：数组、数字、{tags,tid}', () => {

@@ -6,11 +6,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export function metaSources(root) {
+  // 用户数据目录放最后（后读覆盖先读，因此优先级最高）：安装版每次升级都会整体替换 app 目录，
+  // 放在里面的元数据会被冲掉；%APPDATA%\HistoryInsights\data 既不属于发行包，也不会进仓库。
+  const appData = process.env.APPDATA ? join(process.env.APPDATA, 'HistoryInsights', 'data') : '';
   return [
     join(root, 'data', 'tag-cache.json'),
     join(root, 'data', 'region-cache.json'),
     join(root, 'data', 'platform-meta.json'),
-    join(root, '..', '..', 'platform-meta.json')
+    join(root, '..', '..', 'platform-meta.json'),
+    ...(appData ? [join(appData, 'tag-cache.json'), join(appData, 'region-cache.json'), join(appData, 'platform-meta.json')] : [])
   ];
 }
 
