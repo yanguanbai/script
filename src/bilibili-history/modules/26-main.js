@@ -125,7 +125,7 @@
                             const released = await StorageOperations.run(keys, () => ColdArchiveStore.releaseHeldRecords({}));
                             if (released.released) {
                                 console.info(`${TAG} 热层延迟删除：${released.released} 条`);
-                                refreshOpenHistoryLists(true);
+                                refreshOpenHistoryLists(true, { quiet: true });
                             }
                         } catch (error) {
                             reportError('E4002', String(error?.message || error), { where: 'releaseHold', silent: true });

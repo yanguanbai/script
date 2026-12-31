@@ -30,6 +30,7 @@
                         <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集等字段都可搜索。空格分隔的普通关键词必须全部命中。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数示例：次数&gt;=3、总观看&gt;=10、观看&lt;5、count:!=2。进度示例：进度&gt;50、progress:&lt;=80。比较符支持 &gt;、&lt;、&gt;=、&lt;=、=、!=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间可写 2024、2024-05、2024-05-01、05-01，也可写 时间:2024-05 或 time:2024-05。多个日期条件按“任一命中”处理。快照可写 快照:45%、snap:2024-05 或 快照:已看完；快照条件需全部命中。无法识别的写法会按普通关键词处理。</p></section></div>
                     </div>
                     <div class="bvh-hp-actions">
+                        <button id="hp-refresh" title="重新读取本地记录并刷新列表">刷新</button>
                         <button id="hp-sync">同步官方历史</button>
                         <button id="hp-settings" title="调整观看去重和记录管理参数">设置</button>
                         <button id="hp-export">导出JSON</button>
@@ -108,6 +109,11 @@
             document.getElementById('hp-export').onclick = () => StorageApi.exportAllRecords();
             document.getElementById('hp-export-csv').onclick = StorageApi.exportCSVRecords;
             document.getElementById('hp-import').onclick = guardWhileCoverFilling(StorageApi.importRecords);
+            // 刷新（5.16.21）：列表默认是静态快照，后台写进来的记录只落存储、不自动重画。
+            // 用户点这里才真正重读一遍；重画后滚动位置按当前行保住。
+            document.getElementById('hp-refresh').onclick = () => {
+                try { refreshOpenHistoryLists(true); } catch (_) { /* 列表没打开时忽略 */ }
+            };
             // “清理已备份过期记录”和“清空全部”只在设置页保留：它们不可恢复，
             // 而历史页面板是随手打开就能点的入口，容易误触，因此这里不再放按钮。
             document.getElementById('hp-sync').onclick = guardWhileCoverFilling(() => OfficialHistorySync.sync(false));
@@ -127,6 +133,8 @@
             // 从设置页“面板按钮条”点“显示面板对照调整”跳过来时（地址带 #bvh-panel-actions），
             // 自动把面板打开，省得用户再点一次浮标。
             if (/bvh-panel-actions/.test(location.hash)) document.getElementById('bvh-status-float')?.click();
+            // 刷新按钮可能比有新记录未展示晚挂出来，挂好之后补一次状态。
+            try { refreshHistoryNewBadge(); } catch (_) { /* 忽略 */ }
         }
     };
 

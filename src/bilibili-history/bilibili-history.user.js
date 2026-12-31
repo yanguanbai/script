@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.20
+// @version      5.16.21
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -2762,7 +2762,8 @@
                     this._refreshIdleId = null;
                     if (!this._index || this._building) return;
                     this._rebuild(this._index.itemsByKey, true);
-                    refreshOpenHistoryLists(true);
+                    // 后台索引重建完成：只点亮刷新按钮，不重画用户正在看的列表。
+                    refreshOpenHistoryLists(true, { quiet: true });
                 };
                 if (typeof window.requestIdleCallback === 'function') {
                     this._refreshIdleId = window.requestIdleCallback(refresh, { timeout: 1800 });
@@ -2853,7 +2854,8 @@
             const doRefresh = (preserveScroll = false) => {
                 if (generation !== this._generation) return;
                 lastRefreshTs = Date.now();
-                refreshOpenHistoryLists(preserveScroll);
+                // 分批重建索引期间每 200ms 会走到这里：后台来源只标脏，不重画整表。
+                refreshOpenHistoryLists(preserveScroll, { quiet: true });
             };
             const throttledRefresh = (force = false) => {
                 if (force) {
@@ -2987,10 +2989,28 @@
         listRefreshHold = Math.max(0, listRefreshHold + (on ? 1 : -1));
         if (listRefreshHold || !listRefreshPending) return;
         listRefreshPending = false;
-        // 被压住的索引重建这时补一次；列表渲染跟着它走，只刷这一次。
+        // 被压住的索引重建这时补一次；列表本身不自动重画，只点亮刷新按钮。
         try { HistoryViewIndex._scheduleRefresh(); } catch (_) {}
-        refreshOpenHistoryLists(true);
+        refreshOpenHistoryLists(true, { quiet: true });
     }
+
+    // 有新记录未展示（5.16.21）：面板打开后列表是"静态快照"，后台写进来的新记录只落在存储里，
+    // 不在前台重画。要看到新数据，用户点工具栏的"刷新"，或者做搜索/筛选/导入这类主动操作。
+    // 这样就不会出现"翻到第两千条、后台每 200ms 重画一次整表、位置被打回顶部"的死循环。
+    let historyHasNewData = false;
+    function syncRefreshNewBadge() {
+        const btn = document.getElementById('hp-refresh');
+        if (btn) {
+            btn.classList.toggle('bvh-has-new', historyHasNewData);
+            btn.title = historyHasNewData ? '有新的本地记录，点一下重新加载列表' : '重新读取本地记录并刷新列表';
+        }
+    }
+    function setHistoryHasNewData(on) {
+        historyHasNewData = !!on;
+        syncRefreshNewBadge();
+    }
+    // UI 挂载/重建后补一次按钮状态（按钮是后加的，有新记录未展示可能先于它出现）。
+    function refreshHistoryNewBadge() { syncRefreshNewBadge(); }
 
     // 只刷新当前已经打开的历史列表，并保留用户正在输入的搜索条件。
     // 默认保留滚动位置：这类刷新的来源几乎都是"后台又写进来一条记录"，
@@ -2999,9 +3019,14 @@
     // 【模块 M13 · 索引层：刷新已打开的历史列表】
     // 当存储记录发生增删改或跨标签页同步时，通知当前页面中已打开的列表重新读取数据并渲染。
     // 根据参数决定是否尽量保留当前滚动位置，避免同步更新打断用户正在浏览的位置。
-    function refreshOpenHistoryLists(preserveScroll = true) {
+    // opts.quiet：后台自动来源（索引重建、批量补齐、跨标签页同步、冷库写入）。
+    // 这类来源只置有新记录未展示、点亮刷新按钮，不重画列表 —— 重画权交给用户。
+    function refreshOpenHistoryLists(preserveScroll = true, opts) {
+        const quiet = !!(opts && opts.quiet);
         // 批量任务进行中：不重建列表，只记一笔，任务结束后统一刷。
-        if (listRefreshHold) { listRefreshPending = true; return; }
+        if (listRefreshHold) { listRefreshPending = true; setHistoryHasNewData(true); return; }
+        if (quiet) { setHistoryHasNewData(true); return; }
+        setHistoryHasNewData(false);
         const pagePanel = document.getElementById('bvh-history-page-panel');
         if (pagePanel && pagePanel.classList.contains('bvh-hp-show')) {
             const listDom = document.getElementById('bvh-hp-list');
@@ -4705,7 +4730,7 @@
         async updateMergedRecord(ids, key, update, { silent = false } = {}) {
             return StorageOperations.run([key], async () => {
                 try { return await this._updateMergedRecord(ids, key, update); }
-                finally { if (!silent) refreshOpenHistoryLists(true); }
+                finally { if (!silent) refreshOpenHistoryLists(true, { quiet: true }); }
             });
         },
         async _updateMergedRecord(ids, key, update) {
@@ -4738,7 +4763,7 @@
         async deleteMergedRecord(ids, key) {
             return StorageOperations.run([key], async () => {
                 try { return await this._deleteMergedRecord(ids, key); }
-                finally { refreshOpenHistoryLists(true); }
+                finally { refreshOpenHistoryLists(true, { quiet: true }); }
             });
         },
         async _deleteMergedRecord(ids, key, notify = true) {
@@ -10715,6 +10740,8 @@
             if (listDom) {
                 HistoryListRenderer.renderInto(listDom, document.getElementById('bvh-hp-search')?.value || '', 'history-page');
             }
+            // 同步是用户主动点的动作：盘完这一次就把列表重新铺一遍，顺便清掉有新记录未展示。
+            try { setHistoryHasNewData(false); } catch (_) { /* 忽略 */ }
 
             return summary;
         },
@@ -14110,6 +14137,19 @@
                 background: rgba(255,240,245,.9); border-color: #ffc2d2; transform: translateY(-1px);
             }
             .bvh-hp-actions button:focus { outline: none; }
+            /* 刷新按钮（5.16.21）：列表默认是静态快照，后台写进来的记录不自动重画。
+               有新数据时按钮点亮并带一个小红点，点一下才重新读取。 */
+            #hp-refresh { flex: 0 0 auto; position: relative; }
+            #hp-refresh.bvh-has-new {
+                border-color: var(--bvh-theme-accent);
+                color: var(--bvh-theme-accent);
+                background: color-mix(in srgb, var(--bvh-theme-accent) 12%, rgba(255,255,255,.64));
+            }
+            #hp-refresh.bvh-has-new::after {
+                content: ''; position: absolute; top: 3px; right: 3px;
+                width: 6px; height: 6px; border-radius: 50%;
+                background: var(--bvh-theme-accent);
+            }
             #bvh-hp-list { flex: 1; }
             #bvh-history-list.bvh-list-rendering,
             #bvh-hp-list.bvh-list-rendering {
@@ -14876,6 +14916,7 @@
                         <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集等字段都可搜索。空格分隔的普通关键词必须全部命中。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数示例：次数&gt;=3、总观看&gt;=10、观看&lt;5、count:!=2。进度示例：进度&gt;50、progress:&lt;=80。比较符支持 &gt;、&lt;、&gt;=、&lt;=、=、!=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间可写 2024、2024-05、2024-05-01、05-01，也可写 时间:2024-05 或 time:2024-05。多个日期条件按“任一命中”处理。快照可写 快照:45%、snap:2024-05 或 快照:已看完；快照条件需全部命中。无法识别的写法会按普通关键词处理。</p></section></div>
                     </div>
                     <div class="bvh-hp-actions">
+                        <button id="hp-refresh" title="重新读取本地记录并刷新列表">刷新</button>
                         <button id="hp-sync">同步官方历史</button>
                         <button id="hp-settings" title="调整观看去重和记录管理参数">设置</button>
                         <button id="hp-export">导出JSON</button>
@@ -14954,6 +14995,11 @@
             document.getElementById('hp-export').onclick = () => StorageApi.exportAllRecords();
             document.getElementById('hp-export-csv').onclick = StorageApi.exportCSVRecords;
             document.getElementById('hp-import').onclick = guardWhileCoverFilling(StorageApi.importRecords);
+            // 刷新（5.16.21）：列表默认是静态快照，后台写进来的记录只落存储、不自动重画。
+            // 用户点这里才真正重读一遍；重画后滚动位置按当前行保住。
+            document.getElementById('hp-refresh').onclick = () => {
+                try { refreshOpenHistoryLists(true); } catch (_) { /* 列表没打开时忽略 */ }
+            };
             // “清理已备份过期记录”和“清空全部”只在设置页保留：它们不可恢复，
             // 而历史页面板是随手打开就能点的入口，容易误触，因此这里不再放按钮。
             document.getElementById('hp-sync').onclick = guardWhileCoverFilling(() => OfficialHistorySync.sync(false));
@@ -14973,6 +15019,8 @@
             // 从设置页“面板按钮条”点“显示面板对照调整”跳过来时（地址带 #bvh-panel-actions），
             // 自动把面板打开，省得用户再点一次浮标。
             if (/bvh-panel-actions/.test(location.hash)) document.getElementById('bvh-status-float')?.click();
+            // 刷新按钮可能比有新记录未展示晚挂出来，挂好之后补一次状态。
+            try { refreshHistoryNewBadge(); } catch (_) { /* 忽略 */ }
         }
     };
 
@@ -18366,7 +18414,7 @@
                             const released = await StorageOperations.run(keys, () => ColdArchiveStore.releaseHeldRecords({}));
                             if (released.released) {
                                 console.info(`${TAG} 热层延迟删除：${released.released} 条`);
-                                refreshOpenHistoryLists(true);
+                                refreshOpenHistoryLists(true, { quiet: true });
                             }
                         } catch (error) {
                             reportError('E4002', String(error?.message || error), { where: 'releaseHold', silent: true });

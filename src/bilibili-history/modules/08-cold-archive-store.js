@@ -726,7 +726,7 @@
         async updateMergedRecord(ids, key, update, { silent = false } = {}) {
             return StorageOperations.run([key], async () => {
                 try { return await this._updateMergedRecord(ids, key, update); }
-                finally { if (!silent) refreshOpenHistoryLists(true); }
+                finally { if (!silent) refreshOpenHistoryLists(true, { quiet: true }); }
             });
         },
         async _updateMergedRecord(ids, key, update) {
@@ -759,7 +759,7 @@
         async deleteMergedRecord(ids, key) {
             return StorageOperations.run([key], async () => {
                 try { return await this._deleteMergedRecord(ids, key); }
-                finally { refreshOpenHistoryLists(true); }
+                finally { refreshOpenHistoryLists(true, { quiet: true }); }
             });
         },
         async _deleteMergedRecord(ids, key, notify = true) {

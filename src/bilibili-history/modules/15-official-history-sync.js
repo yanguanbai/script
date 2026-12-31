@@ -598,6 +598,8 @@
             if (listDom) {
                 HistoryListRenderer.renderInto(listDom, document.getElementById('bvh-hp-search')?.value || '', 'history-page');
             }
+            // 同步是用户主动点的动作：盘完这一次就把列表重新铺一遍，顺便清掉有新记录未展示。
+            try { setHistoryHasNewData(false); } catch (_) { /* 忽略 */ }
 
             return summary;
         },

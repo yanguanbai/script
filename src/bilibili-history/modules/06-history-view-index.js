@@ -417,7 +417,8 @@
                     this._refreshIdleId = null;
                     if (!this._index || this._building) return;
                     this._rebuild(this._index.itemsByKey, true);
-                    refreshOpenHistoryLists(true);
+                    // 后台索引重建完成：只点亮刷新按钮，不重画用户正在看的列表。
+                    refreshOpenHistoryLists(true, { quiet: true });
                 };
                 if (typeof window.requestIdleCallback === 'function') {
                     this._refreshIdleId = window.requestIdleCallback(refresh, { timeout: 1800 });
@@ -508,7 +509,8 @@
             const doRefresh = (preserveScroll = false) => {
                 if (generation !== this._generation) return;
                 lastRefreshTs = Date.now();
-                refreshOpenHistoryLists(preserveScroll);
+                // 分批重建索引期间每 200ms 会走到这里：后台来源只标脏，不重画整表。
+                refreshOpenHistoryLists(preserveScroll, { quiet: true });
             };
             const throttledRefresh = (force = false) => {
                 if (force) {
@@ -642,10 +644,28 @@
         listRefreshHold = Math.max(0, listRefreshHold + (on ? 1 : -1));
         if (listRefreshHold || !listRefreshPending) return;
         listRefreshPending = false;
-        // 被压住的索引重建这时补一次；列表渲染跟着它走，只刷这一次。
+        // 被压住的索引重建这时补一次；列表本身不自动重画，只点亮刷新按钮。
         try { HistoryViewIndex._scheduleRefresh(); } catch (_) {}
-        refreshOpenHistoryLists(true);
+        refreshOpenHistoryLists(true, { quiet: true });
     }
+
+    // 有新记录未展示（5.16.21）：面板打开后列表是"静态快照"，后台写进来的新记录只落在存储里，
+    // 不在前台重画。要看到新数据，用户点工具栏的"刷新"，或者做搜索/筛选/导入这类主动操作。
+    // 这样就不会出现"翻到第两千条、后台每 200ms 重画一次整表、位置被打回顶部"的死循环。
+    let historyHasNewData = false;
+    function syncRefreshNewBadge() {
+        const btn = document.getElementById('hp-refresh');
+        if (btn) {
+            btn.classList.toggle('bvh-has-new', historyHasNewData);
+            btn.title = historyHasNewData ? '有新的本地记录，点一下重新加载列表' : '重新读取本地记录并刷新列表';
+        }
+    }
+    function setHistoryHasNewData(on) {
+        historyHasNewData = !!on;
+        syncRefreshNewBadge();
+    }
+    // UI 挂载/重建后补一次按钮状态（按钮是后加的，有新记录未展示可能先于它出现）。
+    function refreshHistoryNewBadge() { syncRefreshNewBadge(); }
 
     // 只刷新当前已经打开的历史列表，并保留用户正在输入的搜索条件。
     // 默认保留滚动位置：这类刷新的来源几乎都是"后台又写进来一条记录"，
@@ -654,9 +674,14 @@
     // 【模块 M13 · 索引层：刷新已打开的历史列表】
     // 当存储记录发生增删改或跨标签页同步时，通知当前页面中已打开的列表重新读取数据并渲染。
     // 根据参数决定是否尽量保留当前滚动位置，避免同步更新打断用户正在浏览的位置。
-    function refreshOpenHistoryLists(preserveScroll = true) {
+    // opts.quiet：后台自动来源（索引重建、批量补齐、跨标签页同步、冷库写入）。
+    // 这类来源只置有新记录未展示、点亮刷新按钮，不重画列表 —— 重画权交给用户。
+    function refreshOpenHistoryLists(preserveScroll = true, opts) {
+        const quiet = !!(opts && opts.quiet);
         // 批量任务进行中：不重建列表，只记一笔，任务结束后统一刷。
-        if (listRefreshHold) { listRefreshPending = true; return; }
+        if (listRefreshHold) { listRefreshPending = true; setHistoryHasNewData(true); return; }
+        if (quiet) { setHistoryHasNewData(true); return; }
+        setHistoryHasNewData(false);
         const pagePanel = document.getElementById('bvh-history-page-panel');
         if (pagePanel && pagePanel.classList.contains('bvh-hp-show')) {
             const listDom = document.getElementById('bvh-hp-list');

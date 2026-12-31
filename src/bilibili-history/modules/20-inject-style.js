@@ -1028,6 +1028,19 @@
                 background: rgba(255,240,245,.9); border-color: #ffc2d2; transform: translateY(-1px);
             }
             .bvh-hp-actions button:focus { outline: none; }
+            /* 刷新按钮（5.16.21）：列表默认是静态快照，后台写进来的记录不自动重画。
+               有新数据时按钮点亮并带一个小红点，点一下才重新读取。 */
+            #hp-refresh { flex: 0 0 auto; position: relative; }
+            #hp-refresh.bvh-has-new {
+                border-color: var(--bvh-theme-accent);
+                color: var(--bvh-theme-accent);
+                background: color-mix(in srgb, var(--bvh-theme-accent) 12%, rgba(255,255,255,.64));
+            }
+            #hp-refresh.bvh-has-new::after {
+                content: ''; position: absolute; top: 3px; right: 3px;
+                width: 6px; height: 6px; border-radius: 50%;
+                background: var(--bvh-theme-accent);
+            }
             #bvh-hp-list { flex: 1; }
             #bvh-history-list.bvh-list-rendering,
             #bvh-hp-list.bvh-list-rendering {
