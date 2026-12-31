@@ -39,9 +39,14 @@ foreach ($name in $serverFiles) {
   if (Test-Path (Join-Path $root $name)) { Copy-Item (Join-Path $root $name) (Join-Path $stage 'app\server') }
 }
 Copy-Item (Join-Path $root 'vendor') (Join-Path $stage 'app\server') -Recurse
-Copy-Item (Join-Path $here 'payload\install.ps1') $stage
-Copy-Item (Join-Path $here 'payload\launch.ps1') $stage
-Copy-Item (Join-Path $here 'payload\uninstall.ps1') $stage
+# PS 脚本一律按「UTF-8 带 BOM」写出：Windows PowerShell 5.1 读无 BOM 的 UTF-8 会按系统 GBK 解码，
+# 脚本里的中文（快捷方式名、提示语）会变成乱码，引号错位后整份脚本解析失败（2026-12-31 出过这个错）。
+foreach ($name in 'install.ps1', 'launch.ps1', 'uninstall.ps1') {
+  $source = Join-Path $here "payload\$name"
+  $target = Join-Path $stage $name
+  $text = [System.IO.File]::ReadAllText($source)
+  [System.IO.File]::WriteAllText($target, $text, (New-Object System.Text.UTF8Encoding($true)))
+}
 Copy-Item (Join-Path $here 'payload\许可说明.txt') $stage
 # 快捷方式图标：从 assets 里的 512 底图现场生成多尺寸 ico，避免仓库里存二进制大文件
 powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'build-icons.ps1') | Out-Null
