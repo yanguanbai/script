@@ -190,6 +190,30 @@ assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 10, progress: '5%', compl
 assert.equal(recordKey.pickResumeSecond([{ ts: 1, pos: 2, progress: '1%' }]), null, '刚开头几秒不续播');
 assert.equal(recordKey.pickResumeSecond([]), null, '没有快照就不续播');
 
+// 5.15.8：最新一条没有精确秒数时，往前找有限窗口内的其它快照；但"已看完/刚开头"不往前找。
+assert.equal(recordKey.pickResumeSecond([
+  { ts: 10, pos: null, progress: '40%' },
+  { ts: 9, pos: 120, progress: '30%' }
+]), 120, '最新一条只有百分比时，往前找有精确秒数的快照');
+assert.equal(recordKey.pickResumeSecond([
+  { ts: 10, pos: 300, progress: '100%', completed: true },
+  { ts: 9, pos: 120, progress: '30%' }
+]), null, '最新一条已看完就不往前找，避免把用户拉回看完之前的位置');
+assert.equal(recordKey.pickResumeSecond([
+  { ts: 10, pos: 3, progress: '1%' },
+  { ts: 9, pos: 120, progress: '30%' }
+]), null, '最新一条刚开头不续播，也不往前找');
+assert.equal(recordKey.pickResumeSecond([
+  { ts: Date.now(), pos: null, progress: '40%' },
+  { ts: Date.now() - 40 * 24 * 3600 * 1000, pos: 120, progress: '30%' }
+]), null, '超出回溯窗口的旧快照不拿来续播');
+assert.equal(recordKey.describeResume([{ ts: 1, pos: 200, progress: '99%' }]).reason, 'progress-done',
+  '原因可区分：进度已达标');
+assert.equal(recordKey.describeResume([{ ts: 1, pos: null, progress: '40%' }]).reason, 'position-unknown',
+  '原因可区分：没有精确秒数');
+assert.equal(recordKey.describeResume([{ ts: 1, pos: 120, progress: '30%' }]).reason, 'ok',
+  '原因可区分：正常续播');
+
 const hotSearchFixture = { sortedKeys: ['BVHOT12345'], itemsByKey: {
   BVHOT12345: { key: 'BVHOT12345', title: '热层命中视频', authorName: '测试作者', snapshots: [], lastProgress: '0%', watchCount: 1 }
 } };

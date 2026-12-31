@@ -179,8 +179,10 @@ DB 主存模式下热层就是当前库，两条出口内容一致，`data-backu
 
 - 参数：`RecordKey.buildUrl(key, { startSeconds })`，普通视频追加 `?t=180`；分 P 键本身是 `BVxxx?p=3`，末尾已带 `?`，`withQuery` 改用 `&t=180`，`p` 与 `t` 同时生效。番剧单集 `bangumi/play/epNNN` 同样处理；直播没有秒数概念，不追加。不传 `startSeconds` 时行为与旧版完全一致。
 - 整季 `ssNNN` 不走续播（5.15.7 起）：季记录的快照 `pos` 属于某一具体集，拼成 `bangumi/play/ssNNN?t=秒` 时，B 站落地的集与这个秒数不是同一集，点进去会先跳到别的集再 seek，表现成"乱跳"。`buildUrl` 对 `isSeasonKey` 的键不再追加 `t`，单集 ep 与多 P 视频不受影响。
-- 秒数来源：`RecordKey.pickResumeSecond(snapshots)` 取 `ts` 最大那条快照的 `pos`（播放页采集的精确秒）。记录级 `lastProgress` 只有百分比、没有时长，无法反推秒数，因此不参与。
-- 不续播的四种情况：该快照 `completed === true`；最近进度 ≥ `RESUME_SKIP_PROGRESS`(95%)，避免点进去立刻结束；`pos` 为 null（官方历史同步的老记录只有百分比）；`pos < RESUME_MIN_POS_SEC`(5 秒)，当作刚开头。
+- 秒数来源：`RecordKey.describeResume(snapshots)` 按 `ts` 从新到旧找第一条有精确秒数的快照，返回 `{ second, reason }`；`pickResumeSecond` 是只取秒数的简写。记录级 `lastProgress` 只有百分比、没有时长，无法反推秒数，因此不参与。
+- 不续播的五种情况：该快照 `completed === true`；进度 ≥ `RESUME_SKIP_PROGRESS`(95%)，避免点进去立刻结束；`pos` 为 null（官方历史同步的老记录只有百分比，此时继续往前找）；`pos < RESUME_MIN_POS_SEC`(5 秒)，当作刚开头；往前找的跨度超过 `RESUME_LOOKBACK_MS`(30 天)。
+- 前三种判定为"终态"，命中即停止、不再往更旧的快照找；只有 `pos` 为 null 才继续往前找，这样官方同步的百分比快照不会挡住更早的精确秒数。
+- 排查：开发者模式下列表渲染会把跳过原因打到控制台（`ok` / `completed` / `progress-done` / `position-unknown` / `too-early` / `lookback-expired`）。
 - 入口：分集行、最近快照行、记录行（冷库搜索结果走同一个渲染函数）三处都传续播秒数。右键菜单在可续播时多出「从头播放」，用于想重看的场景。
 
 ### 主题配色的读取与镜像（5.15.5 起）

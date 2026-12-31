@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.15.7
+// @version      5.15.8
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.15.8：续播的两处补强。
+//         - 挑秒数改成"从新到旧找第一条有精确秒数的快照"：官方历史同步来的快照只有百分比
+//           （pos 为 null），原来只要它是最新一条就直接放弃续播，前面明明有秒数也用不上。
+//           已看完、进度达标、刚开头三种情况仍然不往前找，免得把用户拉回奇怪的位置；
+//           往前找的范围限定 RESUME_LOOKBACK_MS（30 天）。
+//         - 新增 RecordKey.describeResume 返回原因（ok / completed / progress-done /
+//           position-unknown / too-early / lookback-expired）。开发者模式下列表渲染时
+//           会把这些原因打到控制台，排查"点了没跳"不必再猜。
 // 5.15.7：整季卡片不再带续播秒数。
 //         - 季记录（ss）的快照 pos 属于某一具体集，拼成 /bangumi/play/ssN?t=秒 后，
 //           B 站落地的集与这个秒数不是同一集，点进去会先跳到别的集再 seek，看着像乱跳。
@@ -350,6 +358,9 @@
         RESUME_MIN_POS_SEC: 5,
         // 最近进度达到这个百分比就视为已看完，不再带 t 参数，否则点进去立刻结束。
         RESUME_SKIP_PROGRESS: 95,
+        // 往旧快照找精确秒数的回溯窗口：最新那条只有百分比时，只认这段时间内的其它快照，
+        // 避免翻出很久以前的进度把用户拉到奇怪的位置。
+        RESUME_LOOKBACK_MS: 30 * 24 * 3600 * 1000,
         AUTO_SYNC_DEBOUNCE: 1200,
         HISTORY_SYNC_PAGES: 30,
         // 连续观看判定：官方历史卡片在该间隔内持续更新、且进度向前推进时，
@@ -792,6 +803,18 @@
         }
     };
 
+    // 渲染循环里要频繁判断开发者模式，读一次油猴存储缓存 5 秒，避免逐条记录都发一次 GM_getValue。
+    let _devModeCacheAt = 0;
+    let _devModeCacheValue = false;
+    function devModeCached() {
+        const now = TimeTool.now();
+        if (now - _devModeCacheAt > 5000) {
+            _devModeCacheValue = DevMode.isOn();
+            _devModeCacheAt = now;
+        }
+        return _devModeCacheValue;
+    }
+
     // 合并短时间内连续触发的调用，只在最后一次触发后等待指定时间执行。
     function debounce(fn, delay) {
         let t = null;
@@ -921,23 +944,46 @@
             }
             return null;
         },
-        // 从快照里挑"续播秒数"：取最新一条快照的 pos。
-        // 边界口径：已看完（completed 或最近进度 ≥ RESUME_SKIP_PROGRESS）不续播；
-        // 位置缺失（官方历史同步的老记录只有百分比、pos 为 null）或太靠前时也不续播，
-        // 调用方拿到 null 就退回原始行为（从头播），绝不按百分比瞎猜秒数。
-        pickResumeSecond(snapshots) {
-            if (!Array.isArray(snapshots) || !snapshots.length) return null;
-            let latest = null;
-            for (const snap of snapshots) {
-                if (!snap) continue;
-                if (!latest || Number(snap.ts || 0) >= Number(latest.ts || 0)) latest = snap;
+        // 从快照里挑"续播秒数"，并说明为什么续播 / 为什么不续播。
+        // 按时间从新到旧看：
+        //   - 最新一条已完成（completed）或进度 ≥ RESUME_SKIP_PROGRESS：直接不续播，
+        //     不往前找——否则会把用户拉回看完之前的位置；
+        //   - 这一条只有百分比、没有精确秒数（官方历史同步来的老格式）：继续往前找，
+        //     但只认 RESUME_LOOKBACK_MS 以内的快照；
+        //   - 有秒数但不足 RESUME_MIN_POS_SEC：当作刚开头，不续播，也不往前找。
+        // 返回 { second, reason }，reason 用于开发者模式下排查"为什么点了没跳"。
+        describeResume(snapshots, options = {}) {
+            if (!Array.isArray(snapshots) || !snapshots.length) return { second: null, reason: 'no-snapshot' };
+            const ordered = snapshots
+                .filter(item => item && typeof item === 'object')
+                .sort((a, b) => Number(b.ts || 0) - Number(a.ts || 0));
+            if (!ordered.length) return { second: null, reason: 'no-snapshot' };
+            const lookback = Number(options.lookbackMs) > 0 ? Number(options.lookbackMs) : CONFIG.RESUME_LOOKBACK_MS;
+            const newestTs = Number(ordered[0].ts || 0);
+            let sawUnknownPosition = false;
+            let expired = false;
+            for (const snap of ordered) {
+                const ts = Number(snap.ts || 0);
+                if (newestTs && lookback > 0 && newestTs - ts > lookback) { expired = true; break; }
+                if (snap.completed === true) return { second: null, reason: 'completed' };
+                const progressNum = parseFloat(String(snap.progress == null ? '' : snap.progress));
+                if (Number.isFinite(progressNum) && progressNum >= CONFIG.RESUME_SKIP_PROGRESS) {
+                    return { second: null, reason: 'progress-done' };
+                }
+                const posNum = snap.pos === null || snap.pos === undefined || snap.pos === ''
+                    ? NaN
+                    : Number(snap.pos);
+                if (!Number.isFinite(posNum)) { sawUnknownPosition = true; continue; }
+                if (posNum < CONFIG.RESUME_MIN_POS_SEC) return { second: null, reason: 'too-early' };
+                return { second: Math.floor(posNum), reason: 'ok' };
             }
-            if (!latest || latest.completed === true) return null;
-            const posNum = latest.pos === null || latest.pos === undefined || latest.pos === '' ? NaN : Number(latest.pos);
-            if (!Number.isFinite(posNum) || posNum < CONFIG.RESUME_MIN_POS_SEC) return null;
-            const progressNum = parseFloat(String(latest.progress == null ? '' : latest.progress));
-            if (Number.isFinite(progressNum) && progressNum >= CONFIG.RESUME_SKIP_PROGRESS) return null;
-            return Math.floor(posNum);
+            if (sawUnknownPosition) return { second: null, reason: 'position-unknown' };
+            if (expired) return { second: null, reason: 'lookback-expired' };
+            return { second: null, reason: 'no-snapshot' };
+        },
+        // 调用方只关心秒数时的简写。
+        pickResumeSecond(snapshots, options) {
+            return this.describeResume(snapshots, options).second;
         },
         // 根据记录键生成对应的视频、番剧或直播地址。
         // startSeconds 有效时追加 B 站原生的 t 参数，打开即跳到上次看到的位置。
@@ -8215,7 +8261,13 @@
                     </div>
                 `;
                 // 续播秒数取自该分集自己的快照；拿不到就是 null，退回从头播。
-                const partResumeSecond = RecordKey.pickResumeSecond(part.snapshots);
+                const partDecision = RecordKey.describeResume(part.snapshots);
+                const partResumeSecond = partDecision.second;
+                if (!partResumeSecond && devModeCached()) {
+                    try {
+                        console.debug(`${TAG} 续播跳过 ${displayPartKey}：${partDecision.reason}（快照 ${(part.snapshots || []).length} 条）`);
+                    } catch (_) { /* 控制台不可用时忽略 */ }
+                }
                 row.addEventListener('click', event => {
                     if (event.target.closest('.bvh-part-detail-toggle, .bvh-part-details')) return;
                     event.stopPropagation();
@@ -8338,7 +8390,14 @@
                 <br/><small>UP：${escapeHtml(it.authorName || '作者未知')}</small>
                 <br/><small>最近${escapeHtml(CONFIG.MAX_RECORD_COUNT)}次快照：${escapeHtml(snapshotText || '暂无快照')}</small>
             `;
-            const resumeSecond = RecordKey.pickResumeSecond(it.snapshots);
+            const resumeDecision = RecordKey.describeResume(it.snapshots);
+            const resumeSecond = resumeDecision.second;
+            // 开发者模式：把"为什么这条不续播"打到控制台，排查点了没跳时不用再猜。
+            if (!resumeSecond && devModeCached()) {
+                try {
+                    console.debug(`${TAG} 续播跳过 ${it.key}：${resumeDecision.reason}（快照 ${(it.snapshots || []).length} 条）`);
+                } catch (_) { /* 控制台不可用时忽略 */ }
+            }
             li.onclick = () => {
                 const url = RecordKey.buildUrl(it.key, { startSeconds: resumeSecond });
                 if (url) window.open(url, '_blank');
