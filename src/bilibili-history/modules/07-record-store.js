@@ -85,9 +85,11 @@
             if (StorageRouter.isPrimaryMode() && StorageRouter._queue()[key]) return;
             this._broadcastCommitted(key);
         },
-        _broadcastCommitted(key, operationId = '') {
+        // silentLocal（5.16.19）：只跳过本页的 notifyChange，跨标签页的 GM 信号照旧发。
+        // 补封面这类"只改一个显示字段"的写入用它可以不惊动本页列表 —— 否则每补一条都整表重画。
+        _broadcastCommitted(key, operationId = '', silentLocal = false) {
             if (!RecordKey.isRecordKey(key)) return;
-            this.notifyChange(key, 'committed');
+            if (!silentLocal) this.notifyChange(key, 'committed');
             GM_setValue(RECORD_CHANGE_SIGNAL_KEY, {
                 key,
                 phase: 'committed',
@@ -210,11 +212,12 @@
         setCommitted(key, value) {
             return this._verifyCommitted(key, value, this.set(key, value, { copy: true }));
         },
-        updateCommitted(key, update, sources = []) {
+        updateCommitted(key, update, sources = [], options = {}) {
             return StorageRouter.updateRecord(key, update, {
                 create: true,
                 returnValue: true,
-                sourceEntries: sources
+                sourceEntries: sources,
+                silent: options.silent === true
             });
         },
         async deleteRawCommitted(key, expectedSerializedValue) {

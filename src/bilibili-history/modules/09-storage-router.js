@@ -265,7 +265,7 @@
             if (queuedOperation) this._ackQueueOperation(key, queuedOperation);
         },
         // 主动编辑在锁内应用到最新值；不能借用副本合并的“次数取最大”等规则。
-        updateRecord(key, update, { create = false, returnValue = false, sourceEntries = [] } = {}) {
+        updateRecord(key, update, { create = false, returnValue = false, sourceEntries = [], silent = false } = {}) {
             if (!RecordKey.isRecordKey(key)) return Promise.reject(new Error('记录键无效'));
             const lockKeys = sourceEntries.map(source => source.key).filter(sourceKey => sourceKey !== key);
             const completion = this._trackWrite(key, async () => {
@@ -310,9 +310,9 @@
                     RecordStore.deleteRaw(source.key, source.serialized);
                 }
                 RecordStore._refreshIndexKey(key);
-                HistoryViewIndex.updateKey(key, this.getValue(key, null), this.getValue(key, null) === null);
+                HistoryViewIndex.updateKey(key, this.getValue(key, null), this.getValue(key, null) === null, silent === true);
                 RecordStore._clearExportedMark(key);
-                RecordStore._broadcastCommitted(key);
+                RecordStore._broadcastCommitted(key, '', silent === true);
                 return returnValue ? data : true;
             }, lockKeys);
             return completion;

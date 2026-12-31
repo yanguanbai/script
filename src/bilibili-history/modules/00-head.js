@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.18
+// @version      5.16.19
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.19：滚动中被反复重画、位置被顶掉 —— 断掉"补封面写库 → 列表刷新"的自激环，并给重画加滚动锚。
+//         - 补封面写记录改 silent（StorageRouter.updateRecord 新参数）：只更新索引，不广播本页
+//           记录变更、不触发整表重画；跨标签页信号照旧发。补成功改为派发 bvh-cover-filled，
+//           列表只把命中那一行按新封面重画一次。
+//         - renderTasks 记"视口顶部是哪一条 + 离视口顶多远"，画回来按这条校正 scrollTop；
+//           锚点还在更后面时最多自动追画 5 批去找它，避免深层位置被钳到能滚到的最高处。
 // 5.16.18：封面网络结论改成"记住 + 首帧不等"，治翻页/刷新时"先无图、后有图"的闪烁。
 //         - 结论落 GM（bvh_cover_net_v1）：只认"明确断网且 10 分钟内"这一种，其余一律当未知。
 //         - 未知状态下 `_coverTag` 输出骨架占位但**不带 src**：排版立刻是有图的，一个字节都不请求；

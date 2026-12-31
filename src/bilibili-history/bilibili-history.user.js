@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.18
+// @version      5.16.19
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.19：滚动中被反复重画、位置被顶掉 —— 断掉"补封面写库 → 列表刷新"的自激环，并给重画加滚动锚。
+//         - 补封面写记录改 silent（StorageRouter.updateRecord 新参数）：只更新索引，不广播本页
+//           记录变更、不触发整表重画；跨标签页信号照旧发。补成功改为派发 bvh-cover-filled，
+//           列表只把命中那一行按新封面重画一次。
+//         - renderTasks 记"视口顶部是哪一条 + 离视口顶多远"，画回来按这条校正 scrollTop；
+//           锚点还在更后面时最多自动追画 5 批去找它，避免深层位置被钳到能滚到的最高处。
 // 5.16.18：封面网络结论改成"记住 + 首帧不等"，治翻页/刷新时"先无图、后有图"的闪烁。
 //         - 结论落 GM（bvh_cover_net_v1）：只认"明确断网且 10 分钟内"这一种，其余一律当未知。
 //         - 未知状态下 `_coverTag` 输出骨架占位但**不带 src**：排版立刻是有图的，一个字节都不请求；
@@ -2929,7 +2935,8 @@
         },
 
         // 把单条记录的新增、修改或删除同步到索引；构建期间则暂存变更。
-        updateKey(key, rawValue, deleted = false) {
+        // silent：只更新索引、不触发本页列表重画（补封面这类只改显示字段的写入用，5.16.19）。
+        updateKey(key, rawValue, deleted = false, silent = false) {
             if (!RecordKey.isRecordKey(key)) return;
             if (this._building) {
                 this._pendingChanges.set(key, { value: rawValue, deleted });
@@ -2950,7 +2957,7 @@
                 const items = RecordNormalizer.expandToIndexItems(key, rawValue);
                 for (const item of items) this._index.itemsByKey[item.key] = item;
             }
-            this._scheduleRefresh();
+            if (!silent) this._scheduleRefresh();
         },
 
         // 清空内存状态和持久化索引，使下一次读取重新构建。
@@ -3112,9 +3119,11 @@
             if (StorageRouter.isPrimaryMode() && StorageRouter._queue()[key]) return;
             this._broadcastCommitted(key);
         },
-        _broadcastCommitted(key, operationId = '') {
+        // silentLocal（5.16.19）：只跳过本页的 notifyChange，跨标签页的 GM 信号照旧发。
+        // 补封面这类"只改一个显示字段"的写入用它可以不惊动本页列表 —— 否则每补一条都整表重画。
+        _broadcastCommitted(key, operationId = '', silentLocal = false) {
             if (!RecordKey.isRecordKey(key)) return;
-            this.notifyChange(key, 'committed');
+            if (!silentLocal) this.notifyChange(key, 'committed');
             GM_setValue(RECORD_CHANGE_SIGNAL_KEY, {
                 key,
                 phase: 'committed',
@@ -3237,11 +3246,12 @@
         setCommitted(key, value) {
             return this._verifyCommitted(key, value, this.set(key, value, { copy: true }));
         },
-        updateCommitted(key, update, sources = []) {
+        updateCommitted(key, update, sources = [], options = {}) {
             return StorageRouter.updateRecord(key, update, {
                 create: true,
                 returnValue: true,
-                sourceEntries: sources
+                sourceEntries: sources,
+                silent: options.silent === true
             });
         },
         async deleteRawCommitted(key, expectedSerializedValue) {
@@ -5216,7 +5226,7 @@
             if (queuedOperation) this._ackQueueOperation(key, queuedOperation);
         },
         // 主动编辑在锁内应用到最新值；不能借用副本合并的“次数取最大”等规则。
-        updateRecord(key, update, { create = false, returnValue = false, sourceEntries = [] } = {}) {
+        updateRecord(key, update, { create = false, returnValue = false, sourceEntries = [], silent = false } = {}) {
             if (!RecordKey.isRecordKey(key)) return Promise.reject(new Error('记录键无效'));
             const lockKeys = sourceEntries.map(source => source.key).filter(sourceKey => sourceKey !== key);
             const completion = this._trackWrite(key, async () => {
@@ -5261,9 +5271,9 @@
                     RecordStore.deleteRaw(source.key, source.serialized);
                 }
                 RecordStore._refreshIndexKey(key);
-                HistoryViewIndex.updateKey(key, this.getValue(key, null), this.getValue(key, null) === null);
+                HistoryViewIndex.updateKey(key, this.getValue(key, null), this.getValue(key, null) === null, silent === true);
                 RecordStore._clearExportedMark(key);
-                RecordStore._broadcastCommitted(key);
+                RecordStore._broadcastCommitted(key, '', silent === true);
                 return returnValue ? data : true;
             }, lockKeys);
             return completion;
@@ -8382,11 +8392,66 @@
             let appendedTotal = 0;
             let pauseNode = null;
 
+            // 滚动锚（5.16.19）：光记 scrollTop 不够——重画是从第 1 条重新铺，翻到第两千条时
+            // 那时列表还没那么长，scrollTop 设不回去，位置就被"顶"到上面去了。
+            // 所以记下"视口顶部是哪一条、它离视口顶多远"，画回来以后按这条校正。
+            const scrollAnchor = (() => {
+                if (preserveScrollTop == null) return null;
+                try {
+                    const listTop = listDom.getBoundingClientRect().top;
+                    for (const li of listDom.querySelectorAll('li[data-record-key]')) {
+                        const rect = li.getBoundingClientRect();
+                        if (rect.bottom > listTop + 1) {
+                            return { key: String(li.dataset.recordKey || ''), offset: rect.top - listTop };
+                        }
+                    }
+                } catch (_) { /* 取不到锚点就退回纯数值恢复 */ }
+                return null;
+            })();
+            const findAnchorNode = key => {
+                if (!key) return null;
+                const target = key.toLowerCase();
+                const bare = target.split('?')[0];
+                try {
+                    for (const li of listDom.querySelectorAll('li[data-record-key]')) {
+                        const k = String(li.dataset.recordKey || '').toLowerCase();
+                        if (k && (k === target || k.split('?')[0] === bare)) return li;
+                    }
+                } catch (_) { /* 忽略 */ }
+                return null;
+            };
+            // 画到哪就把锚点校正到哪：锚点还没画出来（在更后面）就只按数值滚，继续画再校。
+            const restoreScroll = () => {
+                if (preserveScrollTop == null) return;
+                const node = scrollAnchor ? findAnchorNode(scrollAnchor.key) : null;
+                if (node) {
+                    try {
+                        const delta = node.getBoundingClientRect().top - listDom.getBoundingClientRect().top;
+                        listDom.scrollTop += delta - scrollAnchor.offset;
+                        return;
+                    } catch (_) { /* 落到下面按数值恢复 */ }
+                }
+                listDom.scrollTop = preserveScrollTop;
+            };
+            // 原位置比当前这批更靠下时，最多自动追画几批去把它画出来（再多就交回哨兵，
+            // 不能为了对齐位置把上万条一口气铺出来，那就是 OOM 的老路）。
+            const CATCHUP_BATCH_MAX = 5;
+            let catchupBatches = 0;
+
             // 画满这一批就停：尾部挂一个"继续往下"的哨兵，滚到它附近（或点它）再把这一批续上。
             const pauseAtBatch = () => {
                 if (useMask) {
-                    listDom.scrollTop = preserveScrollTop;
+                    restoreScroll();
                     listDom.classList.remove('bvh-list-rendering');
+                }
+                if (scrollAnchor && catchupBatches < CATCHUP_BATCH_MAX && !findAnchorNode(scrollAnchor.key)
+                    && state.generation === generation) {
+                    catchupBatches++;
+                    batchLimit += NEXT_BATCH;
+                    listDom._bvhRendering = true;
+                    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(flush);
+                    else setTimeout(flush, 16);
+                    return;
                 }
                 if (typeof options.onBatch === 'function') options.onBatch();
                 // 暂停期间不算"正在渲染"：这期间来的刷新可以立刻接管（renderTasks 开头会
@@ -8460,7 +8525,7 @@
                 if (finished) {
                     listDom._bvhRenderedCount = appendedTotal;
                     if (useMask) {
-                        listDom.scrollTop = preserveScrollTop;
+                        restoreScroll();
                         listDom.classList.remove('bvh-list-rendering');
                     }
                     if (typeof options.onBatch === 'function') options.onBatch();
@@ -9007,6 +9072,34 @@
             return `<img class="bvh-cover${loadingClass}" src="${escapeHtml(url)}" alt="" loading="lazy" decoding="async">`;
         },
 
+        // 补封面成功后把命中那一行就地换成有图排版（5.16.19）。
+        // 只处理"当前就是无图排版、且数据里有这一条"的情况；已经出图或已撤位的行不再动。
+        applyCoverUpdate(key, cover) {
+            if (!CONFIG.COVER_SHOW) return;
+            const target = String(key || '').toLowerCase();
+            const targetBare = target.split('?')[0];
+            ['bvh-history-list', 'bvh-hp-list'].forEach(id => {
+                const list = document.getElementById(id);
+                if (!list) return;
+                let hit = null;
+                list.querySelectorAll('li[data-record-key]').forEach(li => {
+                    if (hit || li.classList.contains('bvh-list-more')) return;
+                    const k = String(li.dataset.recordKey || '').toLowerCase();
+                    if (!k) return;
+                    if (k === target || k.split('?')[0] === targetBare) hit = li;
+                });
+                if (!hit || hit.querySelector('.bvh-cover')) return;
+                const payload = hit._bvhPayload;
+                if (!payload) return;
+                try {
+                    const fresh = hit._bvhKind === 'record'
+                        ? this._renderRecordItem({ ...payload, pic: cover })
+                        : this._renderSnapItem({ ...payload, pic: cover });
+                    hit.replaceWith(fresh);
+                } catch (_) { /* 单行重画失败不影响其余条目 */ }
+            });
+        },
+
         // 图片加载失败就把节点和图位一起去掉，退回原有纯文字排版。
         // 断网、图床换域名、老记录地址失效都走这条路，用户看到的就是“没有封面”。
         // 结论写进 coverStatusCache，同一次会话里再渲染同一条就直接按结论出，不闪第二次。
@@ -9356,6 +9449,10 @@
 
         _renderSnapItem(snap) {
             const li = document.createElement('li');
+            // 记住这条的键与原始数据：补封面回来时就靠它把这一行原样换成有图排版（5.16.19）。
+            li.dataset.recordKey = snap.bvKey || '';
+            li._bvhPayload = snap;
+            li._bvhKind = 'snap';
             const mediaLabel = this._mediaLabel(snap.mediaType, snap.bvKey);
             const stateMark = this._stateMark(snap);
             const coverTag = this._coverTag(snap.pic);
@@ -9430,6 +9527,8 @@
         _renderRecordItem(it) {
             const li = document.createElement('li');
             li.dataset.recordKey = it.key || '';
+            li._bvhPayload = it;
+            li._bvhKind = 'record';
             const snapshotText = it.snapshots.map(s => `${s.watchTimeStr} ${s.progress}`).join(' | ');
             const mediaLabel = this._mediaLabel(it.mediaType, it.key);
             const stateMark = this._stateMark(it);
@@ -9810,7 +9909,17 @@
         }
     };
 
-    // 【模块 M19 · 采集层：B 站视频卡片 DOM 识别】
+    // 补封面后只换命中那一行（5.16.19）。
+    // 补封面的写入现在是静默的（不广播记录变更），整表重画没有了；这里把"这条有封面了"
+    // 落到界面上：找到对应 li，用同一份数据带新封面重画这一行，别的地方一动不动。
+    window.addEventListener('bvh-cover-filled', event => {
+        const key = String(event?.detail?.key || '').trim();
+        const cover = String(event?.detail?.cover || '').trim();
+        if (!key || !cover) return;
+        try { HistoryListRenderer.applyCoverUpdate(key, cover); } catch (_) { /* 忽略 */ }
+    });
+
+
     // 从首页、搜索、动态、个人空间等页面的卡片中提取标签、链接、BV/分集身份和作者信息，
     // 并把可识别的卡片与本地观看记录对应起来。优先依据稳定的链接/数据标记判断身份，
     // 不应仅依赖容易变化的标题文本或页面样式类名。
@@ -17687,12 +17796,14 @@
             for (const storageKey of this.storageKeysOf(key)) {
                 if (!this.hasRecord(storageKey)) continue;
                 let changed = false;
+                // silent：补封面只改一个显示字段，不能每写一条就让本页列表整表重画一次
+                // （滚动时新出的条目一批批补、一批批重画，观感就是列表一直在闪）。
                 await RecordStore.updateCommitted(storageKey, raw => {
                     const patched = this._patchCover(raw, next, target, bvOnly, targetP);
                     if (!patched) return raw;
                     changed = true;
                     return patched;
-                });
+                }, [], { silent: true });
                 if (changed) return true;
             }
             return false;
@@ -17758,6 +17869,13 @@
                     if (ok) {
                         this._lastError.delete(id);
                         this._lastKind.delete(id);
+                        // 让列表把命中这一行就地换成有图排版（5.16.19）。
+                        // 写入是静默的，不会触发整表重画；这里只通知"这一条有封面了"。
+                        try {
+                            window.dispatchEvent(new CustomEvent('bvh-cover-filled', {
+                                detail: { key: id, cover: normalizeCoverUrl(cover) || cover }
+                            }));
+                        } catch (_) { /* 忽略 */ }
                         return true;
                     }
                     return this._giveUp(id, '记录不在热层也没有可用的冷库副本', 'gone');

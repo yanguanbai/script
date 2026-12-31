@@ -245,12 +245,14 @@
             for (const storageKey of this.storageKeysOf(key)) {
                 if (!this.hasRecord(storageKey)) continue;
                 let changed = false;
+                // silent：补封面只改一个显示字段，不能每写一条就让本页列表整表重画一次
+                // （滚动时新出的条目一批批补、一批批重画，观感就是列表一直在闪）。
                 await RecordStore.updateCommitted(storageKey, raw => {
                     const patched = this._patchCover(raw, next, target, bvOnly, targetP);
                     if (!patched) return raw;
                     changed = true;
                     return patched;
-                });
+                }, [], { silent: true });
                 if (changed) return true;
             }
             return false;
@@ -316,6 +318,13 @@
                     if (ok) {
                         this._lastError.delete(id);
                         this._lastKind.delete(id);
+                        // 让列表把命中这一行就地换成有图排版（5.16.19）。
+                        // 写入是静默的，不会触发整表重画；这里只通知"这一条有封面了"。
+                        try {
+                            window.dispatchEvent(new CustomEvent('bvh-cover-filled', {
+                                detail: { key: id, cover: normalizeCoverUrl(cover) || cover }
+                            }));
+                        } catch (_) { /* 忽略 */ }
                         return true;
                     }
                     return this._giveUp(id, '记录不在热层也没有可用的冷库副本', 'gone');

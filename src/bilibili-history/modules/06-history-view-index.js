@@ -590,7 +590,8 @@
         },
 
         // 把单条记录的新增、修改或删除同步到索引；构建期间则暂存变更。
-        updateKey(key, rawValue, deleted = false) {
+        // silent：只更新索引、不触发本页列表重画（补封面这类只改显示字段的写入用，5.16.19）。
+        updateKey(key, rawValue, deleted = false, silent = false) {
             if (!RecordKey.isRecordKey(key)) return;
             if (this._building) {
                 this._pendingChanges.set(key, { value: rawValue, deleted });
@@ -611,7 +612,7 @@
                 const items = RecordNormalizer.expandToIndexItems(key, rawValue);
                 for (const item of items) this._index.itemsByKey[item.key] = item;
             }
-            this._scheduleRefresh();
+            if (!silent) this._scheduleRefresh();
         },
 
         // 清空内存状态和持久化索引，使下一次读取重新构建。
