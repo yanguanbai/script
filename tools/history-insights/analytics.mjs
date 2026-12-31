@@ -1,5 +1,5 @@
 import { Segment, useDefault } from './vendor/segmentit.mjs';
-import { DOMAINS, classifyContent, domainFromMediaType } from './content-domains.mjs';
+import { DOMAINS, classifyContent, domainFromMediaType, domainForRecord } from './content-domains.mjs';
 
 const STOP_WORDS = new Set([
   '的', '了', '是', '在', '和', '与', '或', '就', '都', '而', '被', '把', '让', '为', '有', '有的', '一个', '这个', '那个', '这些', '那些', '什么', '为什么', '怎么', '怎样', '如何', '哪种', '什么样', '怎么样',
@@ -281,7 +281,7 @@ export function enrichRecord(record) {
   if (!Array.isArray(record.keywords)) record.keywords = keywordsFor(record);
   if (record.domain === undefined) {
     const text = [record.title, record.subtitle, record.collectionTitle, ...(record.tags || [])].filter(Boolean).join(' ');
-    const domain = classifyContent(text) || domainFromMediaType(record.mediaType);
+    const domain = domainForRecord({ text, mediaType: record.mediaType });
     record.domain = domain ? domain.id : null;
     record.domainName = domain ? domain.name : '';
   }
@@ -352,7 +352,7 @@ export function analyze(records, start = 0, end = Infinity) {
       term.watches += Math.max(0, record.count);
       terms.set(word, term);
     }
-    const domainId = record.domain !== undefined ? record.domain : ((classifyContent([record.title, record.subtitle, record.collectionTitle, ...(record.tags || [])].filter(Boolean).join(' ')) || domainFromMediaType(record.mediaType))?.id ?? null);
+    const domainId = record.domain !== undefined ? record.domain : (domainForRecord({ text: [record.title, record.subtitle, record.collectionTitle, ...(record.tags || [])].filter(Boolean).join(' '), mediaType: record.mediaType })?.id ?? null);
     const row = domainRows.get(domainId);
     if (row) { row.videos++; row.watches += Math.max(0, record.count); }
     else unclassified++;

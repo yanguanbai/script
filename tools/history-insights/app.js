@@ -225,13 +225,19 @@ function renderHeatmap(rows) {
 function renderRadar(domains, coverage) {
   const theme = chartTheme();
   const axes = domains.slice();
-  const maximum = Math.max(...axes.map(item => item.watches), 1) * 1.15;
-  $('#radar-coverage').textContent = `已归类 ${coverage.ratio}%`;
+  const maximum = Math.max(...axes.map(item => item.watches), 1) * 1.05;
+  const badge = $('#radar-coverage');
+  if (badge) {
+    badge.textContent = coverage.unclassified
+      ? `已归类 ${coverage.ratio}% · 未归类 ${numberFormat.format(coverage.unclassified)}`
+      : `已归类 ${coverage.ratio}%`;
+    badge.className = coverage.ratio >= 80 ? 'badge badge-green' : coverage.ratio >= 50 ? 'badge badge-amber' : 'badge badge-violet';
+  }
   setChart('radar-chart', {
     animationDuration: 700,
     tooltip: { ...tooltipBase(theme, theme.violet), trigger: 'item', formatter: () => axes.map(item => `<div style="display:flex;justify-content:space-between;gap:14px;font-size:11.5px"><span style="color:${theme.text}">${item.name}</span><strong style="color:${item.color}">${numberFormat.format(item.watches)} 次 / ${numberFormat.format(item.videos)} 条</strong></div>`).join('') },
     radar: {
-      center: ['50%', '52%'], radius: '64%',
+      center: ['50%', '52%'], radius: '64%', splitNumber: 4,
       indicator: axes.map(item => ({ name: item.name, max: maximum })),
       axisName: { color: theme.text, fontSize: 11.5 },
       axisLine: { lineStyle: { color: theme.line } },

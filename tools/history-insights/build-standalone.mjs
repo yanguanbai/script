@@ -27,9 +27,9 @@ const { Segment, useDefault } = (function () {
 ${segmentit}
 return { Segment, useDefault };
 })();
-const { DOMAINS, classifyContent, domainFromMediaType } = (function () {
+const { DOMAINS, classifyContent, domainFromMediaType, domainForRecord } = (function () {
 ${domains}
-return { DOMAINS, classifyContent, domainFromMediaType };
+return { DOMAINS, classifyContent, domainFromMediaType, domainForRecord };
 })();
 const { analyze, loadHistory, mergeHistories } = (function () {
 ${analytics}
