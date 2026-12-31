@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.12
+// @version      5.16.13
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,10 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.13：小窗里的分集带上每集自己的封面，排布与列表内展开合集的分集行一致。
+//         - entries 增加 pic（按 COVER_SHOW 与白名单规范化），渲染成「左图 58×16:9 + 右边两行：
+//           [第几集] 标题（单行省略）/ 进度 · 观看次数」。
+//         - 图挂了就撤掉图位退回纯文字，不留空槽；「展开全部 N 条」按钮内 label 不再被 flex 撑开。
 // 5.16.12：浮层可以滚动了，合集的分集展开也改在浮层里完成。
 //         - 滚不动的原因：浮层自己 overflow:auto，但 window 的 scroll 捕获监听
 //           （hideItemDetailOnShift）把任何滚动都当成"条目移开了"，往浮层里一滚就把它关掉。

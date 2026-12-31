@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.12
+// @version      5.16.13
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,10 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.13：小窗里的分集带上每集自己的封面，排布与列表内展开合集的分集行一致。
+//         - entries 增加 pic（按 COVER_SHOW 与白名单规范化），渲染成「左图 58×16:9 + 右边两行：
+//           [第几集] 标题（单行省略）/ 进度 · 观看次数」。
+//         - 图挂了就撤掉图位退回纯文字，不留空槽；「展开全部 N 条」按钮内 label 不再被 flex 撑开。
 // 5.16.12：浮层可以滚动了，合集的分集展开也改在浮层里完成。
 //         - 滚不动的原因：浮层自己 overflow:auto，但 window 的 scroll 捕获监听
 //           （hideItemDetailOnShift）把任何滚动都当成"条目移开了"，往浮层里一滚就把它关掉。
@@ -8577,8 +8581,10 @@
                     entries: matchedParts.map(part => {
                         const decision = RecordKey.describeResume(part.snapshots);
                         return {
+                            // 每集带自己的封面，排布与列表里展开合集的分集行一致。
+                            pic: CONFIG.COVER_SHOW ? normalizeCoverUrl(part.pic) : '',
                             label: `${this._partLabel(part)} ${part.title || '无标题'}`,
-                            meta: part.lastProgress || '',
+                            meta: `进度 ${part.lastProgress || '0%'} · 观看 ${Number(part.watchCount) || 0} 次`,
                             onPick: () => {
                                 const url = RecordKey.buildUrl(String(part.key || ''), { startSeconds: decision.second });
                                 if (url) window.open(url, '_blank');
@@ -8918,16 +8924,36 @@
                     const row = document.createElement('button');
                     row.type = 'button';
                     row.className = 'bvh-item-detail-entry';
+                    // 小窗里的分集和列表里展开合集的分集行一个样子：左边自己的封面，
+                    // 右边第一行是「第几集 + 标题」，第二行是进度与观看次数。
+                    if (entry.pic) {
+                        row.classList.add('has-cover');
+                        const cover = document.createElement('img');
+                        cover.className = 'bvh-item-detail-entry-cover';
+                        cover.src = entry.pic;
+                        cover.alt = '';
+                        cover.loading = 'lazy';
+                        cover.decoding = 'async';
+                        // 图挂了就退回纯文字那一套，不留一个空槽。
+                        cover.addEventListener('error', () => {
+                            cover.remove();
+                            row.classList.remove('has-cover');
+                        });
+                        row.appendChild(cover);
+                    }
+                    const body = document.createElement('span');
+                    body.className = 'bvh-item-detail-entry-body';
                     const label = document.createElement('span');
                     label.className = 'bvh-item-detail-entry-label';
                     label.textContent = entry.label || '';
-                    row.appendChild(label);
+                    body.appendChild(label);
                     if (entry.meta) {
                         const meta = document.createElement('span');
                         meta.className = 'bvh-item-detail-entry-meta';
                         meta.textContent = entry.meta;
-                        row.appendChild(meta);
+                        body.appendChild(meta);
                     }
+                    row.appendChild(body);
                     row.addEventListener('click', event => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -13163,10 +13189,29 @@
             #bvh-item-detail .bvh-item-detail-entry-meta {
                 flex: 0 0 auto; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
             }
+            /* 带封面的分集行：和列表里展开合集的分集行同构 —— 左图、右边两行文字。
+               图位固定 16:9 且不参与纵向布局，避免图片加载完成后把行高顶开。 */
+            #bvh-item-detail button.bvh-item-detail-entry.has-cover {
+                align-items: center; gap: 9px; padding: 4px 4px;
+            }
+            #bvh-item-detail .bvh-item-detail-entry-cover {
+                flex: 0 0 auto; width: 58px; aspect-ratio: 16 / 9; height: auto;
+                border-radius: 5px; object-fit: cover; background: rgba(0, 0, 0, .07);
+            }
+            #bvh-item-detail .bvh-item-detail-entry-body {
+                flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+            }
+            #bvh-item-detail .bvh-item-detail-entry.has-cover .bvh-item-detail-entry-label { flex: 0 0 auto; }
+            #bvh-item-detail .bvh-item-detail-entry.has-cover .bvh-item-detail-entry-meta {
+                flex: 0 0 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
             /* 「展开全部 N 条」：居中、弱化，看起来是操作而不是一条分集。 */
             #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more {
                 justify-content: center; margin-top: 4px; color: var(--bvh-theme-muted, #77717c);
                 border-top: 1px dashed var(--bvh-theme-border, #eadfe5); border-radius: 0 0 7px 7px;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more .bvh-item-detail-entry-label {
+                flex: 0 0 auto;
             }
             #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more:hover {
                 color: var(--bvh-theme-accent, #fb7299);

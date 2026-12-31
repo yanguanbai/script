@@ -692,8 +692,10 @@
                     entries: matchedParts.map(part => {
                         const decision = RecordKey.describeResume(part.snapshots);
                         return {
+                            // 每集带自己的封面，排布与列表里展开合集的分集行一致。
+                            pic: CONFIG.COVER_SHOW ? normalizeCoverUrl(part.pic) : '',
                             label: `${this._partLabel(part)} ${part.title || '无标题'}`,
-                            meta: part.lastProgress || '',
+                            meta: `进度 ${part.lastProgress || '0%'} · 观看 ${Number(part.watchCount) || 0} 次`,
                             onPick: () => {
                                 const url = RecordKey.buildUrl(String(part.key || ''), { startSeconds: decision.second });
                                 if (url) window.open(url, '_blank');
@@ -1033,16 +1035,36 @@
                     const row = document.createElement('button');
                     row.type = 'button';
                     row.className = 'bvh-item-detail-entry';
+                    // 小窗里的分集和列表里展开合集的分集行一个样子：左边自己的封面，
+                    // 右边第一行是「第几集 + 标题」，第二行是进度与观看次数。
+                    if (entry.pic) {
+                        row.classList.add('has-cover');
+                        const cover = document.createElement('img');
+                        cover.className = 'bvh-item-detail-entry-cover';
+                        cover.src = entry.pic;
+                        cover.alt = '';
+                        cover.loading = 'lazy';
+                        cover.decoding = 'async';
+                        // 图挂了就退回纯文字那一套，不留一个空槽。
+                        cover.addEventListener('error', () => {
+                            cover.remove();
+                            row.classList.remove('has-cover');
+                        });
+                        row.appendChild(cover);
+                    }
+                    const body = document.createElement('span');
+                    body.className = 'bvh-item-detail-entry-body';
                     const label = document.createElement('span');
                     label.className = 'bvh-item-detail-entry-label';
                     label.textContent = entry.label || '';
-                    row.appendChild(label);
+                    body.appendChild(label);
                     if (entry.meta) {
                         const meta = document.createElement('span');
                         meta.className = 'bvh-item-detail-entry-meta';
                         meta.textContent = entry.meta;
-                        row.appendChild(meta);
+                        body.appendChild(meta);
                     }
+                    row.appendChild(body);
                     row.addEventListener('click', event => {
                         event.preventDefault();
                         event.stopPropagation();

@@ -618,10 +618,29 @@
             #bvh-item-detail .bvh-item-detail-entry-meta {
                 flex: 0 0 auto; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
             }
+            /* 带封面的分集行：和列表里展开合集的分集行同构 —— 左图、右边两行文字。
+               图位固定 16:9 且不参与纵向布局，避免图片加载完成后把行高顶开。 */
+            #bvh-item-detail button.bvh-item-detail-entry.has-cover {
+                align-items: center; gap: 9px; padding: 4px 4px;
+            }
+            #bvh-item-detail .bvh-item-detail-entry-cover {
+                flex: 0 0 auto; width: 58px; aspect-ratio: 16 / 9; height: auto;
+                border-radius: 5px; object-fit: cover; background: rgba(0, 0, 0, .07);
+            }
+            #bvh-item-detail .bvh-item-detail-entry-body {
+                flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+            }
+            #bvh-item-detail .bvh-item-detail-entry.has-cover .bvh-item-detail-entry-label { flex: 0 0 auto; }
+            #bvh-item-detail .bvh-item-detail-entry.has-cover .bvh-item-detail-entry-meta {
+                flex: 0 0 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
             /* 「展开全部 N 条」：居中、弱化，看起来是操作而不是一条分集。 */
             #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more {
                 justify-content: center; margin-top: 4px; color: var(--bvh-theme-muted, #77717c);
                 border-top: 1px dashed var(--bvh-theme-border, #eadfe5); border-radius: 0 0 7px 7px;
+            }
+            #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more .bvh-item-detail-entry-label {
+                flex: 0 0 auto;
             }
             #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more:hover {
                 color: var(--bvh-theme-accent, #fb7299);
