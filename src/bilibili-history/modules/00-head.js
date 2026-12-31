@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.0
+// @version      5.16.1
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.1：列表条目改为紧凑三行布局，详细信息改为悬停展开。
+//         - 条目主行只留「标题（两行封顶、超出省略）+ 观看次数 · 作者」，编号、进度、
+//           类型、标签、快照与操作入口收进悬停浮层；标题行数固定，条目高度不再随标题
+//           长短变化，列表整体高度稳定，滚动位置恢复不会来回跳。
+//         - 悬停停留 500ms 才展开详情浮层，滑过列表不触发；浮层贴条目右侧，放不下翻到左侧，
+//           内部提供续播打开 / 从头播放，复杂的次数调整与删除仍走右键菜单。
+//         - 封面缩略图从绝对定位改为条目内的固定 54px 高（16:9），横向空间不足时只截断标题，
+//           面板拉宽即可显示更多标题文字。
 // 5.16.0：观看记录与历史列表支持封面缩略图。
 //         - 封面以链接形式存储：record.pic、容器 pic 与分集 pic 统一规范为 https 的 hdslb 地址
 //           加固定缩略后缀；无值时字段不落盘，读写链路对旧数据保持原样。

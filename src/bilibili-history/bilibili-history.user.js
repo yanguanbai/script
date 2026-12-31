@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.0
+// @version      5.16.1
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.1：列表条目改为紧凑三行布局，详细信息改为悬停展开。
+//         - 条目主行只留「标题（两行封顶、超出省略）+ 观看次数 · 作者」，编号、进度、
+//           类型、标签、快照与操作入口收进悬停浮层；标题行数固定，条目高度不再随标题
+//           长短变化，列表整体高度稳定，滚动位置恢复不会来回跳。
+//         - 悬停停留 500ms 才展开详情浮层，滑过列表不触发；浮层贴条目右侧，放不下翻到左侧，
+//           内部提供续播打开 / 从头播放，复杂的次数调整与删除仍走右键菜单。
+//         - 封面缩略图从绝对定位改为条目内的固定 54px 高（16:9），横向空间不足时只截断标题，
+//           面板拉宽即可显示更多标题文字。
 // 5.16.0：观看记录与历史列表支持封面缩略图。
 //         - 封面以链接形式存储：record.pic、容器 pic 与分集 pic 统一规范为 https 的 hdslb 地址
 //           加固定缩略后缀；无值时字段不落盘，读写链路对旧数据保持原样。
@@ -7678,6 +7686,18 @@
         })[ch]);
     }
 
+    // 悬停详情浮层（5.16.1）。全脚本共用一个节点：列表可能有几百条，每条各带一份浮层
+    // DOM 既浪费内存也没必要，跟着鼠标所指的那条临时挂一个就行。
+    // 500ms 是"确实想停下来看"的门槛——滑过列表不会触发，浮层不会一路闪。
+    let itemDetailTimer = null;
+    let itemDetailHideTimer = null;
+    let itemDetailNode = null;
+    let itemDetailLi = null;
+    // 列表任意一层容器滚动都会让浮层跟条目脱开，收到滚动就直接收起（scroll 不冒泡，走捕获）。
+    function hideItemDetailOnShift() {
+        HistoryListRenderer._hideItemDetail();
+    }
+
     const HistoryListRenderer = {
         _states: new WeakMap(),
         _storageUpdateScheduled: false,
@@ -8265,11 +8285,13 @@
             const expanded = this._expandedGroups.has(stableGroupKey);
 
             const head = document.createElement('div');
-            head.className = 'bvh-group-head';
-            const sortLabel = this._groupSortMode === 'watch' ? '按观看' : '按合集';
-            const isBangumiGroup = allParts.some(item => item.isBangumiPart || /^ep\d+$/i.test(String(item.key || '')));
             // 组头封面：用组内第一个拿得到封面的分集，展开后每一行还有自己的封面。
             const groupCoverTag = this._coverTag(allParts.find(item => item.pic)?.pic);
+            // 组头有封面时加 bvh-group-cover：CSS 据此把图改成 flex 子项（54px 高、16:9）、
+            // 标题限两行。图加载失败只撤 bvh-has-cover，不会把布局改回旧的绝对定位版本。
+            head.className = 'bvh-group-head' + (groupCoverTag ? ' bvh-group-cover' : '');
+            const sortLabel = this._groupSortMode === 'watch' ? '按观看' : '按合集';
+            const isBangumiGroup = allParts.some(item => item.isBangumiPart || /^ep\d+$/i.test(String(item.key || '')));
             head.innerHTML = `
     ${groupCoverTag}
     <div class="bvh-group-main">
@@ -8348,25 +8370,30 @@
                 // 容器展开时已按 part.p 拼好键，这里直接使用即可。
                 const displayPartKey = rawPartKey;
                 const partCoverTag = this._coverTag(part.pic);
-                row.innerHTML = `
-                    ${partCoverTag}
-                    <div class="bvh-part-main-line">
-                        <span class="bvh-part-label">${escapeHtml(this._partLabel(part))}</span>
-                        <span class="bvh-part-title">${this._escapeHtml(part.title || '无标题')}</span>
-                        <button type="button" class="bvh-part-detail-toggle" aria-expanded="false" title="查看观看详情">详情⌄</button>
-                    </div>
-                    <div class="bvh-part-quick-meta">
-                        <span class="bvh-part-bv">${this._escapeHtml(displayPartKey)}</span>
-                        <span>UP：${this._escapeHtml(part.authorName || groupAuthor || '作者未知')}</span>
-                        <span>观看 <strong>${Number(part.watchCount) || 0}</strong> 次</span>
-                        <span>进度 <strong>${this._escapeHtml(part.lastProgress || '0%')}</strong></span>
-                        <span class="bvh-part-quick-time">${this._escapeHtml(recentTime)}</span>
-                    </div>
-                    <div class="bvh-part-details" hidden>
-                        <div class="bvh-part-detail-line"><span>最近观看</span><span>${this._escapeHtml(recentTime)}</span></div>
-                        <div class="bvh-part-snapshots"><div class="bvh-part-section-title">观看快照</div>${snapshotMarkup}</div>
-                    </div>
-                `;
+                // 分集行同样两套形态：有图时把内容收进 bvh-part-body（图 + 正文 flex 横排，
+                // 标题与快速信息各自单行省略，完整信息仍可用「详情⌄」展开）；没图时保持原结构。
+                const partCompact = !!partCoverTag;
+                row.className = 'bvh-part-row' + (partCompact ? ' bvh-part-cover' : '');
+                const partMainLineHtml = `
+                        <div class="bvh-part-main-line">
+                            <span class="bvh-part-label">${escapeHtml(this._partLabel(part))}</span>
+                            <span class="bvh-part-title">${this._escapeHtml(part.title || '无标题')}</span>
+                            <button type="button" class="bvh-part-detail-toggle" aria-expanded="false" title="查看观看详情">详情⌄</button>
+                        </div>
+                        <div class="bvh-part-quick-meta">
+                            <span class="bvh-part-bv">${this._escapeHtml(displayPartKey)}</span>
+                            <span>UP：${this._escapeHtml(part.authorName || groupAuthor || '作者未知')}</span>
+                            <span>观看 <strong>${Number(part.watchCount) || 0}</strong> 次</span>
+                            <span>进度 <strong>${this._escapeHtml(part.lastProgress || '0%')}</strong></span>
+                            <span class="bvh-part-quick-time">${this._escapeHtml(recentTime)}</span>
+                        </div>
+                        <div class="bvh-part-details" hidden>
+                            <div class="bvh-part-detail-line"><span>最近观看</span><span>${this._escapeHtml(recentTime)}</span></div>
+                            <div class="bvh-part-snapshots"><div class="bvh-part-section-title">观看快照</div>${snapshotMarkup}</div>
+                        </div>`;
+                row.innerHTML = partCompact
+                ? `${partCoverTag}<div class="bvh-part-body">${partMainLineHtml}</div>`
+                : partMainLineHtml;
                 // 续播秒数取自该分集自己的快照；拿不到就是 null，退回从头播。
                 const partDecision = RecordKey.describeResume(part.snapshots);
                 const partResumeSecond = partDecision.second;
@@ -8485,29 +8512,201 @@
             }, { once: true });
         },
 
+        // 条目主行只留「标题（两行封顶）+ 观看次数 · 作者」，其余信息（编号、进度、标签、
+        // 快照、操作入口）悬停 500ms 后在浮层里展开。这样条目高度被标题两行钉死，
+        // 不会因为文字长短把整行撑开，横向空间也让给封面图。
+        _bindHoverDetail(li, payload) {
+            if (!payload) return;
+            li._bvhDetailPayload = payload;
+            li.addEventListener('mouseenter', () => this._scheduleItemDetail(li));
+            li.addEventListener('mouseleave', () => this._cancelItemDetail(li));
+            // 点开后浮层就没有继续停留的意义了，顺手收掉。
+            li.addEventListener('click', () => this._hideItemDetail());
+            li.addEventListener('contextmenu', () => this._hideItemDetail());
+        },
+
+        _scheduleItemDetail(li) {
+            if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            itemDetailTimer = setTimeout(() => {
+                itemDetailTimer = null;
+                this._showItemDetail(li);
+            }, 500);
+        },
+
+        // 鼠标离开条目：撤销还没到点的定时器；如果浮层正挂在这条上，留 180ms 缓冲，
+        // 让用户能把鼠标挪进浮层里点按钮，而不是一离开条目浮层就消失。
+        _cancelItemDetail(li) {
+            if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            if (itemDetailLi && itemDetailLi === li) this._scheduleItemDetailHide();
+        },
+
+        _scheduleItemDetailHide() {
+            if (itemDetailHideTimer) clearTimeout(itemDetailHideTimer);
+            itemDetailHideTimer = setTimeout(() => {
+                itemDetailHideTimer = null;
+                this._hideItemDetail();
+            }, 180);
+        },
+
+        _hideItemDetail() {
+            if (itemDetailHideTimer) { clearTimeout(itemDetailHideTimer); itemDetailHideTimer = null; }
+            if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
+            if (itemDetailNode) itemDetailNode.remove();
+            itemDetailNode = null;
+            itemDetailLi = null;
+            window.removeEventListener('scroll', hideItemDetailOnShift, true);
+            window.removeEventListener('resize', hideItemDetailOnShift, true);
+        },
+
+        _showItemDetail(li) {
+            const payload = li && li._bvhDetailPayload;
+            if (!payload || !li.isConnected) return;
+            this._hideItemDetail();
+
+            const node = document.createElement('div');
+            node.id = 'bvh-item-detail';
+            node.setAttribute('role', 'tooltip');
+
+            const title = document.createElement('div');
+            title.className = 'bvh-item-detail-title';
+            title.textContent = payload.title || '无标题';
+            node.appendChild(title);
+
+            (payload.rows || []).forEach(pair => {
+                const [label, value] = pair;
+                if (value == null || value === '') return;
+                const row = document.createElement('div');
+                row.className = 'bvh-item-detail-row';
+                const key = document.createElement('span');
+                key.className = 'bvh-item-detail-key';
+                key.textContent = label;
+                const val = document.createElement('span');
+                val.className = 'bvh-item-detail-val';
+                val.textContent = String(value);
+                row.append(key, val);
+                node.appendChild(row);
+            });
+
+            if ((payload.actions || []).length) {
+                const bar = document.createElement('div');
+                bar.className = 'bvh-item-detail-actions';
+                payload.actions.forEach(action => {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.textContent = action.label;
+                    button.addEventListener('click', event => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        this._hideItemDetail();
+                        action.run();
+                    });
+                    bar.appendChild(button);
+                });
+                node.appendChild(bar);
+            }
+
+            if (payload.hint) {
+                const hint = document.createElement('div');
+                hint.className = 'bvh-item-detail-hint';
+                hint.textContent = payload.hint;
+                node.appendChild(hint);
+            }
+
+            document.body.appendChild(node);
+            itemDetailNode = node;
+            itemDetailLi = li;
+
+            // 先量尺寸再定位：优先贴条目右侧，右边放不下就翻到左侧，纵向不越出视口。
+            const rect = li.getBoundingClientRect();
+            const size = node.getBoundingClientRect();
+            const gap = 10;
+            let left = rect.right + gap;
+            if (left + size.width > window.innerWidth - 8) left = rect.left - size.width - gap;
+            left = Math.max(8, Math.min(left, window.innerWidth - size.width - 8));
+            let top = Math.max(8, Math.min(rect.top, window.innerHeight - size.height - 8));
+            node.style.left = `${Math.round(left)}px`;
+            node.style.top = `${Math.round(top)}px`;
+
+            node.addEventListener('mouseenter', () => {
+                if (itemDetailHideTimer) {
+                    clearTimeout(itemDetailHideTimer);
+                    itemDetailHideTimer = null;
+                }
+            });
+            node.addEventListener('mouseleave', () => this._scheduleItemDetailHide());
+            window.addEventListener('scroll', hideItemDetailOnShift, true);
+            window.addEventListener('resize', hideItemDetailOnShift, true);
+        },
+
         _renderSnapItem(snap) {
             const li = document.createElement('li');
-            li.className = 'bvh-history-item';
             const mediaLabel = this._mediaLabel(snap.mediaType, snap.bvKey);
             const stateMark = this._stateMark(snap);
             const coverTag = this._coverTag(snap.pic);
-            li.innerHTML = `
-                ${coverTag}
-                ${stateMark}
-                <span class="bvh-count-mark">[观看${escapeHtml(snap.watchCount)}次]</span>
-                ${escapeHtml(mediaLabel)} ${escapeHtml(snap.bvKey)} | ${escapeHtml(snap.progress)}
-                <br/>${escapeHtml(snap.title || '无标题')}
-                ${snap.mediaSubtitle ? `<br/><small style="color:#888;">${escapeHtml(snap.mediaSubtitle)}</small>` : ''}
-                ${(snap.mediaTags || []).length ? `<br/><small style="color:#888;">标签：${escapeHtml(snap.mediaTags.join('、'))}</small>` : ''}
-                <br/><small>UP：${escapeHtml(snap.authorName || '作者未知')}</small>
-                <br/><small>观看时间：${escapeHtml(snap.watchTimeStr)}</small>
-            `;
+            // 两种形态：这条有图就走紧凑三行（标题两行 + 次数·作者），没图就保持原来的
+            // 多行排版，信息照旧全在面上。判据只看这条有没有封面地址，和两个开关无关。
+            const compact = !!coverTag;
+            li.className = 'bvh-history-item' + (compact ? ' bvh-compact' : '');
+            if (compact) {
+                li.innerHTML = `
+                    ${coverTag}
+                    <div class="bvh-item-body">
+                        <div class="bvh-item-title">${escapeHtml(snap.title || '无标题')}</div>
+                        <div class="bvh-item-meta">${stateMark}<span class="bvh-count-mark">[观看${escapeHtml(snap.watchCount)}次]</span>${snap.authorName ? ` · ${escapeHtml(snap.authorName)}` : ''}</div>
+                    </div>
+                `;
+            } else {
+                li.innerHTML = `
+                    ${stateMark}
+                    <span class="bvh-count-mark">[观看${escapeHtml(snap.watchCount)}次]</span>
+                    ${escapeHtml(mediaLabel)} ${escapeHtml(snap.bvKey)} | ${escapeHtml(snap.progress)}
+                    <br/>${escapeHtml(snap.title || '无标题')}
+                    ${snap.mediaSubtitle ? `<br/><small style="color:#888;">${escapeHtml(snap.mediaSubtitle)}</small>` : ''}
+                    ${(snap.mediaTags || []).length ? `<br/><small style="color:#888;">标签：${escapeHtml(snap.mediaTags.join('、'))}</small>` : ''}
+                    <br/><small>UP：${escapeHtml(snap.authorName || '作者未知')}</small>
+                    <br/><small>观看时间：${escapeHtml(snap.watchTimeStr)}</small>
+                `;
+            }
+            const resumeSecond = RecordKey.pickResumeSecond([snap]);
             li.onclick = () => {
-                const url = RecordKey.buildUrl(snap.bvKey, { startSeconds: RecordKey.pickResumeSecond([snap]) });
+                const url = RecordKey.buildUrl(snap.bvKey, { startSeconds: resumeSecond });
                 if (url) window.open(url, '_blank');
             };
-            this._bindRecordContextMenu(li, snap.bvKey, null, '', RecordKey.pickResumeSecond([snap]));
+            this._bindRecordContextMenu(li, snap.bvKey, null, '', resumeSecond);
             if (coverTag) this._bindCoverFallback(li, li.querySelector('.bvh-cover'));
+            // 详情浮层只服务紧凑形态：没图的条目已经把编号、进度、UP、时间都排在面上了，
+            // 再叠一层浮层属于重复信息。
+            if (compact) {
+                this._bindHoverDetail(li, {
+                    title: snap.title || '无标题',
+                    rows: [
+                        ['类型', mediaLabel.replace(/[\[\]]/g, '') || '视频'],
+                        ['编号', snap.bvKey],
+                        ['进度', snap.progress],
+                        ['UP', snap.authorName || '作者未知'],
+                        ['观看时间', snap.watchTimeStr],
+                        ['标签', (snap.mediaTags || []).join('、')],
+                        ['副标题', snap.mediaSubtitle]
+                    ],
+                    actions: [
+                        {
+                            label: Number(resumeSecond) > 0 ? '续播打开' : '打开',
+                            run: () => {
+                                const url = RecordKey.buildUrl(snap.bvKey, { startSeconds: resumeSecond });
+                                if (url) window.open(url, '_blank');
+                            }
+                        },
+                        {
+                            label: '从头播放',
+                            run: () => {
+                                const url = RecordKey.buildUrl(snap.bvKey);
+                                if (url) window.open(url, '_blank');
+                            }
+                        }
+                    ],
+                    hint: '右键可调出完整记录操作菜单'
+                });
+            }
             return li;
         },
 
@@ -8515,21 +8714,32 @@
         _renderRecordItem(it) {
             const li = document.createElement('li');
             li.dataset.recordKey = it.key || '';
-            li.className = 'bvh-history-item' + (it._coldDatabaseId ? ' bvh-cold-history-item' : '');
             const snapshotText = it.snapshots.map(s => `${s.watchTimeStr} ${s.progress}`).join(' | ');
             const mediaLabel = this._mediaLabel(it.mediaType, it.key);
             const stateMark = this._stateMark(it);
             const coverTag = this._coverTag(it.pic);
-            li.innerHTML = `
-                ${coverTag}
-                ${stateMark}
-                ${it._coldDatabaseId ? '<span class="bvh-cold-origin">冷库</span> ' : ''}<span class="bvh-count-mark">[观看${escapeHtml(it.watchCount)}次]</span>
-                ${escapeHtml(mediaLabel)} ${escapeHtml(it.key)} | ${escapeHtml(it.lastProgress)}
-                <br/>${escapeHtml(it.title || '无标题')}
-                ${(it.mediaTags || []).length ? `<br/><small style="color:#888;">标签：${escapeHtml(it.mediaTags.join('、'))}</small>` : ''}
-                <br/><small>UP：${escapeHtml(it.authorName || '作者未知')}</small>
-                <br/><small>最近${escapeHtml(CONFIG.MAX_RECORD_COUNT)}次快照：${escapeHtml(snapshotText || '暂无快照')}</small>
-            `;
+            // 与快照条目同一套规则：有图走紧凑三行，没图保持原来的多行完整排版。
+            const compact = !!coverTag;
+            li.className = 'bvh-history-item' + (compact ? ' bvh-compact' : '') + (it._coldDatabaseId ? ' bvh-cold-history-item' : '');
+            if (compact) {
+                li.innerHTML = `
+                    ${coverTag}
+                    <div class="bvh-item-body">
+                        <div class="bvh-item-title">${escapeHtml(it.title || '无标题')}</div>
+                        <div class="bvh-item-meta">${stateMark}${it._coldDatabaseId ? '<span class="bvh-cold-origin">冷库</span>' : ''}<span class="bvh-count-mark">[观看${escapeHtml(it.watchCount)}次]</span> · ${escapeHtml(it.authorName || '作者未知')}</div>
+                    </div>
+                `;
+            } else {
+                li.innerHTML = `
+                    ${stateMark}
+                    ${it._coldDatabaseId ? '<span class="bvh-cold-origin">冷库</span> ' : ''}<span class="bvh-count-mark">[观看${escapeHtml(it.watchCount)}次]</span>
+                    ${escapeHtml(mediaLabel)} ${escapeHtml(it.key)} | ${escapeHtml(it.lastProgress)}
+                    <br/>${escapeHtml(it.title || '无标题')}
+                    ${(it.mediaTags || []).length ? `<br/><small style="color:#888;">标签：${escapeHtml(it.mediaTags.join('、'))}</small>` : ''}
+                    <br/><small>UP：${escapeHtml(it.authorName || '作者未知')}</small>
+                    <br/><small>最近${escapeHtml(CONFIG.MAX_RECORD_COUNT)}次快照：${escapeHtml(snapshotText || '暂无快照')}</small>
+                `;
+            }
             const resumeDecision = RecordKey.describeResume(it.snapshots);
             const resumeSecond = resumeDecision.second;
             // 开发者模式：把"为什么这条不续播"打到控制台，排查点了没跳时不用再猜。
@@ -8544,6 +8754,37 @@
             };
             this._bindRecordContextMenu(li, it.key, null, it._coldDatabaseIds || it._coldDatabaseId || '', resumeSecond);
             if (coverTag) this._bindCoverFallback(li, li.querySelector('.bvh-cover'));
+            if (compact) {
+                this._bindHoverDetail(li, {
+                    title: it.title || '无标题',
+                    rows: [
+                        ['类型', mediaLabel.replace(/[\[\]]/g, '') || '视频'],
+                        ['编号', it.key],
+                        ['进度', it.lastProgress],
+                        ['UP', it.authorName || '作者未知'],
+                        ['快照', snapshotText || '暂无快照'],
+                        ['标签', (it.mediaTags || []).join('、')],
+                        ['来源', it._coldDatabaseId ? '冷库归档' : '本地记录']
+                    ],
+                    actions: [
+                        {
+                            label: Number(resumeSecond) > 0 ? '续播打开' : '打开',
+                            run: () => {
+                                const url = RecordKey.buildUrl(it.key, { startSeconds: resumeSecond });
+                                if (url) window.open(url, '_blank');
+                            }
+                        },
+                        {
+                            label: '从头播放',
+                            run: () => {
+                                const url = RecordKey.buildUrl(it.key);
+                                if (url) window.open(url, '_blank');
+                            }
+                        }
+                    ],
+                    hint: '右键可调整观看次数或删除整条记录'
+                });
+            }
             // 按需补齐（5.16.0）：这条没有封面、两个开关都开着，就把键记进本轮队列，
             // 等整批渲染结束再统一补，避免一边渲染一边发请求。
             if (!it.pic && CONFIG.COVER_RECORD && CONFIG.COVER_SHOW) {
@@ -12361,23 +12602,123 @@
             /* [族 D · 封面] 缩略图（5.16.0）。
                只有拿到合法地址时才加 bvh-has-cover；没有封面、或图片加载失败（onerror 会把
                这个类撤掉并删掉节点）时，下面这些规则一律不生效，排版与没有这功能时一致。
-               两条硬约束，决定这块能不能稳：
+               三条硬约束，决定这块能不能稳、会不会把条目顶高：
                1) 图必须绝对定位、且高度跟着条目走（min() + calc(100%)），绝不参与纵向布局。
                   原先写死 50px 再加 min-height:64px，同一列表里带图/不带图的条目高度不同，
                   任何一次重渲染之后总高度都变，恢复滚动位置就会来回跳。
                2) 比例固定 16:9（aspect-ratio），宽度由高度推出来，所以条目矮的时候图自然变窄，
-                  不会拉成竖长条，也不会把文字挤到下一行。 */
+                  不会拉成竖长条，也不会把文字挤到下一行。
+               3) 占位宽度要克制：条目首行是"[观看N次] [类型] BV号 | 进度"，左右一挤就会折行，
+                  一折行整条就高出一截。图按 40px 高（约 71px 宽）、文字从 84px 起排，首行放得下。 */
             .bvh-cover {
                 position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
-                height: min(50px, calc(100% - 6px)); width: auto; aspect-ratio: 16 / 9;
+                height: min(40px, calc(100% - 8px)); width: auto; aspect-ratio: 16 / 9;
                 display: block; object-fit: cover;
-                overflow: hidden; border-radius: 6px;
+                overflow: hidden; border-radius: 5px;
                 background: rgba(0, 0, 0, .05); pointer-events: none;
             }
-            .bvh-history-item.bvh-has-cover { position: relative; padding-left: 100px; }
-            .bvh-group-head.bvh-has-cover { position: relative; padding-left: 100px; }
-            .bvh-part-row.bvh-has-cover { position: relative; padding-left: 82px; }
-            .bvh-part-row.bvh-has-cover .bvh-cover { left: 8px; height: min(38px, calc(100% - 4px)); }
+            .bvh-history-item.bvh-has-cover:not(.bvh-compact) { position: relative; padding-left: 84px; }
+            /* 合集组头与分集行的封面（5.16.1 适配）：有图才套 bvh-group-cover / bvh-part-cover。
+               这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。
+               现在统一改成 flex 横排：图是普通子项，宽度由内容决定；组头标题限两行，
+               分集行标题单行省略，完整信息仍走「详情⌄」展开，不会因为加图丢掉。 */
+            .bvh-group-head.bvh-group-cover { padding-left: 8px; }
+            .bvh-group-head.bvh-group-cover > .bvh-cover {
+                position: static; left: auto; top: auto; transform: none;
+                flex: 0 0 auto; height: 54px; width: auto; aspect-ratio: 16 / 9;
+                border-radius: 6px; object-fit: cover;
+            }
+            .bvh-group-head.bvh-group-cover .bvh-group-title {
+                display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+                overflow: hidden; word-break: break-word;
+            }
+            .bvh-part-row.bvh-part-cover {
+                display: flex; align-items: center; gap: 8px; padding-left: 8px;
+            }
+            .bvh-part-row.bvh-part-cover > .bvh-cover {
+                position: static; left: auto; top: auto; transform: none;
+                flex: 0 0 auto; height: 40px; width: auto; aspect-ratio: 16 / 9;
+                border-radius: 5px; object-fit: cover;
+            }
+            .bvh-part-row.bvh-part-cover > .bvh-part-body { flex: 1 1 auto; min-width: 0; }
+            .bvh-part-row.bvh-part-cover .bvh-part-title {
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            }
+            .bvh-part-row.bvh-part-cover .bvh-part-quick-meta {
+                display: block; margin-left: 0;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
+            .bvh-part-row.bvh-part-cover .bvh-part-quick-time { white-space: nowrap; }
+            .bvh-part-row.bvh-part-cover .bvh-part-details { margin-left: 0; }
+            /* [族 D · 紧凑条目] 5.16.1。只在"这条真有封面图"时套上 bvh-compact：
+               有图走紧凑三行「图 + 标题两行 + 次数·作者」，没图仍用原来的多行完整排版
+               （编号、进度、UP、快照照旧摆在面上），两套形态由 renderer 按 coverTag 决定。
+               为什么紧凑形态这么排：
+               1) 标题 -webkit-line-clamp:2 把高度钉死。之前是自由换行，标题长短不同就让条目
+                  时高时矮，一条顶两三条，面板里能看到的记录数少一半。
+               2) 图从绝对定位改成 flex 子项，固定 54px 高（16:9 约 96px 宽）。条目高度因此
+                  只由"图高 + 内边距"决定，重渲染后恢复滚动位置不会再因图片加载而漂移。
+               3) 文字块 flex:1 + min-width:0，面板拉宽就把宽度让给标题，省略号自然减少——
+                  面板窄时才截断，不是硬写死字数。 */
+            .bvh-history-item.bvh-compact {
+                position: relative; display: flex; align-items: center; gap: 10px;
+                min-height: 78px; padding: 8px 8px; box-sizing: border-box;
+            }
+            .bvh-compact > .bvh-cover {
+                position: static; left: auto; top: auto; transform: none; pointer-events: none;
+                flex: 0 0 auto; height: 54px; width: auto; aspect-ratio: 16 / 9;
+                border-radius: 6px; object-fit: cover;
+            }
+            .bvh-compact > .bvh-item-body { flex: 1 1 auto; min-width: 0; }
+            .bvh-compact .bvh-item-title {
+                display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+                overflow: hidden; word-break: break-word;
+                line-height: 1.4; min-height: 2.8em; font-weight: 500;
+            }
+            .bvh-compact .bvh-item-meta {
+                margin-top: 3px; line-height: 1.35;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
+            .bvh-compact .bvh-item-meta .bvh-exp-mark,
+            .bvh-compact .bvh-item-meta .bvh-cold-origin { margin-right: 4px; }
+            /* [族 D · 悬停详情] 5.16.1。全脚本共用一个 #bvh-item-detail 节点，
+               挂在 body 上、position: fixed，所以必须走主题 token 才能跟上面板配色。 */
+            #bvh-item-detail {
+                position: fixed; z-index: 2147483647; width: 330px; max-width: calc(100vw - 16px);
+                max-height: 62vh; overflow: auto; box-sizing: border-box;
+                padding: 12px 13px; border-radius: 14px;
+                border: 1px solid var(--bvh-theme-border, #eadfe5);
+                background: var(--bvh-theme-panel, #fffafd);
+                color: var(--bvh-theme-record-text, #39343a);
+                box-shadow: 0 14px 38px rgba(35, 25, 40, .22), inset 0 1px 0 rgba(255, 255, 255, .55);
+                font-size: calc(var(--bvh-ui-font-size, 16px) * .8); line-height: 1.55;
+                animation: bvh-panel-in .16s cubic-bezier(.2, 1.2, .35, 1) both;
+            }
+            #bvh-item-detail .bvh-item-detail-title {
+                margin-bottom: 7px; font-weight: 700; word-break: break-word;
+                color: var(--bvh-theme-accent, #fb7299);
+            }
+            #bvh-item-detail .bvh-item-detail-row { display: flex; gap: 8px; margin: 2px 0; }
+            #bvh-item-detail .bvh-item-detail-key {
+                flex: 0 0 auto; min-width: 46px; color: var(--bvh-theme-muted, #77717c);
+            }
+            #bvh-item-detail .bvh-item-detail-val { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+            #bvh-item-detail .bvh-item-detail-actions {
+                display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px;
+            }
+            #bvh-item-detail button {
+                flex: 1 1 auto; min-height: 30px; padding: 5px 10px; cursor: pointer;
+                border: 1px solid var(--bvh-theme-border, #eadfe5); border-radius: 9px;
+                background: var(--bvh-theme-card, #fff); color: inherit; font-size: inherit;
+                transition: background .18s ease, border-color .18s ease, color .18s ease;
+            }
+            #bvh-item-detail button:hover {
+                border-color: var(--bvh-theme-accent, #fb7299); color: var(--bvh-theme-accent, #fb7299);
+                background: color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 10%, var(--bvh-theme-card, #fff));
+            }
+            #bvh-item-detail .bvh-item-detail-hint {
+                margin-top: 9px; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
+            }
             /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
             .bvh-cover-fill-mask {
                 position: fixed; inset: 0; z-index: 999999; display: flex;

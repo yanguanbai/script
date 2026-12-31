@@ -464,23 +464,123 @@
             /* [族 D · 封面] 缩略图（5.16.0）。
                只有拿到合法地址时才加 bvh-has-cover；没有封面、或图片加载失败（onerror 会把
                这个类撤掉并删掉节点）时，下面这些规则一律不生效，排版与没有这功能时一致。
-               两条硬约束，决定这块能不能稳：
+               三条硬约束，决定这块能不能稳、会不会把条目顶高：
                1) 图必须绝对定位、且高度跟着条目走（min() + calc(100%)），绝不参与纵向布局。
                   原先写死 50px 再加 min-height:64px，同一列表里带图/不带图的条目高度不同，
                   任何一次重渲染之后总高度都变，恢复滚动位置就会来回跳。
                2) 比例固定 16:9（aspect-ratio），宽度由高度推出来，所以条目矮的时候图自然变窄，
-                  不会拉成竖长条，也不会把文字挤到下一行。 */
+                  不会拉成竖长条，也不会把文字挤到下一行。
+               3) 占位宽度要克制：条目首行是"[观看N次] [类型] BV号 | 进度"，左右一挤就会折行，
+                  一折行整条就高出一截。图按 40px 高（约 71px 宽）、文字从 84px 起排，首行放得下。 */
             .bvh-cover {
                 position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
-                height: min(50px, calc(100% - 6px)); width: auto; aspect-ratio: 16 / 9;
+                height: min(40px, calc(100% - 8px)); width: auto; aspect-ratio: 16 / 9;
                 display: block; object-fit: cover;
-                overflow: hidden; border-radius: 6px;
+                overflow: hidden; border-radius: 5px;
                 background: rgba(0, 0, 0, .05); pointer-events: none;
             }
-            .bvh-history-item.bvh-has-cover { position: relative; padding-left: 100px; }
-            .bvh-group-head.bvh-has-cover { position: relative; padding-left: 100px; }
-            .bvh-part-row.bvh-has-cover { position: relative; padding-left: 82px; }
-            .bvh-part-row.bvh-has-cover .bvh-cover { left: 8px; height: min(38px, calc(100% - 4px)); }
+            .bvh-history-item.bvh-has-cover:not(.bvh-compact) { position: relative; padding-left: 84px; }
+            /* 合集组头与分集行的封面（5.16.1 适配）：有图才套 bvh-group-cover / bvh-part-cover。
+               这两处原来是"绝对定位图 + padding-left 让位"，图只有 30–40px 高、文字被挤窄。
+               现在统一改成 flex 横排：图是普通子项，宽度由内容决定；组头标题限两行，
+               分集行标题单行省略，完整信息仍走「详情⌄」展开，不会因为加图丢掉。 */
+            .bvh-group-head.bvh-group-cover { padding-left: 8px; }
+            .bvh-group-head.bvh-group-cover > .bvh-cover {
+                position: static; left: auto; top: auto; transform: none;
+                flex: 0 0 auto; height: 54px; width: auto; aspect-ratio: 16 / 9;
+                border-radius: 6px; object-fit: cover;
+            }
+            .bvh-group-head.bvh-group-cover .bvh-group-title {
+                display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+                overflow: hidden; word-break: break-word;
+            }
+            .bvh-part-row.bvh-part-cover {
+                display: flex; align-items: center; gap: 8px; padding-left: 8px;
+            }
+            .bvh-part-row.bvh-part-cover > .bvh-cover {
+                position: static; left: auto; top: auto; transform: none;
+                flex: 0 0 auto; height: 40px; width: auto; aspect-ratio: 16 / 9;
+                border-radius: 5px; object-fit: cover;
+            }
+            .bvh-part-row.bvh-part-cover > .bvh-part-body { flex: 1 1 auto; min-width: 0; }
+            .bvh-part-row.bvh-part-cover .bvh-part-title {
+                overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+            }
+            .bvh-part-row.bvh-part-cover .bvh-part-quick-meta {
+                display: block; margin-left: 0;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
+            .bvh-part-row.bvh-part-cover .bvh-part-quick-time { white-space: nowrap; }
+            .bvh-part-row.bvh-part-cover .bvh-part-details { margin-left: 0; }
+            /* [族 D · 紧凑条目] 5.16.1。只在"这条真有封面图"时套上 bvh-compact：
+               有图走紧凑三行「图 + 标题两行 + 次数·作者」，没图仍用原来的多行完整排版
+               （编号、进度、UP、快照照旧摆在面上），两套形态由 renderer 按 coverTag 决定。
+               为什么紧凑形态这么排：
+               1) 标题 -webkit-line-clamp:2 把高度钉死。之前是自由换行，标题长短不同就让条目
+                  时高时矮，一条顶两三条，面板里能看到的记录数少一半。
+               2) 图从绝对定位改成 flex 子项，固定 54px 高（16:9 约 96px 宽）。条目高度因此
+                  只由"图高 + 内边距"决定，重渲染后恢复滚动位置不会再因图片加载而漂移。
+               3) 文字块 flex:1 + min-width:0，面板拉宽就把宽度让给标题，省略号自然减少——
+                  面板窄时才截断，不是硬写死字数。 */
+            .bvh-history-item.bvh-compact {
+                position: relative; display: flex; align-items: center; gap: 10px;
+                min-height: 78px; padding: 8px 8px; box-sizing: border-box;
+            }
+            .bvh-compact > .bvh-cover {
+                position: static; left: auto; top: auto; transform: none; pointer-events: none;
+                flex: 0 0 auto; height: 54px; width: auto; aspect-ratio: 16 / 9;
+                border-radius: 6px; object-fit: cover;
+            }
+            .bvh-compact > .bvh-item-body { flex: 1 1 auto; min-width: 0; }
+            .bvh-compact .bvh-item-title {
+                display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+                overflow: hidden; word-break: break-word;
+                line-height: 1.4; min-height: 2.8em; font-weight: 500;
+            }
+            .bvh-compact .bvh-item-meta {
+                margin-top: 3px; line-height: 1.35;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
+            .bvh-compact .bvh-item-meta .bvh-exp-mark,
+            .bvh-compact .bvh-item-meta .bvh-cold-origin { margin-right: 4px; }
+            /* [族 D · 悬停详情] 5.16.1。全脚本共用一个 #bvh-item-detail 节点，
+               挂在 body 上、position: fixed，所以必须走主题 token 才能跟上面板配色。 */
+            #bvh-item-detail {
+                position: fixed; z-index: 2147483647; width: 330px; max-width: calc(100vw - 16px);
+                max-height: 62vh; overflow: auto; box-sizing: border-box;
+                padding: 12px 13px; border-radius: 14px;
+                border: 1px solid var(--bvh-theme-border, #eadfe5);
+                background: var(--bvh-theme-panel, #fffafd);
+                color: var(--bvh-theme-record-text, #39343a);
+                box-shadow: 0 14px 38px rgba(35, 25, 40, .22), inset 0 1px 0 rgba(255, 255, 255, .55);
+                font-size: calc(var(--bvh-ui-font-size, 16px) * .8); line-height: 1.55;
+                animation: bvh-panel-in .16s cubic-bezier(.2, 1.2, .35, 1) both;
+            }
+            #bvh-item-detail .bvh-item-detail-title {
+                margin-bottom: 7px; font-weight: 700; word-break: break-word;
+                color: var(--bvh-theme-accent, #fb7299);
+            }
+            #bvh-item-detail .bvh-item-detail-row { display: flex; gap: 8px; margin: 2px 0; }
+            #bvh-item-detail .bvh-item-detail-key {
+                flex: 0 0 auto; min-width: 46px; color: var(--bvh-theme-muted, #77717c);
+            }
+            #bvh-item-detail .bvh-item-detail-val { flex: 1 1 auto; min-width: 0; word-break: break-word; }
+            #bvh-item-detail .bvh-item-detail-actions {
+                display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px;
+            }
+            #bvh-item-detail button {
+                flex: 1 1 auto; min-height: 30px; padding: 5px 10px; cursor: pointer;
+                border: 1px solid var(--bvh-theme-border, #eadfe5); border-radius: 9px;
+                background: var(--bvh-theme-card, #fff); color: inherit; font-size: inherit;
+                transition: background .18s ease, border-color .18s ease, color .18s ease;
+            }
+            #bvh-item-detail button:hover {
+                border-color: var(--bvh-theme-accent, #fb7299); color: var(--bvh-theme-accent, #fb7299);
+                background: color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 10%, var(--bvh-theme-card, #fff));
+            }
+            #bvh-item-detail .bvh-item-detail-hint {
+                margin-top: 9px; color: var(--bvh-theme-muted, #77717c); font-size: .92em;
+            }
             /* [族 A · 封面补齐面板] 5.16.0。独立浮层，不进设置窗口的滚动区。 */
             .bvh-cover-fill-mask {
                 position: fixed; inset: 0; z-index: 999999; display: flex;
