@@ -1899,9 +1899,13 @@
 
         // key -> { key, title, lastTs, coldIds: Set, cold }
         const candidates = new Map();
+        // 已被确认"没有封面"而跳过的条数，用来在面板上交代清楚为什么候选变少了。
+        let missSkipped = 0;
         const pick = (key, title, lastTs) => {
             const id = String(key || '').trim();
             if (!id || !CoverService.endpointOf(id)) return null;
+            // 确认过没封面的不进候选，连请求都不发；要重试走面板上的"重扫"入口。
+            if (CoverService.isKnownMiss(id)) { missSkipped += 1; return null; }
             let entry = candidates.get(id);
             if (!entry) {
                 entry = { key: id, title: title || '无标题', lastTs: 0, coldIds: new Set(), cold: false };
@@ -1965,6 +1969,14 @@
             .sort((a, b) => b.lastTs - a.lastTs);
 
         if (!missing.length) {
+            const knownMiss = CoverService.missCount();
+            if (knownMiss && confirm(`热层与冷库里都没有待补的记录了。另有 ${knownMiss} 条此前已确认没有封面（已删、私密或接口不返回封面）而被跳过。要清除这些记忆、重新扫一遍吗？`)) {
+                CoverService.clearMiss();
+                CoverService.resetFailures();
+                restoreButton();
+                openCoverFillPanel(overlay);
+                return;
+            }
             alert(databases.length
                 ? '热层与冷库里都没有需要补齐的记录了。'
                 : '没有需要补齐的记录了。');
@@ -1992,10 +2004,11 @@
                 <span>补齐封面</span>
                 <button type="button" data-close aria-label="关闭">✕</button>
             </div>
-            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}补齐速度由并发与间隔决定，当前同时跑 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b> 条、每条之间停 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b> 毫秒。接口配额按账号的<b>累计请求量</b>算，不是按瞬时速度算，所以每补 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条会主动休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；一旦连续失败到 5 次，会先冷却再继续（第 1/2/3 次冷却依次约 ${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}），三次冷却后仍被拒才停下。已写入的条目不会再请求一次，下次打开本面板只列还缺封面的。</p>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出。接口回答"这条没有封面"（已删、私密、番剧/直播接口不返回封面）的条目会被记成「无封面」并长期保存，有效期 ${Math.max(1, Number(CONFIG.COVER_MISS_TTL_DAYS) || 30)} 天，期间不扫描、不请求${missSkipped ? `，本次已跳过 <b>${missSkipped}</b> 条` : ''}；想再试一次用上面的「重扫」按钮清掉这份记忆。网络异常与限流不算「无封面」，不写入这份记忆。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}补齐速度由并发与间隔决定，当前同时跑 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b> 条、每条之间停 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b> 毫秒。接口配额按账号的<b>累计请求量</b>算，不是按瞬时速度算，所以每补 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条会主动休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；一旦连续失败到 5 次，会先冷却再继续（第 1/2/3 次冷却依次约 ${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}），三次冷却后仍被拒才停下。已写入的条目不会再请求一次，下次打开本面板只列还缺封面的。</p>
             <div class="bvh-cover-fill-actions">
                 <button type="button" data-all>全选</button>
                 <button type="button" data-none>全不选</button>
+                ${missSkipped ? `<button type="button" data-rescan title="清除「确认无封面」的记忆，重新扫描一次">重扫（含 ${missSkipped} 条已跳过）</button>` : ''}
                 <span class="bvh-cover-fill-picked" data-picked></span>
                 <button type="button" data-start>开始补齐</button>
                 <button type="button" data-stop hidden>停止</button>
@@ -2051,6 +2064,16 @@
         const close = () => mask.remove();
         panel.querySelector('[data-close]')?.addEventListener('click', close);
         mask.addEventListener('click', event => { if (event.target === mask) close(); });
+        // 重扫：先放掉「确认无封面」的记忆，再重新走一遍候选枚举。
+        // 这条出口是必要的 —— 稿件重新公开后封面会变回可取，没有它那些条目就永远补不上。
+        panel.querySelector('[data-rescan]')?.addEventListener('click', () => {
+            const had = CoverService.missCount();
+            if (!confirm(`将清除 ${had} 条「确认无封面」的记录并重新扫描，这些条目会再请求一次接口。继续？`)) return;
+            CoverService.clearMiss();
+            CoverService.resetFailures();
+            close();
+            openCoverFillPanel(overlay);
+        });
         panel.querySelector('[data-all]')?.addEventListener('click', () => {
             picked.clear();
             missing.forEach(entry => picked.add(entry.key));

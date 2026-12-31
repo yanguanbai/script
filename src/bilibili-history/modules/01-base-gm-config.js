@@ -68,6 +68,9 @@
     const HISTORY_VIEW_INDEX_VERSION = 14;
 
     const EXPIRE_SETTINGS_KEY = 'bvh_expire_settings_v1';
+    // 确认无封面的记录：键 → 首次确认时间戳。属于可丢弃的缓存，
+    // 丢了只是会重新请求一遍，不影响记录本身。
+    const COVER_MISS_KEY = 'bvh_cover_miss_v1';
     const EXPORTED_RECORDS_KEY = 'bvh_exported_record_keys_v1';
     const SHORT_WATCH_SETTINGS_KEY = 'bvh_short_watch_settings_v1';
     const HISTORY_SYNC_SETTINGS_KEY = 'bvh_history_sync_settings_v1';
@@ -192,6 +195,10 @@
         // 最多 COVER_BATCH_MAX_COOL 次；冷却期间可随时点停止，冷却完把被限流的条目放回队列重试。
         COVER_BATCH_COOL: 90,
         COVER_BATCH_MAX_COOL: 3,
+        // 确认"这条没有封面"的持久记录：有效期天数与容量上限。
+        // 记下来的条目以后不再请求接口，也只有它们能从候选里被"重扫"放出来。
+        COVER_MISS_TTL_DAYS: 30,
+        COVER_MISS_MAX: 8000,
     };
 
     const COLOR_THEMES = {

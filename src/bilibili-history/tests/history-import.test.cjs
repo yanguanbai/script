@@ -975,6 +975,70 @@ async function verifyCoverBatchBackoff() {
   console.log('Cover batch backoff on 412 passed');
 }
 
+// "确认没有封面"的持久记忆：接口明确答没有（或非限流的拒绝）就把键记下来，
+// 以后不再请求；被限流的不能记，否则那批就永远补不上了。
+async function verifyCoverMissMemory() {
+  const { CoverService } = ctx.bvhTest;
+  const savedFetch = CoverService.fetchCover;
+  const savedWrite = CoverService.writeCover;
+  const savedCold = CoverService.writeCoverToCold;
+  try {
+    CoverService.clearMiss();
+    CoverService.resetFailures();
+    let calls = 0;
+    CoverService.writeCover = async () => true;
+    CoverService.writeCoverToCold = async () => true;
+
+    // 1. 接口答"没有封面" → 记成无封面
+    CoverService.fetchCover = async () => { calls += 1; return ''; };
+    assert.equal(await CoverService.fillOne('BV1miss0001'), false);
+    assert.equal(calls, 1);
+    assert.equal(CoverService.isKnownMiss('BV1miss0001'), true, '接口答没有封面时要记住');
+
+    // 2. 换一次会话（内存失败名单清空）也不该再打接口
+    CoverService.resetFailures();
+    assert.equal(await CoverService.fillOne('BV1miss0001'), false);
+    assert.equal(calls, 1, '记忆要跨会话生效，刷新后不该再请求');
+
+    // 3. 非限流的接口拒绝（如 404）同样记成无封面
+    CoverService.fetchCover = async () => {
+      calls += 1;
+      const error = new Error('HTTP 404');
+      error.status = 404;
+      throw error;
+    };
+    await CoverService.fillOne('BV1miss0002');
+    assert.equal(CoverService.isKnownMiss('BV1miss0002'), true, '非限流的拒绝也应记成无封面');
+
+    // 4. 限流不能记，否则这批以后再也补不上
+    CoverService.fetchCover = async () => {
+      const error = new Error('HTTP 412');
+      error.status = 412;
+      throw error;
+    };
+    await CoverService.fillOne('BV1miss0003');
+    assert.equal(CoverService.isKnownMiss('BV1miss0003'), false, '被限流的条目不能记成无封面');
+
+    // 5. 落盘：清空并重建实例（模拟刷新）后仍能读到
+    CoverService.flushMiss();
+    await new Promise(resolve => setImmediate(resolve));
+    const stored = records.get('bvh_cover_miss_v1');
+    assert.ok(stored && stored.BV1miss0001, '无封面记忆要写进 GM 存储');
+
+    // 6. 面板上的「重扫」就是清掉这份记忆
+    CoverService.clearMiss();
+    assert.equal(CoverService.isKnownMiss('BV1miss0001'), false);
+    assert.equal(CoverService.missCount(), 0);
+  } finally {
+    CoverService.fetchCover = savedFetch;
+    CoverService.writeCover = savedWrite;
+    CoverService.writeCoverToCold = savedCold;
+    CoverService.resetFailures();
+    CoverService.clearMiss();
+  }
+  console.log('Cover miss memory persistence passed');
+}
+
 await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
@@ -984,5 +1048,6 @@ verifyCollectionPartTitleRepair();
 verifySiblingCollectionTitleRepair();
 await verifyCoverWrite();
 await verifyCoverBatchBackoff();
+await verifyCoverMissMemory();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });

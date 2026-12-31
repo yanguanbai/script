@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.5
+// @version      5.16.6
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,16 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.6：把"确认没有封面"记成持久记录，不再一遍遍重新扫。
+//         - 接口明确答没有封面的条目（已删、私密、接口不返回封面、记录不在本地）
+//           写进 bvh_cover_miss_v1，有效期 COVER_MISS_TTL_DAYS（默认 30 天），
+//           期间补全面板不列、列表渲染不自动补、fillOne 直接短路，一次请求都不发。
+//         - 被限流（412/403/429/网络异常）的不写 —— 那批过一会儿还要再试，
+//           误记成"没封面"就等于永久放弃。
+//         - 落盘按节流做：批量结束统一 flush 一次；文件末尾还有容量上限
+//           COVER_MISS_MAX（8000），超了按确认时间淘汰最旧的，整表是纯缓存，丢了不影响记录。
+//         - 出口：补全面板上的「重扫（含 N 条已跳过）」清掉这份记忆重扫一遍；
+//           稿件重新公开后封面能取回来，靠的就是这个入口。
 // 5.16.5：批量补齐遇上 412 改为"退让后重试"，不再一次碰壁就丢整批。
 //         - 用户实测：补到约 3000 条开始被 412 拒绝，而同一 IP 匿名请求两百多条
 //           毫无问题 —— 说明配额按账号（带 cookie）的累计量算，不是按瞬时速率算，
@@ -344,6 +354,9 @@
     const HISTORY_VIEW_INDEX_VERSION = 14;
 
     const EXPIRE_SETTINGS_KEY = 'bvh_expire_settings_v1';
+    // 确认无封面的记录：键 → 首次确认时间戳。属于可丢弃的缓存，
+    // 丢了只是会重新请求一遍，不影响记录本身。
+    const COVER_MISS_KEY = 'bvh_cover_miss_v1';
     const EXPORTED_RECORDS_KEY = 'bvh_exported_record_keys_v1';
     const SHORT_WATCH_SETTINGS_KEY = 'bvh_short_watch_settings_v1';
     const HISTORY_SYNC_SETTINGS_KEY = 'bvh_history_sync_settings_v1';
@@ -468,6 +481,10 @@
         // 最多 COVER_BATCH_MAX_COOL 次；冷却期间可随时点停止，冷却完把被限流的条目放回队列重试。
         COVER_BATCH_COOL: 90,
         COVER_BATCH_MAX_COOL: 3,
+        // 确认"这条没有封面"的持久记录：有效期天数与容量上限。
+        // 记下来的条目以后不再请求接口，也只有它们能从候选里被"重扫"放出来。
+        COVER_MISS_TTL_DAYS: 30,
+        COVER_MISS_MAX: 8000,
     };
 
     const COLOR_THEMES = {
@@ -16265,9 +16282,13 @@
 
         // key -> { key, title, lastTs, coldIds: Set, cold }
         const candidates = new Map();
+        // 已被确认"没有封面"而跳过的条数，用来在面板上交代清楚为什么候选变少了。
+        let missSkipped = 0;
         const pick = (key, title, lastTs) => {
             const id = String(key || '').trim();
             if (!id || !CoverService.endpointOf(id)) return null;
+            // 确认过没封面的不进候选，连请求都不发；要重试走面板上的"重扫"入口。
+            if (CoverService.isKnownMiss(id)) { missSkipped += 1; return null; }
             let entry = candidates.get(id);
             if (!entry) {
                 entry = { key: id, title: title || '无标题', lastTs: 0, coldIds: new Set(), cold: false };
@@ -16331,6 +16352,14 @@
             .sort((a, b) => b.lastTs - a.lastTs);
 
         if (!missing.length) {
+            const knownMiss = CoverService.missCount();
+            if (knownMiss && confirm(`热层与冷库里都没有待补的记录了。另有 ${knownMiss} 条此前已确认没有封面（已删、私密或接口不返回封面）而被跳过。要清除这些记忆、重新扫一遍吗？`)) {
+                CoverService.clearMiss();
+                CoverService.resetFailures();
+                restoreButton();
+                openCoverFillPanel(overlay);
+                return;
+            }
             alert(databases.length
                 ? '热层与冷库里都没有需要补齐的记录了。'
                 : '没有需要补齐的记录了。');
@@ -16358,10 +16387,11 @@
                 <span>补齐封面</span>
                 <button type="button" data-close aria-label="关闭">✕</button>
             </div>
-            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}补齐速度由并发与间隔决定，当前同时跑 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b> 条、每条之间停 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b> 毫秒。接口配额按账号的<b>累计请求量</b>算，不是按瞬时速度算，所以每补 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条会主动休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；一旦连续失败到 5 次，会先冷却再继续（第 1/2/3 次冷却依次约 ${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}），三次冷却后仍被拒才停下。已写入的条目不会再请求一次，下次打开本面板只列还缺封面的。</p>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出。接口回答"这条没有封面"（已删、私密、番剧/直播接口不返回封面）的条目会被记成「无封面」并长期保存，有效期 ${Math.max(1, Number(CONFIG.COVER_MISS_TTL_DAYS) || 30)} 天，期间不扫描、不请求${missSkipped ? `，本次已跳过 <b>${missSkipped}</b> 条` : ''}；想再试一次用上面的「重扫」按钮清掉这份记忆。网络异常与限流不算「无封面」，不写入这份记忆。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}补齐速度由并发与间隔决定，当前同时跑 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b> 条、每条之间停 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b> 毫秒。接口配额按账号的<b>累计请求量</b>算，不是按瞬时速度算，所以每补 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条会主动休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；一旦连续失败到 5 次，会先冷却再继续（第 1/2/3 次冷却依次约 ${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}、${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}），三次冷却后仍被拒才停下。已写入的条目不会再请求一次，下次打开本面板只列还缺封面的。</p>
             <div class="bvh-cover-fill-actions">
                 <button type="button" data-all>全选</button>
                 <button type="button" data-none>全不选</button>
+                ${missSkipped ? `<button type="button" data-rescan title="清除「确认无封面」的记忆，重新扫描一次">重扫（含 ${missSkipped} 条已跳过）</button>` : ''}
                 <span class="bvh-cover-fill-picked" data-picked></span>
                 <button type="button" data-start>开始补齐</button>
                 <button type="button" data-stop hidden>停止</button>
@@ -16417,6 +16447,16 @@
         const close = () => mask.remove();
         panel.querySelector('[data-close]')?.addEventListener('click', close);
         mask.addEventListener('click', event => { if (event.target === mask) close(); });
+        // 重扫：先放掉「确认无封面」的记忆，再重新走一遍候选枚举。
+        // 这条出口是必要的 —— 稿件重新公开后封面会变回可取，没有它那些条目就永远补不上。
+        panel.querySelector('[data-rescan]')?.addEventListener('click', () => {
+            const had = CoverService.missCount();
+            if (!confirm(`将清除 ${had} 条「确认无封面」的记录并重新扫描，这些条目会再请求一次接口。继续？`)) return;
+            CoverService.clearMiss();
+            CoverService.resetFailures();
+            close();
+            openCoverFillPanel(overlay);
+        });
         panel.querySelector('[data-all]')?.addEventListener('click', () => {
             picked.clear();
             missing.forEach(entry => picked.add(entry.key));
@@ -16504,6 +16544,113 @@
     //
     // 为什么不用 wbi 签名：实测 x/web-interface/view、pgc/view/web/season、
     // live Room/get_info 三个接口都能直接调，加签名只会多一层失败可能。
+
+    // 确认"这条没有封面"的持久记录。
+    //
+    // 为什么要落盘：已删、私密、接口无封面的稿件会稳定返回空，这类记录一旦攒多，
+    // 每次打开补全面板、每次渲染列表都会重新请求一遍 —— 而账号配额是按累计请求量算的
+    // （这一点被"补到约三千条开始 412"的实测确认），白烧在死记录上就直接挤掉了能补的。
+    //
+    // 只记 gone（接口明确没有封面、或记录根本不在本地），不记 throttled：
+    // 被限流的那批过一会儿就该重试，不能当成"没封面"写死。
+    // 带有效期：稿件可能重新公开，过了 TTL 会再试一次；面板也提供"重扫"入口。
+    const CoverMissStore = {
+        _map: null,
+        _dirty: false,
+        _timer: null,
+        _ttlMs() {
+            const days = Number(CONFIG.COVER_MISS_TTL_DAYS);
+            return (Number.isFinite(days) && days > 0 ? days : 30) * 24 * 60 * 60 * 1000;
+        },
+        // 惰性加载：只有用到封面功能时才读这份表，不拖慢启动。
+        _load() {
+            if (this._map) return this._map;
+            const map = new Map();
+            try {
+                const raw = GM_getValue(COVER_MISS_KEY, null);
+                if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                    for (const [key, ts] of Object.entries(raw)) {
+                        const when = Number(ts) || 0;
+                        if (key && when) map.set(String(key), when);
+                    }
+                }
+            } catch (_) { /* 读不到就当空表，功能照旧 */ }
+            this._map = map;
+            return map;
+        },
+        isMiss(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            const when = map.get(id);
+            if (!when) return false;
+            if (Date.now() - when > this._ttlMs()) {
+                map.delete(id);
+                this._dirty = true;
+                this._schedule();
+                return false;
+            }
+            return true;
+        },
+        // 返回 true 表示"这次是新增的标记"。已经记过就不刷新时间戳，
+        // 让有效期从第一次确认开始算，而不是被反复确认无限延长。
+        mark(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            if (map.has(id)) return false;
+            map.set(id, Date.now());
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        forget(key) {
+            const id = String(key || '').trim();
+            const map = this._load();
+            if (!map.delete(id)) return false;
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        clear() {
+            const map = this._load();
+            const had = map.size;
+            map.clear();
+            this._dirty = true;
+            this.flush(true);
+            return had;
+        },
+        count() {
+            return this._load().size;
+        },
+        // 落盘：顺手做过期清理与容量淘汰（按确认时间淘汰最旧的）。
+        // 之所以不在每次 mark 时都写：整表序列化一遍，几千条时会明显卡住补齐主循环。
+        flush(force = false) {
+            if (!this._dirty && !force) return false;
+            const map = this._load();
+            const now = Date.now();
+            const ttl = this._ttlMs();
+            for (const [key, when] of [...map]) if (now - when > ttl) map.delete(key);
+            const max = Math.max(0, Number(CONFIG.COVER_MISS_MAX) || 0);
+            if (max && map.size > max) {
+                const entries = [...map.entries()].sort((a, b) => a[1] - b[1]);
+                for (let index = 0; index < entries.length - max; index += 1) map.delete(entries[index][0]);
+            }
+            const plain = {};
+            for (const [key, when] of map) plain[key] = when;
+            this._dirty = false;
+            try { GM_setValue(COVER_MISS_KEY, plain); } catch (_) { this._dirty = true; }
+            return true;
+        },
+        _schedule() {
+            if (this._timer) return;
+            this._timer = setTimeout(() => {
+                this._timer = null;
+                this.flush();
+            }, 1500);
+        },
+    };
+
     const CoverService = {
         // 本会话内已经确认拿不到封面的键。放在内存里不落盘：
         // 下次打开浏览器值得再试一次，但没有必要在同一次浏览里反复打接口。
@@ -16671,14 +16818,26 @@
             this._failed.add(id);
             this._lastKind.set(id, kind);
             if (reason) this._lastError.set(id, String(reason).slice(0, 80));
+            // 只有"确认没有封面"才落盘记住，避免以后每次重扫都白请求一遍；
+            // 被限流的不写，那批过一会儿还会再试。
+            if (kind === 'gone') CoverMissStore.mark(id);
             return false;
         },
+
+        // 对外暴露三个小口，面板与测试要用。
+        isKnownMiss(key) { return CoverMissStore.isMiss(key); },
+        forgetMiss(key) { return CoverMissStore.forget(key); },
+        clearMiss() { return CoverMissStore.clear(); },
+        missCount() { return CoverMissStore.count(); },
+        flushMiss() { return CoverMissStore.flush(true); },
 
         // 补一条。同一键并发调用会共享同一个请求，不会打两次接口。
         // coldIds 是这条记录所在冷库的 id 列表，热层找不到时用它兜底。
         fillOne(key, coldIds = []) {
             const id = String(key || '').trim();
             if (!id || this._failed.has(id)) return Promise.resolve(false);
+            // 已经确认没封面的直接跳过，一次请求都不发。
+            if (CoverMissStore.isMiss(id)) return Promise.resolve(false);
             if (this._inflight.has(id)) return this._inflight.get(id);
             const task = (async () => {
                 try {
@@ -16721,7 +16880,7 @@
                 .map(entry => (entry && typeof entry === 'object'
                     ? { key: String(entry.key || '').trim(), coldIds: entry.coldIds || entry._coldDatabaseIds || [] }
                     : { key: String(entry || '').trim(), coldIds: [] }))
-                .filter(item => item.key && !this._failed.has(item.key))
+                .filter(item => item.key && !this._failed.has(item.key) && !CoverMissStore.isMiss(item.key))
                 .slice(0, Math.max(0, limit));
             pending.forEach(item => { this.fillOne(item.key, item.coldIds); });
             return pending.map(item => item.key);
@@ -16863,6 +17022,8 @@
                 await Promise.all(Array.from({ length: width }, () => worker()));
             } finally {
                 this._batching = false;
+                // 整批结束（含中止）统一落盘一次：中途每条都写会把主循环拖慢。
+                try { CoverMissStore.flush(true); } catch (_) {}
             }
             report();
             return {

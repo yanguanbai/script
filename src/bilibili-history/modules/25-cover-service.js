@@ -8,6 +8,113 @@
     //
     // 为什么不用 wbi 签名：实测 x/web-interface/view、pgc/view/web/season、
     // live Room/get_info 三个接口都能直接调，加签名只会多一层失败可能。
+
+    // 确认"这条没有封面"的持久记录。
+    //
+    // 为什么要落盘：已删、私密、接口无封面的稿件会稳定返回空，这类记录一旦攒多，
+    // 每次打开补全面板、每次渲染列表都会重新请求一遍 —— 而账号配额是按累计请求量算的
+    // （这一点被"补到约三千条开始 412"的实测确认），白烧在死记录上就直接挤掉了能补的。
+    //
+    // 只记 gone（接口明确没有封面、或记录根本不在本地），不记 throttled：
+    // 被限流的那批过一会儿就该重试，不能当成"没封面"写死。
+    // 带有效期：稿件可能重新公开，过了 TTL 会再试一次；面板也提供"重扫"入口。
+    const CoverMissStore = {
+        _map: null,
+        _dirty: false,
+        _timer: null,
+        _ttlMs() {
+            const days = Number(CONFIG.COVER_MISS_TTL_DAYS);
+            return (Number.isFinite(days) && days > 0 ? days : 30) * 24 * 60 * 60 * 1000;
+        },
+        // 惰性加载：只有用到封面功能时才读这份表，不拖慢启动。
+        _load() {
+            if (this._map) return this._map;
+            const map = new Map();
+            try {
+                const raw = GM_getValue(COVER_MISS_KEY, null);
+                if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+                    for (const [key, ts] of Object.entries(raw)) {
+                        const when = Number(ts) || 0;
+                        if (key && when) map.set(String(key), when);
+                    }
+                }
+            } catch (_) { /* 读不到就当空表，功能照旧 */ }
+            this._map = map;
+            return map;
+        },
+        isMiss(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            const when = map.get(id);
+            if (!when) return false;
+            if (Date.now() - when > this._ttlMs()) {
+                map.delete(id);
+                this._dirty = true;
+                this._schedule();
+                return false;
+            }
+            return true;
+        },
+        // 返回 true 表示"这次是新增的标记"。已经记过就不刷新时间戳，
+        // 让有效期从第一次确认开始算，而不是被反复确认无限延长。
+        mark(key) {
+            const id = String(key || '').trim();
+            if (!id) return false;
+            const map = this._load();
+            if (map.has(id)) return false;
+            map.set(id, Date.now());
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        forget(key) {
+            const id = String(key || '').trim();
+            const map = this._load();
+            if (!map.delete(id)) return false;
+            this._dirty = true;
+            this._schedule();
+            return true;
+        },
+        clear() {
+            const map = this._load();
+            const had = map.size;
+            map.clear();
+            this._dirty = true;
+            this.flush(true);
+            return had;
+        },
+        count() {
+            return this._load().size;
+        },
+        // 落盘：顺手做过期清理与容量淘汰（按确认时间淘汰最旧的）。
+        // 之所以不在每次 mark 时都写：整表序列化一遍，几千条时会明显卡住补齐主循环。
+        flush(force = false) {
+            if (!this._dirty && !force) return false;
+            const map = this._load();
+            const now = Date.now();
+            const ttl = this._ttlMs();
+            for (const [key, when] of [...map]) if (now - when > ttl) map.delete(key);
+            const max = Math.max(0, Number(CONFIG.COVER_MISS_MAX) || 0);
+            if (max && map.size > max) {
+                const entries = [...map.entries()].sort((a, b) => a[1] - b[1]);
+                for (let index = 0; index < entries.length - max; index += 1) map.delete(entries[index][0]);
+            }
+            const plain = {};
+            for (const [key, when] of map) plain[key] = when;
+            this._dirty = false;
+            try { GM_setValue(COVER_MISS_KEY, plain); } catch (_) { this._dirty = true; }
+            return true;
+        },
+        _schedule() {
+            if (this._timer) return;
+            this._timer = setTimeout(() => {
+                this._timer = null;
+                this.flush();
+            }, 1500);
+        },
+    };
+
     const CoverService = {
         // 本会话内已经确认拿不到封面的键。放在内存里不落盘：
         // 下次打开浏览器值得再试一次，但没有必要在同一次浏览里反复打接口。
@@ -175,14 +282,26 @@
             this._failed.add(id);
             this._lastKind.set(id, kind);
             if (reason) this._lastError.set(id, String(reason).slice(0, 80));
+            // 只有"确认没有封面"才落盘记住，避免以后每次重扫都白请求一遍；
+            // 被限流的不写，那批过一会儿还会再试。
+            if (kind === 'gone') CoverMissStore.mark(id);
             return false;
         },
+
+        // 对外暴露三个小口，面板与测试要用。
+        isKnownMiss(key) { return CoverMissStore.isMiss(key); },
+        forgetMiss(key) { return CoverMissStore.forget(key); },
+        clearMiss() { return CoverMissStore.clear(); },
+        missCount() { return CoverMissStore.count(); },
+        flushMiss() { return CoverMissStore.flush(true); },
 
         // 补一条。同一键并发调用会共享同一个请求，不会打两次接口。
         // coldIds 是这条记录所在冷库的 id 列表，热层找不到时用它兜底。
         fillOne(key, coldIds = []) {
             const id = String(key || '').trim();
             if (!id || this._failed.has(id)) return Promise.resolve(false);
+            // 已经确认没封面的直接跳过，一次请求都不发。
+            if (CoverMissStore.isMiss(id)) return Promise.resolve(false);
             if (this._inflight.has(id)) return this._inflight.get(id);
             const task = (async () => {
                 try {
@@ -225,7 +344,7 @@
                 .map(entry => (entry && typeof entry === 'object'
                     ? { key: String(entry.key || '').trim(), coldIds: entry.coldIds || entry._coldDatabaseIds || [] }
                     : { key: String(entry || '').trim(), coldIds: [] }))
-                .filter(item => item.key && !this._failed.has(item.key))
+                .filter(item => item.key && !this._failed.has(item.key) && !CoverMissStore.isMiss(item.key))
                 .slice(0, Math.max(0, limit));
             pending.forEach(item => { this.fillOne(item.key, item.coldIds); });
             return pending.map(item => item.key);
@@ -367,6 +486,8 @@
                 await Promise.all(Array.from({ length: width }, () => worker()));
             } finally {
                 this._batching = false;
+                // 整批结束（含中止）统一落盘一次：中途每条都写会把主循环拖慢。
+                try { CoverMissStore.flush(true); } catch (_) {}
             }
             report();
             return {

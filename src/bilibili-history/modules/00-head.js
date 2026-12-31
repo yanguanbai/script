@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.5
+// @version      5.16.6
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,16 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.6：把"确认没有封面"记成持久记录，不再一遍遍重新扫。
+//         - 接口明确答没有封面的条目（已删、私密、接口不返回封面、记录不在本地）
+//           写进 bvh_cover_miss_v1，有效期 COVER_MISS_TTL_DAYS（默认 30 天），
+//           期间补全面板不列、列表渲染不自动补、fillOne 直接短路，一次请求都不发。
+//         - 被限流（412/403/429/网络异常）的不写 —— 那批过一会儿还要再试，
+//           误记成"没封面"就等于永久放弃。
+//         - 落盘按节流做：批量结束统一 flush 一次；文件末尾还有容量上限
+//           COVER_MISS_MAX（8000），超了按确认时间淘汰最旧的，整表是纯缓存，丢了不影响记录。
+//         - 出口：补全面板上的「重扫（含 N 条已跳过）」清掉这份记忆重扫一遍；
+//           稿件重新公开后封面能取回来，靠的就是这个入口。
 // 5.16.5：批量补齐遇上 412 改为"退让后重试"，不再一次碰壁就丢整批。
 //         - 用户实测：补到约 3000 条开始被 412 拒绝，而同一 IP 匿名请求两百多条
 //           毫无问题 —— 说明配额按账号（带 cookie）的累计量算，不是按瞬时速率算，
