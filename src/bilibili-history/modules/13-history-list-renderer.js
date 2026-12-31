@@ -669,6 +669,8 @@
         _buildSnapMatcher(query, index) {
             const parts = this._splitConditions(query);
             const keywords = (query.keywords || []).length > 0;
+            // 标签与分区条件先用索引收敛候选键，再对候选逐条复核（索引缺失时退回全量判定）。
+            const allowed = index && typeof index.metaCandidates === 'function' ? index.metaCandidates(query) : null;
             const groupTotals = new Map();
             if (parts.totalcount.length && index?.itemsByKey) {
                 for (const key of index.sortedKeys || Object.keys(index.itemsByKey)) {
@@ -680,6 +682,7 @@
                 }
             }
             return snap => {
+                if (allowed && !allowed.has(snap.bvKey)) return false;
                 if (keywords && !SearchQuery.matchKeywords(query, this._buildHaystack(snap))) return false;
                 if (parts.count.length && !SearchQuery.matchCount(query, snap.watchCount)) return false;
                 if (parts.totalcount.length && index?.itemsByKey) {
@@ -707,6 +710,7 @@
         _buildRecordMatcher(query, index) {
             const parts = this._splitConditions(query);
             const keywords = (query.keywords || []).length > 0;
+            const allowed = index && typeof index.metaCandidates === 'function' ? index.metaCandidates(query) : null;
             // 总观看按显示层的合集分组口径统计：同 collectionKey 的记录求和；
             // 没有合集元数据时退回同 BV 的各 P，避免把不同视频混在一起。
             const groupTotals = new Map();
@@ -720,6 +724,7 @@
                 }
             }
             return it => {
+                if (allowed && !allowed.has(it.key)) return false;
                 if (keywords && !SearchQuery.matchKeywords(query, this._buildHaystack(it))) return false;
                 if (parts.count.length && !SearchQuery.matchCount(query, it.watchCount)) return false;
                 if (parts.totalcount.length) {

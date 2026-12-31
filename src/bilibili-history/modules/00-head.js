@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.3
+// @version      6.1.4
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,18 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.4：平台元数据建索引，设置面板按数据域重组。
+//        一、索引
+//         - HistoryViewIndex 新增 metaIndex()：标签名与分区号到记录键的反查表；
+//           metaCandidates(query) 先收敛候选键，再交给逐条判定复核。
+//         - 惰性构建：只在出现标签/分区条件时建一次，数据版本号变化后重建；
+//           不写入持久化索引缓存，避免一万条约六万个标签项把油猴存储撑满。
+//         - 列表快照展开与整记录两条匹配路径都先按候选集过滤。
+//        二、面板结构
+//         - 新增「视频封面」「平台标签与分区」并入「数据与元数据」组，各自成小节；
+//           该组同时容纳导出备份、CSV、记录导入与平台元数据导入。
+//         - 「历史页展示」并入「维护工具」；导航按钮由十项收缩为九项。
+//         - 各组说明压到两行内：只留数量、参数与生效条件，设计原因移入 README。
 // 6.1.3：搜索条件改用空格写法，旧符号写法继续可用。
 //        一、写法
 //         - 标签 汽车、分区 183、次数 3、次数 大于 3、总观看 至少 10、进度 大于 50、

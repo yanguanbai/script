@@ -101,16 +101,15 @@
                     <div class="bvh-settings-body">
                         <section class="bvh-settings-intro">
                             <div class="bvh-settings-intro-mark">✦</div>
-                            <div><strong>按你的观看习惯精细调整</strong><p>设置分九组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据导入导出、维护工具、运行日志、开发者模式。每组开头都写明这组管什么、改动会带来什么后果；滑轨上的节点是常用值，点击即可平滑移动，右侧数字框可直接输入精确值。</p></div>
+                            <div><strong>按你的观看习惯精细调整</strong><p>设置分九组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据与元数据、维护工具、运行日志、开发者模式。滑轨节点为常用值，右侧数字框可输入精确值。</p></div>
                         </section>
                         <nav class="bvh-settings-nav" aria-label="设置分组导航">
                             <button type="button" data-nav="bvh-group-theme">界面配色</button>
                             <button type="button" data-nav="bvh-group-panel-size">面板尺寸</button>
                             <button type="button" data-nav="bvh-group-dedup">观看去重</button>
                             <button type="button" data-nav="bvh-group-retain">记录与保留</button>
-                        <button type="button" data-nav="bvh-group-cover">视频封面</button>
                             <button type="button" data-nav="bvh-group-cold">冷库与存储</button>
-                            <button type="button" data-nav="bvh-group-transfer">数据导入导出</button>
+                            <button type="button" data-nav="bvh-group-transfer">数据与元数据</button>
                             <button type="button" data-nav="bvh-group-maint">维护工具</button>
                             <button type="button" data-nav="bvh-group-log">运行日志</button>
                             <button type="button" data-nav="bvh-group-dev">开发者模式</button>
@@ -188,26 +187,6 @@
                             <label class="bvh-setting-row"><span>短观看阈值 <b id="bvh-setting-short-value"></b><small title="播放位置严格小于该秒数的记录会被视为短观看，按下面的保留天数清理。建议值：5 秒。">ⓘ</small></span><input id="bvh-setting-short" type="range" min="0" max="120" step="1"></label>
                             <label class="bvh-setting-row"><span>短观看保留天数 <b id="bvh-setting-retention-value"></b><small title="短观看记录保留多久；0 表示立即符合清理条件。建议值：7 天。">ⓘ</small></span><input id="bvh-setting-retention" type="range" min="0" max="365" step="1"></label>
                         </div>
-                        <div class="bvh-setting-group" id="bvh-group-cover"><h4>视频封面</h4>
-                            <p class="bvh-setting-note">这一组管理观看记录的封面缩略图。记录里只保存封面地址、不保存图片本体：每条约 100 字节，一万条约 1 MB。缩略图在列表渲染时从 B 站图床按需加载，比例固定 16:9、尺寸随条目高度自适应；地址失效或加载失败时该条目自动回到纯文字排版，不留占位。采集需要在联网状态下打开对应的视频页、番剧页、直播页或官方历史页。</p>
-                            <label class="bvh-setting-row"><span>记录封面 <small title="在视频播放页、番剧页、直播页与官方历史卡片上采集封面地址并写入对应记录。关闭后停止新增采集，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-record><span class="bvh-toggle-track" aria-hidden="true"></span></label>
-                            <label class="bvh-setting-row"><span>显示封面 <small title="在历史列表与分组标题中渲染封面缩略图。关闭后只停用渲染，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-show><span class="bvh-toggle-track" aria-hidden="true"></span></label>
-                            <div class="bvh-cold-management">
-                                <button type="button" data-cover-fill>补齐封面…</button>
-                            </div>
-                            <p class="bvh-setting-note" data-cover-status>补齐封面用于处理开启采集之前留下的记录：面板先列出所有缺封面的条目，可逐条勾选；请求按并发 2、间隔 350ms 限速执行，连续失败达到阈值自动中止。开关改动后需点“保存设置”生效。</p>
-                        </div>
-                        <div class="bvh-setting-group" id="bvh-group-region"><h4>平台标签与分区</h4>
-                            <p class="bvh-setting-note">这一组管理记录里的平台元数据：视频标签与分区编号。标签是发布者逐条标注的内容描述（单条约 5~6 个词，估 60 字节），分区编号是整数（单条约 12 字节）；两者都不保存名称对照，名称与内容域的映射由观看报告端按版本维护，脚本只采集平台给出的原始值，规则调整时不必回写历史记录。报告端判定顺序为平台标签、平台分区、标题关键词、作者名。</p>
-                            <div class="bvh-cold-management">
-                                <button type="button" data-enrich-fill>补齐标签与分区…</button>
-                            </div>
-                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。用外部已采集的元数据表补记录，走“数据导入导出”里的“导入平台元数据”。</p>
-                        </div>
-                        <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
-                            <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
-                            <label class="bvh-setting-row"><span>本次同步明细 <small title="开启后，官方历史同步结束会在历史页顶部插入这张卡片（新增 N · 更新 M，可展开逐条看、可复制）；关闭则不插卡片，同步照常进行。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-sync-card><span class="bvh-toggle-track" aria-hidden="true"></span></label>
-                        </div>
                         <div class="bvh-setting-group" id="bvh-group-cold"><h4>冷库与存储</h4>
                             <p class="bvh-setting-note bvh-primary-note" data-primary-note hidden></p>
                             <p class="bvh-setting-note">这一组管理 IndexedDB 冷库。归档会把超过“归档年龄”的记录从油猴热层搬进冷库，热层副本再按“热层保留天数”延迟删除：宽限期内两边都在，到期时先按当时的热层内容重新归档一次、回读校验通过才删，所以这段时间里新增的观看不会丢。归档年龄设为 0 会启用 DB 主存模式（全部记录只写数据库、更快也更省油猴存储）。该模式可以用下面的“退出主存模式”回到油猴存储：当前库整份转为归档，热层从零开始记录。导出与导入在下一组，这里只负责归档与库本身。</p>
@@ -230,8 +209,8 @@
                                 </div>
                             </div>
                         </div>
-                        <div class="bvh-setting-group" id="bvh-group-transfer"><h4>数据导入导出</h4>
-                            <p class="bvh-setting-note">导出的 JSON 是唯一能登记为“已备份”的格式；只有确认文件确实保存之后，清理才会删除对应记录。CSV 供分析查看，不参与备份判定。两条导入路径语义不同，下面的说明写清了区别。</p>
+                        <div class="bvh-setting-group" id="bvh-group-transfer"><h4>数据与元数据</h4>
+                            <p class="bvh-setting-note">导出、导入记录，以及补齐封面与平台标签、分区。JSON 是唯一能登记“已备份”的格式，CSV 只供查看。</p>
                             <div class="bvh-cold-management">
                                 <button type="button" data-cold-export-all data-backup-export>导出完整备份</button>
                                 <button type="button" data-backup-csv>导出热层 CSV</button>
@@ -258,9 +237,24 @@
                                 <p class="bvh-setting-note" data-backup-pending-buttons hidden>三个按钮的区别：①“用系统对话框另存”＝重新弹一次保存对话框把这份备份写到指定位置，写入完成即自动登记，适合第一次被浏览器拦下的情况；②“我已在下载列表确认过文件”＝仅表示你亲眼确认过文件已落盘，由你为这次保存背书，脚本不会去写盘；③“取消这次备份”＝丢弃这份待确认内容，什么都不登记。</p>
                                 <p class="bvh-setting-note" data-backup-pending-hint hidden></p>
                             </div>
+                            <h5>视频封面</h5>
+                            <p class="bvh-setting-note">记录只存封面地址、不存图片本体，每条约 100 字节。列表按需从图床加载 16:9 缩略图，失败退回纯文字、不留空位。采集需打开对应的视频页、番剧页、直播页或官方历史页。</p>
+                            <label class="bvh-setting-row"><span>记录封面 <small title="在视频播放页、番剧页、直播页与官方历史卡片上采集封面地址并写入对应记录。关闭后停止新增采集，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-record><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                            <label class="bvh-setting-row"><span>显示封面 <small title="在历史列表与分组标题中渲染封面缩略图。关闭后只停用渲染，已采集的地址保留。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-cover-show><span class="bvh-toggle-track" aria-hidden="true"></span></label>
+                            <div class="bvh-cold-management">
+                                <button type="button" data-cover-fill>补齐封面…</button>
+                            </div>
+                            <p class="bvh-setting-note" data-cover-status>补齐封面只处理缺封面的记录，可逐条勾选；并发 2、间隔 350ms，连续失败达阈值自动中止。开关改动需点保存生效。</p>
+                            <h5>平台标签与分区</h5>
+                            <p class="bvh-setting-note">标签（约 60 字节/条）与分区编号（12 字节/条）只存平台原值，不存名称对照；名称与内容域映射由报告端维护，规则调整不必回写记录。报告端判定顺序为标签、分区、标题关键词、作者名。</p>
+                            <div class="bvh-cold-management">
+                                <button type="button" data-enrich-fill>补齐标签与分区…</button>
+                            </div>
+                            <p class="bvh-setting-note" data-enrich-status>补齐先标签后分区，并发受限，连续失败冷却后放回重试，可随时中止；稿件已失效的条目记入负缓存，标签 90 天、分区 180 天内不再请求。外部已采集的数据走上方「导入平台元数据」。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-maint"><h4>维护工具</h4>
-                            <p class="bvh-setting-note bvh-danger-note">⚠ 本组包含会改写、合并或删除记录的操作，其中“清空全部记录”不可恢复；开始前建议先完成一次已确认备份。四个结构维护操作原本只在油猴菜单里，现在也放在这里，执行结果会显示在下方并写入运行日志。</p>
+                            <p class="bvh-setting-note bvh-danger-note">⚠ 本组含改写、合并与删除操作，“清空全部记录”不可恢复，开始前先完成一次已确认备份。执行结果写在下方并记入运行日志。</p>
+                            <label class="bvh-setting-row"><span>本次同步明细 <small title="开启后，官方历史同步结束会在历史页顶部插入一张卡片（新增 N · 更新 M，可展开逐条看、可复制）；关闭则不插卡片，同步照常进行。明细只存在当前会话，刷新即消失。">ⓘ</small></span><input type="checkbox" class="bvh-toggle-input" data-sync-card><span class="bvh-toggle-track" aria-hidden="true"></span></label>
                             <div class="bvh-cold-management">
                                 <button type="button" class="bvh-danger" data-maint="reset-counts">⚠ 重置所有观看次数为 1</button>
                                 <button type="button" class="bvh-danger" data-maint="merge-ep">⚠ 归并单集到整季</button>
@@ -905,7 +899,7 @@
             } catch (error) { alert(`冷库导入失败：${error.message}`); }
             finally { coldFile.value = ''; await refreshColdDatabaseInfo(true); }
         }));
-        // ── 数据导入导出：范围选择、备份确认闸门、CSV 与导入入口 ──
+        // ── 数据与元数据：范围选择、备份确认闸门、CSV 与导入入口 ──
         // 确认闸门的意义：只有确认文件确实保存后，才把记录登记为“已备份”，清理才敢删。
         const backupStateText = overlay.querySelector('[data-backup-state-text]');
         const pendingActions = overlay.querySelector('[data-backup-pending]');
@@ -1151,7 +1145,7 @@
                             lines: [
                                 '!观看次数的原值不会另存副本，执行后无法恢复成原来的次数。',
                                 '!列表默认按观看次数排序，重置后几乎所有记录都会挤在“1 次”这一档，看起来顺序会变。',
-                                '想保留原次数，请先在“数据导入导出”里导出完整备份并确认保存。'
+                                '想保留原次数，请先在“数据与元数据”里导出完整备份并确认保存。'
                             ],
                             confirm: '这些后果我接受，继续'
                         },
@@ -1187,7 +1181,7 @@
                                 '!并入后分集键消失：之后没法再按分集单独查看或删除，只能看到季记录里的合并结果。',
                                 '!如果某个分集其实属于另一季（旧数据的身份写错了），合并后归属就固定下来，脚本不会自动纠正。',
                                 '!季记录的观看次数按合并规则取较大值，不做累加。',
-                                '想留底请先在“数据导入导出”里导出完整备份并确认保存。'
+                                '想留底请先在“数据与元数据”里导出完整备份并确认保存。'
                             ],
                             confirm: '这些后果我接受，继续'
                         },
@@ -1205,7 +1199,7 @@
             'migrate': () => {
                 // 迁移会删旧键，缺备份时 migrateToContainerStructure 内部也会直接中止（E2004），这里提前说明，别让用户白读三步。
                 if (!StorageApi.hasConfirmedBackup()) {
-                    setMaintStatus('⚠ 还不能迁移：迁移会删除旧的分P键，开始前必须已有一份“已确认保存”的备份。请到“数据导入导出”导出并确认保存后再来。');
+                    setMaintStatus('⚠ 还不能迁移：迁移会删除旧的分P键，开始前必须已有一份“已确认保存”的备份。请到“数据与元数据”导出并确认保存后再来。');
                     return null;
                 }
                 const allKeys = GM_listValues().filter(k => RecordKey.isRecordKey(k)).length;

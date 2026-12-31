@@ -368,6 +368,79 @@
             return this._index;
         },
 
+        // ── 平台元数据索引（6.1.4）──
+        // 标签名与分区号到记录键的反查表。惰性构建：只有出现标签/分区条件时才建一次，
+        // 普通搜索与不搜索都不受影响；数据版本变化后自动重建。
+        // 不写入持久化缓存：一万条记录约六万个标签项，放进索引缓存会把油猴存储撑满。
+        metaIndex() {
+            const version = Number(this._version) || 0;
+            if (this._metaIndex && this._metaIndexVersion === version) return this._metaIndex;
+            const byTag = new Map();
+            const byTid = new Map();
+            const itemsByKey = this._index?.itemsByKey || {};
+            const keys = this._index?.sortedKeys || Object.keys(itemsByKey);
+            let tagged = 0;
+            let located = 0;
+            for (const key of keys) {
+                const item = itemsByKey[key];
+                if (!item) continue;
+                const tags = Array.isArray(item.mediaTags) ? item.mediaTags : null;
+                if (tags && tags.length) {
+                    tagged += 1;
+                    for (const raw of tags) {
+                        const name = String(raw || '').trim().toLowerCase();
+                        if (!name) continue;
+                        const bucket = byTag.get(name);
+                        if (bucket) bucket.push(key); else byTag.set(name, [key]);
+                    }
+                }
+                const tid = Number(item.mediaTid) || 0;
+                if (tid > 0) {
+                    located += 1;
+                    const bucket = byTid.get(tid);
+                    if (bucket) bucket.push(key); else byTid.set(tid, [key]);
+                }
+            }
+            this._metaIndex = {
+                byTag, byTid,
+                tagCount: byTag.size,
+                regionCount: byTid.size,
+                recordCount: keys.length,
+                taggedCount: tagged,
+                locatedCount: located
+            };
+            this._metaIndexVersion = version;
+            return this._metaIndex;
+        },
+
+        // 按标签与分区条件先求出候选键集合，交给逐条判定复核。
+        // 返回 null 表示没有这类条件，调用方照常全量遍历。
+        metaCandidates(query) {
+            const conds = Array.isArray(query?.conditions) ? query.conditions : [];
+            const tagConds = conds.filter(c => c.type === 'tag');
+            const regionConds = conds.filter(c => c.type === 'region');
+            if (!tagConds.length && !regionConds.length) return null;
+            const index = this.metaIndex();
+            const buckets = [];
+            for (const cond of tagConds) {
+                const hit = new Set();
+                for (const [name, keys] of index.byTag) {
+                    if (!cond.needles.some(needle => name.includes(needle))) continue;
+                    for (const key of keys) hit.add(key);
+                }
+                buckets.push(hit);
+            }
+            for (const cond of regionConds) buckets.push(new Set(index.byTid.get(cond.value) || []));
+            let out = buckets[0];
+            for (let i = 1; i < buckets.length; i += 1) {
+                const next = new Set();
+                for (const key of out) if (buckets[i].has(key)) next.add(key);
+                out = next;
+                if (!out.size) break;
+            }
+            return out;
+        },
+
         // 延迟保存索引，合并短时间内的多次更新，减少存储写入。
         _scheduleSave() {
             if (!this._index) return;
