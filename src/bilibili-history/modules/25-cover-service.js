@@ -238,6 +238,7 @@
                 .filter(Boolean))];
             this._aborted = false;
             this._batching = true;
+            this._stopReason = '';
             const total = list.length;
             let done = 0, filled = 0, failed = 0, consecutiveFail = 0;
             const filledKeys = [];
@@ -245,10 +246,25 @@
             // 上限放到 24：实测这个接口在高并发下仍不触发 412，
             // 慢的时候用户可以在控制台把 COVER_BATCH_CONCURRENCY 调高，不会被硬夹回去。
             const width = Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1));
+            // 累计量才是触发 412 的主因（实测补到约三千条开始被拒），
+            // 所以除了调速率，还要在途中主动松手、撞墙后退让。
+            const maxFail = Math.max(1, Number(CONFIG.COVER_BATCH_MAX_FAIL) || 5);
+            const chunk = Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0);
+            const restSeconds = Math.max(0, Number(CONFIG.COVER_BATCH_REST) || 0);
+            const coolSeconds = Math.max(0, Number(CONFIG.COVER_BATCH_COOL) || 0);
+            const maxCool = Math.max(0, Number(CONFIG.COVER_BATCH_MAX_COOL) || 0);
+            let coolCount = 0;
+            const state = { coolingUntil: 0, coolingAttempt: 0, resting: false };
             const report = () => {
                 try {
+                    const left = state.coolingUntil ? Math.max(1, Math.ceil((state.coolingUntil - Date.now()) / 1000)) : 0;
                     onProgress?.({
-                        done, total, filled, failed, stopped: this._aborted,
+                        done, total, filled, failed,
+                        stopped: this._aborted,
+                        stopReason: this._stopReason,
+                        coolingSeconds: left,
+                        coolingAttempt: state.coolingAttempt,
+                        resting: state.resting,
                         // 最近三条失败原因，用来判断是限流、没这条记录还是接口改结构
                         reasons: [...this._lastError.values()].slice(-3)
                     });
@@ -256,7 +272,68 @@
             };
             report();
 
+            // 可中断的等待：点「停止」立刻返回，不用等冷却或休整走完。
+            const wait = ms => new Promise(resolve => {
+                const until = Date.now() + Math.max(0, ms);
+                const tick = () => {
+                    if (this._aborted || Date.now() >= until) { resolve(); return; }
+                    setTimeout(tick, Math.min(500, Math.max(0, until - Date.now())));
+                };
+                tick();
+            });
+
             const queue = list.slice();
+            // 分段休整：每补完 chunk 条主动歇一次，把累计请求摊薄。
+            // 多个 worker 共享同一道闸，先到的负责开门，其余在门外等。
+            let restedAt = 0;
+            let restGate = null;
+            const restIfNeeded = async () => {
+                if (!chunk || !restSeconds || done - restedAt < chunk) return;
+                if (restGate) { await restGate; return; }
+                restedAt = done;
+                state.resting = true;
+                report();
+                restGate = wait(restSeconds * 1000).then(() => {
+                    state.resting = false;
+                    restGate = null;
+                    report();
+                });
+                await restGate;
+            };
+            // 冷却重试：连续失败到阈值时先退让再继续，最多 maxCool 次。
+            // 光冷却不够：被 412 的键已经从队列里取走了，冷却完必须放回队列，
+            // 否则"冷却后重试"只是空转。所以失败时把这些键攒下来，冷却结束统一重新排队。
+            // 一次碰壁就把整批丢掉、让用户从头再来，是最伤人的做法。
+            const throttledKeys = [];
+            let coolGate = null;
+            const coolDown = async () => {
+                if (coolGate) { await coolGate; return true; }
+                if (coolCount >= maxCool || !coolSeconds) return false;
+                coolCount += 1;
+                const ms = coolSeconds * 1000 * Math.pow(2, coolCount - 1);
+                state.coolingUntil = Date.now() + ms;
+                state.coolingAttempt = coolCount;
+                report();
+                coolGate = wait(ms).then(() => {
+                    state.coolingUntil = 0;
+                    coolGate = null;
+                });
+                await coolGate;
+                if (this._aborted) return false;
+                consecutiveFail = 0;
+                // 清掉"被限流"的失败记忆，再把键塞回队列；计数同步回退，
+                // 进度会往回退一小格，这是真实情况（这批要重来）。
+                this.resetFailures('throttled');
+                const retry = throttledKeys.splice(0);
+                if (retry.length) {
+                    done = Math.max(0, done - retry.length);
+                    failed = Math.max(0, failed - retry.length);
+                    queue.push(...retry);
+                }
+                report();
+                return true;
+            };
+
             const worker = async () => {
                 while (queue.length && !this._aborted) {
                     const key = queue.shift();
@@ -270,17 +347,20 @@
                     if (ok) { filled += 1; filledKeys.push(key); consecutiveFail = 0; } else {
                         failed += 1;
                         // 只有可疑限流才累计连续失败；"这条本来没封面"不该打断整批。
-                        if (this._lastKind.get(key) !== 'gone') consecutiveFail += 1;
+                        if (this._lastKind.get(key) !== 'gone') {
+                            consecutiveFail += 1;
+                            throttledKeys.push(key);
+                        }
                     }
                     report();
-                    // 连续失败多半是被限流（412 / 频繁请求），立刻停，别把账号拖进去。
-                    if (consecutiveFail >= CONFIG.COVER_BATCH_MAX_FAIL) {
+                    if (consecutiveFail >= maxFail) {
+                        if (await coolDown()) continue;
+                        this._stopReason = 'throttled';
                         this._aborted = true;
                         break;
                     }
-                    if (queue.length && !this._aborted && gap) {
-                        await new Promise(resolve => setTimeout(resolve, gap));
-                    }
+                    await restIfNeeded();
+                    if (queue.length && !this._aborted && gap) await wait(gap);
                 }
             };
             try {
@@ -289,7 +369,14 @@
                 this._batching = false;
             }
             report();
-            return { total, done, filled, failed, stopped: this._aborted, filledKeys, reasons: [...this._lastError.values()].slice(-3) };
+            return {
+                total, done, filled, failed,
+                stopped: this._aborted,
+                stopReason: this._stopReason,
+                cooled: coolCount,
+                filledKeys,
+                reasons: [...this._lastError.values()].slice(-3)
+            };
         },
 
         abort() {
@@ -297,10 +384,22 @@
         },
 
         // 用户在设置里重新打开开关时，清掉失败记忆，允许再试一次。
-        resetFailures() {
-            this._failed.clear();
-            this._lastError.clear();
-            this._lastKind.clear();
+        // 传 'throttled' 只清被限流的那一批：冷却结束后它们值得再试，
+        // 而"这条本来就没封面"（gone）不该被反复请求。
+        resetFailures(kind = null) {
+            if (!kind) {
+                this._failed.clear();
+                this._lastError.clear();
+                this._lastKind.clear();
+                return;
+            }
+            for (const id of [...this._failed]) {
+                if (this._lastKind.get(id) === kind) {
+                    this._failed.delete(id);
+                    this._lastError.delete(id);
+                    this._lastKind.delete(id);
+                }
+            }
         },
     };
 

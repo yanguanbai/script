@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'bilibili-history.user.js'), 'utf8');
 assert.match(source, /\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/);
-const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode, pickThemeSettings, normalizeCoverUrl, CoverService };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
+const script = source.replace(/\bmainInit\(\)\.catch\(error => console\.error\([^\n]+\)\);\s*\}\)\(GM_getValue,\s*GM_setValue,\s*GM_deleteValue,\s*GM_listValues\);\s*$/, 'globalThis.bvhTest = { StorageApi, RecordStore, RecordNormalizer, RecordKey, SearchQuery, HistoryListRenderer, mergeContainers, applyContainerTitle, repairCollectionPartTitles, resolveSiblingCollectionTitle, groupContainersByCollectionKey, collectionPartIdentity, ColdArchiveStore, ColdArchiveApi, StorageRouter, DevMode, pickThemeSettings, normalizeCoverUrl, CoverService, CONFIG };\n})(GM_getValue, GM_setValue, GM_deleteValue, GM_listValues);');
 const records = new Map();
 const databases = new Map();
 let failWrites = false;
@@ -149,7 +149,9 @@ const ctx = {
   FileReader: class {
     readAsText() { importCompletion = Promise.resolve(this.onload({ target: { result: JSON.stringify(fixture) } })); }
   },
-  setTimeout() {}, clearTimeout() {},
+  // 补齐的冷却与休整都靠 setTimeout 计时；原来这里是空实现，会让相关用例直接挂死，
+  // 所以接到 node 的真实定时器上（其它用例只当它是"秒回"，不受影响）。
+  setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: id => clearTimeout(id),
   requestAnimationFrame() {},
 };
 vm.createContext(ctx);
@@ -912,6 +914,67 @@ async function verifyCommittedToleratesColdPromotionMerge() {
   records.delete(key);
   console.log('Committed write verification tolerates cold promotion merge cases passed');
 }
+// 批量补齐的退避行为：被限流时先冷却、再把键放回队列重试，
+// 而不是一次碰壁就把整批丢掉。用户实测补到约三千条开始被 412 拒绝。
+async function verifyCoverBatchBackoff() {
+  const { CoverService, CONFIG } = ctx.bvhTest;
+  const saved = { ...CONFIG };
+  const savedFetch = CoverService.fetchCover;
+  const savedWrite = CoverService.writeCover;
+  const savedCold = CoverService.writeCoverToCold;
+  try {
+    CONFIG.COVER_BATCH_CONCURRENCY = 2;
+    CONFIG.COVER_BATCH_INTERVAL = 0;
+    CONFIG.COVER_BATCH_MAX_FAIL = 3;
+    CONFIG.COVER_BATCH_CHUNK = 0;
+    CONFIG.COVER_BATCH_REST = 0;
+    CONFIG.COVER_BATCH_COOL = 0.05; // 50ms：测试里不真等 90 秒
+    CONFIG.COVER_BATCH_MAX_COOL = 3;
+
+    const keys = Array.from({ length: 9 }, (unused, index) => `BV1backoff${index}`);
+    // 用时间窗模拟真实情况：一开始持续 412，等冷却把时间拖过去之后接口恢复。
+    const startedAt = Date.now();
+    const throttledWindow = 300;
+    CoverService.fetchCover = async () => {
+      if (Date.now() - startedAt < throttledWindow) {
+        const error = new Error('HTTP 412');
+        error.status = 412;
+        throw error;
+      }
+      return 'https://i0.hdslb.com/bfs/archive/backoff.jpg';
+    };
+    CoverService.writeCover = async () => true;
+    CoverService.writeCoverToCold = async () => true;
+    CoverService.resetFailures();
+
+    const progress = [];
+    const result = await CoverService.fillMany(keys, { onProgress: state => progress.push(state) });
+    assert.equal(result.stopped, false, '限流只应触发冷却，不该直接把整批停掉');
+    assert.ok(result.cooled >= 1, '应当记录冷却次数');
+    assert.equal(result.filled, keys.length, '冷却后重回队列的键最终都应补上');
+    assert.ok(progress.some(state => state.coolingSeconds > 0), '进度回调要能报告"正在冷却"');
+
+    // 冷却次数用尽后仍被限流，才允许真正停止
+    CoverService.fetchCover = async () => {
+      const error = new Error('HTTP 412');
+      error.status = 412;
+      throw error;
+    };
+    CoverService.resetFailures();
+    CONFIG.COVER_BATCH_MAX_COOL = 1;
+    const stopped = await CoverService.fillMany(keys.slice(0, 3), {});
+    assert.equal(stopped.stopped, true, '冷却用尽后应当停止');
+    assert.equal(stopped.stopReason, 'throttled');
+  } finally {
+    Object.assign(CONFIG, saved);
+    CoverService.fetchCover = savedFetch;
+    CoverService.writeCover = savedWrite;
+    CoverService.writeCoverToCold = savedCold;
+    CoverService.resetFailures();
+  }
+  console.log('Cover batch backoff on 412 passed');
+}
+
 await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
@@ -920,5 +983,6 @@ await verifyArchivedCollectionTitleRepair();
 verifyCollectionPartTitleRepair();
 verifySiblingCollectionTitleRepair();
 await verifyCoverWrite();
+await verifyCoverBatchBackoff();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });

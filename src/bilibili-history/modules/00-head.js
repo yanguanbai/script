@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.4
+// @version      5.16.5
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,20 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.5：批量补齐遇上 412 改为"退让后重试"，不再一次碰壁就丢整批。
+//         - 用户实测：补到约 3000 条开始被 412 拒绝，而同一 IP 匿名请求两百多条
+//           毫无问题 —— 说明配额按账号（带 cookie）的累计量算，不是按瞬时速率算，
+//           一味提高并发到这一步就无效了。
+//         - 分段休整：每补 COVER_BATCH_CHUNK 条主动歇 COVER_BATCH_REST 秒，
+//           把请求摊薄，尽量不去撞那根线。
+//         - 冷却重试：连续失败达到阈值时，先冷却 COVER_BATCH_COOL×2^(n-1) 秒
+//           （默认 90/180/360），最多 COVER_BATCH_MAX_COOL 次。冷却期间能点停止；
+//           冷却完把"被限流"的失败记忆清掉、并把这一批键放回队列重试 ——
+//           只冷却不重排队等于空转，这是本版最容易漏掉的点。
+//         - 冷却次数用尽后仍被拒才真正停止，返回 stopReason='throttled'，
+//           面板据此提示"已补的都已写入，过一段时间再点再补一次"。
+//         - 打开补全面板时会放掉上一轮被限流的失败记忆，让那些条目重新进候选；
+//           确认没封面（gone）的继续记住，不反复请求。
 // 5.16.4：批量补齐提速。
 //         - 限速默认值从并发 2 / 间隔 350ms 一路调到并发 8 / 间隔 200ms。原来补
 //           一万条要 35~50 分钟，几乎全耗在节流上。匿名实测（不带登录态）：

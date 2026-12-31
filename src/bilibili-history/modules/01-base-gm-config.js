@@ -180,8 +180,18 @@
         // 写入会很快成为真正的瓶颈，网络再快也会被写入拖住。
         COVER_BATCH_CONCURRENCY: 8,
         COVER_BATCH_INTERVAL: 200,
-        // 连续失败到这个数就判定被限流，立刻停并提示稍后再试。
+        // 连续失败到这个数就判定被限流，进入冷却而不是直接放弃整批。
         COVER_BATCH_MAX_FAIL: 5,
+        // 分段休整：每补完这么多条主动歇 COVER_BATCH_REST 秒。
+        // 用户实测补到约三千条开始被 412 拒绝，而同一 IP 匿名请求两百多条毫无问题，
+        // 说明配额按账号（带 cookie）的累计量算，不是瞬时速率算 —— 一味提高并发到这里就没用了，
+        // 得让整批在途中主动松手几次。
+        COVER_BATCH_CHUNK: 1000,
+        COVER_BATCH_REST: 90,
+        // 撞墙后的冷却：第 n 次冷却 COVER_BATCH_COOL × 2^(n-1) 秒（默认 90、180、360），
+        // 最多 COVER_BATCH_MAX_COOL 次；冷却期间可随时点停止，冷却完把被限流的条目放回队列重试。
+        COVER_BATCH_COOL: 90,
+        COVER_BATCH_MAX_COOL: 3,
     };
 
     const COLOR_THEMES = {
