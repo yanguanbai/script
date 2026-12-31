@@ -109,7 +109,7 @@
             document.getElementById('hp-export').onclick = () => StorageApi.exportAllRecords();
             document.getElementById('hp-export-csv').onclick = StorageApi.exportCSVRecords;
             document.getElementById('hp-import').onclick = guardWhileCoverFilling(StorageApi.importRecords);
-            // 刷新（5.16.21）：列表默认是静态快照，后台写进来的记录只落存储、不自动重画。
+            // 刷新（6.0.0）：列表默认是静态快照，后台写进来的记录只落存储、不自动重画。
             // 用户点这里才真正重读一遍；重画后滚动位置按当前行保住。
             document.getElementById('hp-refresh').onclick = () => {
                 try { refreshOpenHistoryLists(true); } catch (_) { /* 列表没打开时忽略 */ }

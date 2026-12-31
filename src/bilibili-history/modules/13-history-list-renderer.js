@@ -92,7 +92,7 @@
         return coverNetworkProbe;
     }
 
-    // 封面的「看到才加载」（5.16.20）：图位在渲染时就摆好（几何固定、带 data-src），
+    // 封面的「看到才加载」（6.0.0）：图位在渲染时就摆好（几何固定、带 data-src），
     // 但一个字节都不请求；只有它真的滚进可视区附近，才换上 src 去取。
     // 之前是一开面板就把整页几百张图全推出去，既卡又多占图床限流配额。
     let coverLazyObserver = null;
@@ -464,7 +464,7 @@
                 ? options.preserveScrollTop
                 : null;
             const useMask = preserveScrollTop != null;
-            // 本次渲染读到的是"哪个数据版本"，画完时按它标记已展示（5.16.24）。
+            // 本次渲染读到的是"哪个数据版本"，画完时按它标记已展示（6.0.0）。
             // 必须在这里取值：flush 在 rAF 里跑，晚于本函数实际执行位置声明会踩 TDZ。
             const startDataVersion = (typeof currentDataVersion === 'function') ? currentDataVersion() : 0;
 
@@ -511,7 +511,7 @@
                 return null;
             };
             // 画到哪就把锚点校正到哪：锚点还没画出来（在更后面）就只按数值滚，继续画再校。
-            // 只校一次（5.16.23）：锚点一旦找到并校正成功，本次渲染的位置就定住了。
+            // 只校一次（6.0.0）：锚点一旦找到并校正成功，本次渲染的位置就定住了。
             // 之后滚到底续画走的是 appendChild 追加，内容只往下长、上方一条不动，
             // 再校一次等于把用户从底部硬拽回当初那条 —— 用户看到的就是"拖到底自动弹回顶部"。
             let scrollRestored = false;
@@ -1182,12 +1182,12 @@
             if (coverStatusCache.get(url) === 'fail') {
                 return `<img class="bvh-cover bvh-cover-miss" alt="" decoding="async">`;
             }
-            // 一律只摆图位 + data-src，真正取图交给可视区观察器（5.16.20）：
+            // 一律只摆图位 + data-src，真正取图交给可视区观察器（6.0.0）：
             // 首屏只有可见的那几条会发请求，往下滚到哪再取哪。
             return `<img class="bvh-cover bvh-cover-loading" data-src="${escapeHtml(url)}" alt="" decoding="async">`;
         },
 
-        // 索引构建期间等待的上限：超时就退回"先画最近快照"，避免永远停在骨架上。
+        // 索引构建期等待的上限：超过这个时间连骨架都不摆了，直接按能拿到的东西画。
         _historyIdxWaitExpired(listDom) {
             const now = TimeTool.now();
             const since = Number(listDom._bvhIdxWaitSince) || 0;
@@ -1195,7 +1195,8 @@
             return (now - since) > 9000;
         },
 
-        // 索引构建期的列表骨架：一行文案 + 几条带扫光的占位行，比孤零零一行字更像"在干活"。
+        // 列表骨架：一行文案 + 几条带扫光的占位行，比孤零零一行字更像"在干活"。
+        // 只在"连最近快照缓存都没有"的真冷启动时用；有缓存就直接画真条目。
         _listSkeleton(text) {
             const li = document.createElement('li');
             li.className = 'bvh-history-loading bvh-list-skeleton';
@@ -1236,7 +1237,7 @@
             observeCovers(list);
         },
 
-        // 图位存在与否决定排版；取图成败只影响图位里显示什么，不再改动排版（5.16.20）。
+        // 图位存在与否决定排版；取图成败只影响图位里显示什么，不再改动排版（6.0.0）。
         // 以前失败就 img.remove() + 去掉 bvh-has-cover，整行从"有图排版"塌成"完整多行排版"，
         // 行高一变，滚到一半的列表就被顶走 —— 这正是用户说的"位置被顶回上面"。
         _bindCoverFallback(li, img) {

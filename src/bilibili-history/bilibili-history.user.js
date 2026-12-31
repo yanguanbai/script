@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.24
+// @version      6.0.0
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,7 +27,26 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 5.16.19：滚动中被反复重画、位置被顶掉 —— 断掉"补封面写库 → 列表刷新"的自激环，并给重画加滚动锚。
+// 6.0.0：长列表稳定性大版本 —— 封面按需出图、列表不再自己刷新、滚动位置不再被打掉。
+//        这版把 5.16.20 ~ 5.16.24 的连续修补合成一条主线，对外算一次大更新。
+//        一、封面按需加载
+//         - 渲染只摆图位 + data-src，进视区才真的取图；首屏请求从上万档的几百张降到个位数。
+//         - 索引未就绪时输出"待定图位"（占位扫光、无 data-src、不请求），版式先按有图排，
+//           索引好了只换 src 不换版式，不再出现"紧凑行突然变成多行"的行高跳变。
+//         - 图位几何固定；取图失败定格成一块浅灰（bvh-cover-miss），既不撤图位也不重试。
+//         - 骨架与占位色改走主题变量（--bvh-cover-base/hi、--bvh-skel-base/hi），
+//           深色面板下不再是"黑底黑块"，扫光动画看得见。
+//        二、列表不再自己刷新
+//         - 列表改成静态快照：后台来源（官方历史同步、冷库写入、跨标签页、补封面、索引重建）
+//           一律只把记录落库，不重画前台列表；工具条新增「刷新」按钮，点它才重画一次。
+//         - 红点提示按数据版本号比较（HistoryViewIndex._version）：
+//           只有记录真的增删改才亮，索引重建、空跑一次同步都不亮；点刷新立刻清掉。
+//         - 首屏立刻画"最近 N 条"（独立快照缓存），不再一进面板就摆骨架等整份索引；
+//           索引建完自动补画一次完整列表，不需要用户手动点刷新。
+//        三、滚动位置
+//         - 触底续画是纯 append，位置恢复只生效一次：用户滚到底不会再被拽回上面。
+//         - 重画前的"查锚点 → 定位"保留，但锚点一旦校正就不再重复干预。
+
 //         - 补封面写记录改 silent（StorageRouter.updateRecord 新参数）：只更新索引，不广播本页
 //           记录变更、不触发整表重画；跨标签页信号照旧发。补成功改为派发 bvh-cover-filled，
 //           列表只把命中那一行按新封面重画一次。
@@ -2951,7 +2970,7 @@
             }
             if (!this._index) return;
             this._dirtyKeys.add(key);
-            // 数据版本号（5.16.24）：只在"记录内容真的变了"时递增，
+            // 数据版本号（6.0.0）：只在"记录内容真的变了"时递增，
             // 用来判断前台列表要不要点亮"有新记录"，索引重建、空跑刷新都不算。
             this._version = (this._version || 0) + 1;
             // 先删除该 key 对应的全部索引条目（含容器展开的分集条目）。
@@ -3002,7 +3021,7 @@
         refreshOpenHistoryLists(true, { quiet: true });
     }
 
-    // 有新记录未展示（5.16.21）：面板打开后列表是"静态快照"，后台写进来的新记录只落在存储里，
+    // 有新记录未展示（6.0.0）：面板打开后列表是"静态快照"，后台写进来的新记录只落在存储里，
     // 不在前台重画。要看到新数据，用户点工具栏的"刷新"，或者做搜索/筛选/导入这类主动操作。
     // 这样就不会出现"翻到第两千条、后台每 200ms 重画一次整表、位置被打回顶部"的死循环。
     let historyHasNewData = false;
@@ -3020,7 +3039,7 @@
     // UI 挂载/重建后补一次按钮状态（按钮是后加的，有新记录未展示可能先于它出现）。
     function refreshHistoryNewBadge() { syncRefreshNewBadge(); }
 
-    // 列表当前展示的是"哪个数据版本"（5.16.24）。只有存储里的版本比它新，才值得点亮提示。
+    // 列表当前展示的是"哪个数据版本"（6.0.0）。只有存储里的版本比它新，才值得点亮提示。
     // 索引重建、空跑刷新、重复的 quiet 通知都不会改变版本，所以不会再出现"数据没变却一直亮着点"。
     let historyShownVersion = 0;
     function currentDataVersion() {
@@ -8088,7 +8107,7 @@
         return coverNetworkProbe;
     }
 
-    // 封面的「看到才加载」（5.16.20）：图位在渲染时就摆好（几何固定、带 data-src），
+    // 封面的「看到才加载」（6.0.0）：图位在渲染时就摆好（几何固定、带 data-src），
     // 但一个字节都不请求；只有它真的滚进可视区附近，才换上 src 去取。
     // 之前是一开面板就把整页几百张图全推出去，既卡又多占图床限流配额。
     let coverLazyObserver = null;
@@ -8460,7 +8479,7 @@
                 ? options.preserveScrollTop
                 : null;
             const useMask = preserveScrollTop != null;
-            // 本次渲染读到的是"哪个数据版本"，画完时按它标记已展示（5.16.24）。
+            // 本次渲染读到的是"哪个数据版本"，画完时按它标记已展示（6.0.0）。
             // 必须在这里取值：flush 在 rAF 里跑，晚于本函数实际执行位置声明会踩 TDZ。
             const startDataVersion = (typeof currentDataVersion === 'function') ? currentDataVersion() : 0;
 
@@ -8507,7 +8526,7 @@
                 return null;
             };
             // 画到哪就把锚点校正到哪：锚点还没画出来（在更后面）就只按数值滚，继续画再校。
-            // 只校一次（5.16.23）：锚点一旦找到并校正成功，本次渲染的位置就定住了。
+            // 只校一次（6.0.0）：锚点一旦找到并校正成功，本次渲染的位置就定住了。
             // 之后滚到底续画走的是 appendChild 追加，内容只往下长、上方一条不动，
             // 再校一次等于把用户从底部硬拽回当初那条 —— 用户看到的就是"拖到底自动弹回顶部"。
             let scrollRestored = false;
@@ -9178,12 +9197,12 @@
             if (coverStatusCache.get(url) === 'fail') {
                 return `<img class="bvh-cover bvh-cover-miss" alt="" decoding="async">`;
             }
-            // 一律只摆图位 + data-src，真正取图交给可视区观察器（5.16.20）：
+            // 一律只摆图位 + data-src，真正取图交给可视区观察器（6.0.0）：
             // 首屏只有可见的那几条会发请求，往下滚到哪再取哪。
             return `<img class="bvh-cover bvh-cover-loading" data-src="${escapeHtml(url)}" alt="" decoding="async">`;
         },
 
-        // 索引构建期间等待的上限：超时就退回"先画最近快照"，避免永远停在骨架上。
+        // 索引构建期等待的上限：超过这个时间连骨架都不摆了，直接按能拿到的东西画。
         _historyIdxWaitExpired(listDom) {
             const now = TimeTool.now();
             const since = Number(listDom._bvhIdxWaitSince) || 0;
@@ -9191,7 +9210,8 @@
             return (now - since) > 9000;
         },
 
-        // 索引构建期的列表骨架：一行文案 + 几条带扫光的占位行，比孤零零一行字更像"在干活"。
+        // 列表骨架：一行文案 + 几条带扫光的占位行，比孤零零一行字更像"在干活"。
+        // 只在"连最近快照缓存都没有"的真冷启动时用；有缓存就直接画真条目。
         _listSkeleton(text) {
             const li = document.createElement('li');
             li.className = 'bvh-history-loading bvh-list-skeleton';
@@ -9232,7 +9252,7 @@
             observeCovers(list);
         },
 
-        // 图位存在与否决定排版；取图成败只影响图位里显示什么，不再改动排版（5.16.20）。
+        // 图位存在与否决定排版；取图成败只影响图位里显示什么，不再改动排版（6.0.0）。
         // 以前失败就 img.remove() + 去掉 bvh-has-cover，整行从"有图排版"塌成"完整多行排版"，
         // 行高一变，滚到一半的列表就被顶走 —— 这正是用户说的"位置被顶回上面"。
         _bindCoverFallback(li, img) {
@@ -10793,9 +10813,9 @@
             // 但页面未整页刷新前不再用后续 DOM 扫描结果替换这批 official 候选。
             HistoryViewIndex.pinOfficialSnapshotsFromHistoryCards(cardDataList, nowTs);
 
-            // 同步结束不重画列表（5.16.22）：在官方历史页翻页会反复触发自动同步，
+            // 同步结束不重画列表（6.0.0）：在官方历史页翻页会反复触发自动同步，
             // 每同步完就整表重画一次，用户正看的列表就被顶掉一次。
-            // 记录已落库；只有"这次同步真的改了数据（版本变了）"才点亮刷新提示（5.16.24），
+            // 记录已落库；只有"这次同步真的改了数据（版本变了）"才点亮刷新提示（6.0.0），
             // 空跑一次同步不会亮红点。
             try { markHistoryHasNewDataIfChanged(); } catch (_) { /* 忽略 */ }
 
@@ -13644,7 +13664,7 @@
                3) 占位宽度要克制：条目首行是"[观看N次] [类型] BV号 | 进度"，左右一挤就会折行，
                   一折行整条就高出一截。图按 40px 高（约 71px 宽）、文字从 84px 起排，首行放得下。 */
             .bvh-cover {
-                /* 图位底色/扫光走变量：深色面板下黑色低透明度等于看不见，必须换亮色（5.16.20）。 */
+                /* 图位底色/扫光走变量：深色面板下黑色低透明度等于看不见，必须换亮色（6.0.0）。 */
                 --bvh-cover-base: rgba(120, 110, 125, .10);
                 --bvh-cover-hi: rgba(120, 110, 125, .22);
                 position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
@@ -13677,10 +13697,10 @@
             @media (prefers-reduced-motion: reduce) {
                 .bvh-cover.bvh-cover-loading { animation: none; }
             }
-            /* 已确认出不了的图（5.16.20）：图位保留、定格成一块浅灰，不再扫光也不再重试。
+            /* 已确认出不了的图（6.0.0）：图位保留、定格成一块浅灰，不再扫光也不再重试。
                保留图位是为了排版稳定 —— 撤掉图位会让该行塌成完整多行排版，行高一变列表就窜。 */
             .bvh-cover.bvh-cover-miss { background: var(--bvh-cover-base, rgba(120, 110, 125, .10)); }
-            /* 索引构建期的列表骨架（5.16.20）：一行文案 + 几条占位行，形状与真条目一致。
+            /* 索引构建期的列表骨架（6.0.0）：一行文案 + 几条占位行，形状与真条目一致。
                颜色走主题变量：深色面板下用黑色低透明度等于看不见，必须换成亮色扫光。 */
             .bvh-list-skeleton {
                 --bvh-skel-base: rgba(120, 110, 125, .10);
@@ -14193,7 +14213,7 @@
                 background: rgba(255,240,245,.9); border-color: #ffc2d2; transform: translateY(-1px);
             }
             .bvh-hp-actions button:focus { outline: none; }
-            /* 刷新按钮（5.16.21）：列表默认是静态快照，后台写进来的记录不自动重画。
+            /* 刷新按钮（6.0.0）：列表默认是静态快照，后台写进来的记录不自动重画。
                有新数据时按钮点亮并带一个小红点，点一下才重新读取。 */
             #hp-refresh { flex: 0 0 auto; position: relative; }
             #hp-refresh.bvh-has-new {
@@ -15051,7 +15071,7 @@
             document.getElementById('hp-export').onclick = () => StorageApi.exportAllRecords();
             document.getElementById('hp-export-csv').onclick = StorageApi.exportCSVRecords;
             document.getElementById('hp-import').onclick = guardWhileCoverFilling(StorageApi.importRecords);
-            // 刷新（5.16.21）：列表默认是静态快照，后台写进来的记录只落存储、不自动重画。
+            // 刷新（6.0.0）：列表默认是静态快照，后台写进来的记录只落存储、不自动重画。
             // 用户点这里才真正重读一遍；重画后滚动位置按当前行保住。
             document.getElementById('hp-refresh').onclick = () => {
                 try { refreshOpenHistoryLists(true); } catch (_) { /* 列表没打开时忽略 */ }

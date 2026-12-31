@@ -479,7 +479,7 @@
                3) 占位宽度要克制：条目首行是"[观看N次] [类型] BV号 | 进度"，左右一挤就会折行，
                   一折行整条就高出一截。图按 40px 高（约 71px 宽）、文字从 84px 起排，首行放得下。 */
             .bvh-cover {
-                /* 图位底色/扫光走变量：深色面板下黑色低透明度等于看不见，必须换亮色（5.16.20）。 */
+                /* 图位底色/扫光走变量：深色面板下黑色低透明度等于看不见，必须换亮色（6.0.0）。 */
                 --bvh-cover-base: rgba(120, 110, 125, .10);
                 --bvh-cover-hi: rgba(120, 110, 125, .22);
                 position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
@@ -512,10 +512,10 @@
             @media (prefers-reduced-motion: reduce) {
                 .bvh-cover.bvh-cover-loading { animation: none; }
             }
-            /* 已确认出不了的图（5.16.20）：图位保留、定格成一块浅灰，不再扫光也不再重试。
+            /* 已确认出不了的图（6.0.0）：图位保留、定格成一块浅灰，不再扫光也不再重试。
                保留图位是为了排版稳定 —— 撤掉图位会让该行塌成完整多行排版，行高一变列表就窜。 */
             .bvh-cover.bvh-cover-miss { background: var(--bvh-cover-base, rgba(120, 110, 125, .10)); }
-            /* 索引构建期的列表骨架（5.16.20）：一行文案 + 几条占位行，形状与真条目一致。
+            /* 索引构建期的列表骨架（6.0.0）：一行文案 + 几条占位行，形状与真条目一致。
                颜色走主题变量：深色面板下用黑色低透明度等于看不见，必须换成亮色扫光。 */
             .bvh-list-skeleton {
                 --bvh-skel-base: rgba(120, 110, 125, .10);
@@ -1028,7 +1028,7 @@
                 background: rgba(255,240,245,.9); border-color: #ffc2d2; transform: translateY(-1px);
             }
             .bvh-hp-actions button:focus { outline: none; }
-            /* 刷新按钮（5.16.21）：列表默认是静态快照，后台写进来的记录不自动重画。
+            /* 刷新按钮（6.0.0）：列表默认是静态快照，后台写进来的记录不自动重画。
                有新数据时按钮点亮并带一个小红点，点一下才重新读取。 */
             #hp-refresh { flex: 0 0 auto; position: relative; }
             #hp-refresh.bvh-has-new {

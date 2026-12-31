@@ -594,9 +594,9 @@
             // 但页面未整页刷新前不再用后续 DOM 扫描结果替换这批 official 候选。
             HistoryViewIndex.pinOfficialSnapshotsFromHistoryCards(cardDataList, nowTs);
 
-            // 同步结束不重画列表（5.16.22）：在官方历史页翻页会反复触发自动同步，
+            // 同步结束不重画列表（6.0.0）：在官方历史页翻页会反复触发自动同步，
             // 每同步完就整表重画一次，用户正看的列表就被顶掉一次。
-            // 记录已落库；只有"这次同步真的改了数据（版本变了）"才点亮刷新提示（5.16.24），
+            // 记录已落库；只有"这次同步真的改了数据（版本变了）"才点亮刷新提示（6.0.0），
             // 空跑一次同步不会亮红点。
             try { markHistoryHasNewDataIfChanged(); } catch (_) { /* 忽略 */ }
 

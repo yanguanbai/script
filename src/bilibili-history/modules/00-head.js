@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.24
+// @version      6.0.0
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,7 +27,26 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 5.16.19：滚动中被反复重画、位置被顶掉 —— 断掉"补封面写库 → 列表刷新"的自激环，并给重画加滚动锚。
+// 6.0.0：长列表稳定性大版本 —— 封面按需出图、列表不再自己刷新、滚动位置不再被打掉。
+//        这版把 5.16.20 ~ 5.16.24 的连续修补合成一条主线，对外算一次大更新。
+//        一、封面按需加载
+//         - 渲染只摆图位 + data-src，进视区才真的取图；首屏请求从上万档的几百张降到个位数。
+//         - 索引未就绪时输出"待定图位"（占位扫光、无 data-src、不请求），版式先按有图排，
+//           索引好了只换 src 不换版式，不再出现"紧凑行突然变成多行"的行高跳变。
+//         - 图位几何固定；取图失败定格成一块浅灰（bvh-cover-miss），既不撤图位也不重试。
+//         - 骨架与占位色改走主题变量（--bvh-cover-base/hi、--bvh-skel-base/hi），
+//           深色面板下不再是"黑底黑块"，扫光动画看得见。
+//        二、列表不再自己刷新
+//         - 列表改成静态快照：后台来源（官方历史同步、冷库写入、跨标签页、补封面、索引重建）
+//           一律只把记录落库，不重画前台列表；工具条新增「刷新」按钮，点它才重画一次。
+//         - 红点提示按数据版本号比较（HistoryViewIndex._version）：
+//           只有记录真的增删改才亮，索引重建、空跑一次同步都不亮；点刷新立刻清掉。
+//         - 首屏立刻画"最近 N 条"（独立快照缓存），不再一进面板就摆骨架等整份索引；
+//           索引建完自动补画一次完整列表，不需要用户手动点刷新。
+//        三、滚动位置
+//         - 触底续画是纯 append，位置恢复只生效一次：用户滚到底不会再被拽回上面。
+//         - 重画前的"查锚点 → 定位"保留，但锚点一旦校正就不再重复干预。
+
 //         - 补封面写记录改 silent（StorageRouter.updateRecord 新参数）：只更新索引，不广播本页
 //           记录变更、不触发整表重画；跨标签页信号照旧发。补成功改为派发 bvh-cover-filled，
 //           列表只把命中那一行按新封面重画一次。
