@@ -293,6 +293,21 @@
         // generation 令牌：新搜索（或任何一次重新渲染）会让旧任务立即停止，
         // 旧搜索剩下没扫完的记录不会被继续处理，结果也不会混进新列表。
         renderTasks(listDom, tasks, options = {}) {
+            listDom._bvhRendering = true;
+            // 释放渲染锁，并把排队的最新一次请求补画出来（滚动位置按当前实际位置保住）。
+            const release = () => {
+                listDom._bvhRendering = false;
+                const pending = listDom._bvhPendingRender;
+                listDom._bvhPendingRender = null;
+                if (!pending) return;
+                const nextOptions = pending.args[3];
+                nextOptions.preserveScrollTop = listDom.scrollTop;
+                try {
+                    this.renderInto(...pending.args);
+                } catch (err) {
+                    console.warn('[Bilibili History] 补画历史列表失败：', err);
+                }
+            };
             let state = this._states.get(listDom);
             if (!state) {
                 state = { generation: 0 };
@@ -325,13 +340,22 @@
             const flush = () => {
                 if (state.generation !== generation) {
                     if (useMask) listDom.classList.remove('bvh-list-rendering');
+                    release();
                     return; // 已被新渲染取消
                 }
                 let pulls = 0;
                 let appended = 0;
                 let finished = false;
                 while (pulls < PULL_BUDGET && appended < APPEND_BUDGET) {
-                    const makeNode = next();
+                    let makeNode;
+                    try {
+                        makeNode = next();
+                    } catch (err) {
+                        // 取数器出错也必须收尾，否则渲染锁会一直挂着，后面所有刷新都被排队丢弃。
+                        console.warn('[Bilibili History] 历史列表取数失败：', err);
+                        finished = true;
+                        break;
+                    }
                     pulls++;
                     if (makeNode === null) {
                         finished = true;
@@ -354,6 +378,7 @@
                         listDom.classList.remove('bvh-list-rendering');
                     }
                     if (typeof options.onFinish === 'function') options.onFinish();
+                    release();
                     return;
                 }
                 if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(flush);
@@ -610,25 +635,63 @@
             head.className = 'bvh-group-head' + (groupCoverTag ? ' bvh-group-cover' : '');
             const sortLabel = this._groupSortMode === 'watch' ? '按观看' : '按合集';
             const isBangumiGroup = allParts.some(item => item.isBangumiPart || /^ep\d+$/i.test(String(item.key || '')));
-            head.innerHTML = `
+            // 有封面时组头走和普通条目一样的紧凑形态：面上只留标题（两行封顶）+ 一行次数/数量，
+            // 作者、最新快照、第几集、进度都挪进悬停 500ms 的浮层。组头高度因此恒定，
+            // 不会因为文字长短把整块撑开，横向空间也让给封面。
+            const compactGroup = !!groupCoverTag;
+            const countLine = isCollectionGroup
+            ? `${collectionVideoCount} 个${isBangumiGroup ? '分集' : '视频'}有记录`
+            : `${allParts.length} 个分 P`;
+            const actionsHtml = `
+    <div class="bvh-group-actions">
+        <button type="button" class="bvh-group-toggle bvh-group-sort" title="当前排序：${this._groupSortMode === 'watch' ? '按观看时间' : '按合集顺序'}，点击切换">${sortLabel}</button>
+        <button type="button" class="bvh-group-toggle bvh-group-expand" aria-expanded="${expanded ? 'true' : 'false'}">${expanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼')}</button>
+    </div>
+`;
+            head.innerHTML = compactGroup
+            ? `
+    ${groupCoverTag}
+    <div class="bvh-group-main">
+        <div class="bvh-group-title">${this._escapeHtml(title)}</div>
+        <div class="bvh-group-meta"><span class="bvh-count-mark">[总观看${totalCount}次]</span> · ${countLine}</div>
+    </div>
+    ${actionsHtml}
+`
+            : `
     ${groupCoverTag}
     <div class="bvh-group-main">
         <div class="bvh-group-title-line">
             <span class="bvh-count-mark">[总观看${totalCount}次]</span>
-            <span class="bvh-part-label">${isCollectionGroup ? `${collectionVideoCount} 个${isBangumiGroup ? '分集' : '视频'}有记录` : `${allParts.length} 个分 P`}</span>
+            <span class="bvh-part-label">${countLine}</span>
         </div>
         <div class="bvh-group-title">${this._escapeHtml(title)}</div>
         <div class="bvh-group-author">UP：${this._escapeHtml(groupAuthor)}</div>
         <div class="bvh-group-latest">最新快照：${this._escapeHtml(latestTime)} · ${escapeHtml(latestPart)} · ${this._escapeHtml(latestProgress)}</div>
     </div>
-    <div class="bvh-group-actions">
-
-        <button type="button" class="bvh-group-toggle bvh-group-sort" title="当前排序：${this._groupSortMode === 'watch' ? '按观看时间' : '按合集顺序'}，点击切换">${sortLabel}</button>
-        <button type="button" class="bvh-group-toggle bvh-group-expand" aria-expanded="${expanded ? 'true' : 'false'}">${expanded ? (isCollectionGroup ? '收起合集 ▲' : '收起分 P ▲') : (isCollectionGroup ? '展开合集 ▼' : '展开分 P ▼')}</button>
-    </div>
+    ${actionsHtml}
 `;
             li.appendChild(head);
             if (groupCoverTag) this._bindCoverFallback(head, head.querySelector('.bvh-cover'));
+            if (compactGroup) {
+                // 组头面上只剩标题与数量，其余信息（UP、最新快照、分集与进度）在浮层里给全，
+                // 浮层里还能直接展开/收起，不用再回到组头找按钮。
+                this._bindHoverDetail(head, {
+                    title,
+                    rows: [
+                        ['UP', groupAuthor],
+                        ['总观看', `${totalCount} 次`],
+                        [isCollectionGroup ? '有记录' : '分 P 数', countLine],
+                        ['最新快照', `${latestTime} · ${latestPart || '—'} · ${latestProgress}`]
+                    ],
+                    actions: [{
+                        label: expanded ? (isCollectionGroup ? '收起合集' : '收起分 P') : (isCollectionGroup ? '展开合集' : '展开分 P'),
+                        run: () => {
+                            const btn = head.querySelector('.bvh-group-expand');
+                            if (btn) btn.click();
+                        }
+                    }]
+                });
+            }
 
             const children = document.createElement('div');
             children.className = 'bvh-group-children';
@@ -1133,6 +1196,19 @@
         // 全部记录区改为流式筛选 + 分批推进，新的搜索输入会立即取消上一次还没跑完的任务。
         renderInto(listDom, filterTxt, variant = 'playback', options = {}) {
             if (!listDom) return;
+
+            // 上一轮还在逐帧追加时又被要求重画：打断就会把已画好的部分清空从头再来，
+            // 长列表永远画不完，观感就是"一直在刷新、图一会儿有一会儿没有、位置一直往上跳"。
+            // 这里只记一笔最新请求，等这一轮画完立刻补画一次。
+            if (listDom._bvhRendering) {
+                const pending = listDom._bvhPendingRender;
+                const args = [listDom, filterTxt, variant, { ...options }];
+                if (pending && Number.isFinite(pending.args[3].preserveScrollTop)) {
+                    args[3].preserveScrollTop = pending.args[3].preserveScrollTop;
+                }
+                listDom._bvhPendingRender = { args };
+                return;
+            }
 
             // 本轮渲染里缺封面的键，渲染结束统一交给封面服务按需补（5.16.0）。
             this._pendingCoverKeys = [];

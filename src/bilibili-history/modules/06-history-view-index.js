@@ -647,10 +647,13 @@
     }
 
     // 只刷新当前已经打开的历史列表，并保留用户正在输入的搜索条件。
+    // 默认保留滚动位置：这类刷新的来源几乎都是"后台又写进来一条记录"，
+    // 用户此刻正在往下翻，把列表拉回顶部等于打断浏览。要真正回到顶部（换筛选、清空搜索）
+    // 请显式传 false。
     // 【模块 M13 · 索引层：刷新已打开的历史列表】
     // 当存储记录发生增删改或跨标签页同步时，通知当前页面中已打开的列表重新读取数据并渲染。
     // 根据参数决定是否尽量保留当前滚动位置，避免同步更新打断用户正在浏览的位置。
-    function refreshOpenHistoryLists(preserveScroll = false) {
+    function refreshOpenHistoryLists(preserveScroll = true) {
         // 批量任务进行中：不重建列表，只记一笔，任务结束后统一刷。
         if (listRefreshHold) { listRefreshPending = true; return; }
         const pagePanel = document.getElementById('bvh-history-page-panel');

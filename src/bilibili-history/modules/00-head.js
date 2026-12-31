@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.9
+// @version      5.16.10
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,7 +27,17 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 5.16.9：补齐改分页推进，并且补齐期间列表不再闪。
+// 5.16.10：合集组头收成和普通条目一样的紧凑形态；列表刷新不再反复从头重画。
+//         - 组头：有封面时面上只留标题（两行封顶）+「[总观看N次] · N 个视频有记录」一行，
+//           UP、最新快照、第几集、进度都挪进悬停 500ms 的浮层，浮层里还能直接展开/收起。
+//           原来四行全堆在面上，组头被文字撑高，还把宽度挤没了。
+//         - 列表刷新：一次渲染是逐帧追加，几千条要几十帧。期间又来一次刷新时，
+//           原来直接打断重画，于是永远画不完 —— 用户看到的就是不停刷新、图一时有一时无、
+//           滚动位置一直往上跳。现在改为：渲染中收到刷新只记最新一笔，本轮画完再补画一次。
+//         - 刷新默认保留滚动：refreshOpenHistoryLists 默认 preserveScroll=true。
+//           这类刷新基本都是"后台又写进一条记录"，把用户正在翻的列表拉回顶部就是打断浏览。
+//         - 取数器抛错也收尾，避免渲染锁挂着不放、后续刷新全被排队丢弃。
+
 //         - 分页：fillMany 按 COVER_FILL_PAGE（默认 120 条）切片，一页跑完让出主线程、
 //           强制刷新一次进度再推下一页；进度行显示"第 X/Y 页"。原来几千条连成一条
 //           Promise 链，界面没有插空刷新的机会。

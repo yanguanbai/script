@@ -498,6 +498,12 @@
             }
             .bvh-group-head.bvh-group-cover .bvh-group-main { flex: 1 1 170px; min-width: 140px; }
             .bvh-group-head.bvh-group-cover .bvh-group-actions { flex: 0 0 auto; margin-left: auto; }
+            /* 紧凑组头：标题两行封顶 + 一行次数/数量（单行省略），其余信息进悬停浮层。 */
+            .bvh-group-head.bvh-group-cover .bvh-group-meta {
+                margin-top: 4px; color: #88818d;
+                font-size: calc(var(--bvh-ui-font-size, 16px) * .6875); line-height: 1.5;
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+            }
             .bvh-group-head.bvh-group-cover .bvh-group-title-line { flex-wrap: wrap; row-gap: 2px; }
             .bvh-group-head.bvh-group-cover .bvh-group-title {
                 display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
