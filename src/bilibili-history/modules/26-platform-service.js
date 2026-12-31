@@ -860,3 +860,144 @@
             }
         },
     };
+
+    // ── 平台元数据导入（2.1）──
+    // 【模块 M41 · 采集层：离线导入标签与分区】
+    //
+    // 在线补齐受接口配额与 412 拦截限制，一次跑不完上万条；离线导入把外部已采集的
+    // { BV: { tags, tid } } 直接写进记录，不发起任何网络请求，速度只受存储写入限制。
+    //
+    // 格式约定（三种写法都接受，任一存在即可）：
+    //   { "BV1xx": { "tags": ["a","b"], "tid": 183 } }
+    //   { "BV1xx": ["a","b"] }   只给标签
+    //   { "BV1xx": 183 }         只给分区
+    // 键按 BV 号匹配，不区分大小写；非 BV 键（ep/ss/live）跳过。
+    //
+    // 写入规则与在线补齐一致：标签按并集合并、分区以导入值为准，相同值不重写；
+    // 热层走 updateCommitted（静默），归档条目经冷库 updateMergedRecord 同步。
+    const PlatformImport = {
+        _busy: false,
+        _aborted: false,
+        isBusy() { return this._busy; },
+
+        normalizeEntry(value) {
+            const tags = Array.isArray(value)
+                ? value
+                : Array.isArray(value?.tags) ? value.tags : (Array.isArray(value?.mediaTags) ? value.mediaTags : []);
+            const tid = Number(Array.isArray(value) ? 0 : (value?.tid ?? value?.mediaTid)) || 0;
+            return {
+                tags: [...new Set(tags.map(item => String(item || '').trim()).filter(Boolean))],
+                tid: tid > 0 ? Math.floor(tid) : 0,
+            };
+        },
+
+        // 一次事务里同时写标签与分区，避免同一记录被两条链路各写一次。
+        _patchMeta(raw, meta, target) {
+            if (!raw || typeof raw !== 'object') return null;
+            const apply = source => {
+                let next = source;
+                let changed = false;
+                if (meta.tags.length) {
+                    const own = Array.isArray(source.mediaTags) ? source.mediaTags : (Array.isArray(source.tags) ? source.tags : []);
+                    const merged = [...new Set([...own, ...meta.tags].map(item => String(item || '').trim()).filter(Boolean))];
+                    if (merged.length !== own.length || merged.some((item, index) => item !== own[index])) {
+                        next = { ...next, mediaTags: merged };
+                        changed = true;
+                    }
+                }
+                if (meta.tid && Number(next.mediaTid) !== meta.tid) {
+                    next = { ...next, mediaTid: meta.tid };
+                    changed = true;
+                }
+                return changed ? next : null;
+            };
+            if (Array.isArray(raw.parts)) {
+                let hitPart = false;
+                const parts = raw.parts.map(part => {
+                    if (!part || typeof part !== 'object') return part;
+                    const ident = String(part.epKey || part.bv || part.key || '').toLowerCase();
+                    if (ident !== target && ident !== target.split('?')[0]) return part;
+                    const patched = apply(part);
+                    if (!patched) return part;
+                    hitPart = true;
+                    return patched;
+                });
+                if (hitPart) return { ...raw, parts };
+                return apply(raw);
+            }
+            return apply(raw);
+        },
+
+        async writeOne(key, meta, coldIds = []) {
+            const target = String(key || '').toLowerCase();
+            if (!target || (!meta.tags.length && !meta.tid)) return false;
+            let written = false;
+            for (const storageKey of CoverService.storageKeysOf(key)) {
+                if (!CoverService.hasRecord(storageKey)) continue;
+                await RecordStore.updateCommitted(storageKey, raw => {
+                    const patched = this._patchMeta(raw, meta, target);
+                    if (!patched) return raw;
+                    written = true;
+                    return patched;
+                }, [], { silent: true });
+                if (written) break;
+            }
+            const list = (Array.isArray(coldIds) ? coldIds : []).filter(Boolean);
+            if (written && list.length) {
+                try {
+                    await ColdArchiveStore.updateMergedRecord(list, key, data => this._patchMeta(data, meta, target) || data, { silent: true });
+                } catch (_) { /* 冷库副本同步失败不影响热层结论 */ }
+            }
+            return written;
+        },
+
+        /**
+         * 把导入表批量写进本地记录。
+         * 候选只取本地存在的键：导入表可能来自另一台机器，键对不上时直接计入 missing。
+         * @param {object} table 形如 { BV: { tags, tid } }
+         * @param {{ onProgress?: Function, coldIdsOf?: Function }} options
+         */
+        async importTable(table, { onProgress = null, coldIdsOf = null } = {}) {
+            if (this._busy) return { total: 0, done: 0, written: 0, missing: 0, stopped: true, reason: 'busy' };
+            const index = HistoryViewIndex._index;
+            const itemsByKey = index?.itemsByKey || {};
+            const keys = [];
+            for (const [rawKey, value] of Object.entries(table || {})) {
+                const key = String(rawKey || '').trim();
+                if (!/^BV[0-9A-Za-z]+$/i.test(key)) continue;
+                const meta = this.normalizeEntry(value);
+                if (!meta.tags.length && !meta.tid) continue;
+                if (!itemsByKey[key] && !CoverService.hasRecord(key)) continue;
+                keys.push([key, meta]);
+            }
+            this._busy = true;
+            this._aborted = false;
+            const total = keys.length;
+            let done = 0, written = 0, missing = 0;
+            try {
+                try { setHistoryListRefreshHold(true); } catch (_) {}
+                for (let i = 0; i < total; i += 1) {
+                    if (this._aborted) break;
+                    const [key, meta] = keys[i];
+                    let ok = false;
+                    try {
+                        ok = await this.writeOne(key, meta, typeof coldIdsOf === 'function' ? (coldIdsOf(key) || []) : []);
+                    } catch (_) {
+                        ok = false;
+                    }
+                    done += 1;
+                    if (ok) written += 1; else missing += 1;
+                    if (done % 100 === 0 || done === total) {
+                        try { onProgress?.({ done, total, written, missing }); } catch (_) {}
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    }
+                }
+            } finally {
+                try { setHistoryListRefreshHold(false); } catch (_) {}
+                this._busy = false;
+            }
+            return { total, done, written, missing, stopped: this._aborted };
+        },
+
+        abort() { this._aborted = true; },
+    };

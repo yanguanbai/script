@@ -201,8 +201,10 @@
                             <p class="bvh-setting-note">这一组管理记录里的平台元数据：视频标签与分区编号。标签是发布者逐条标注的内容描述（单条约 5~6 个词，估 60 字节），分区编号是整数（单条约 12 字节）；两者都不保存名称对照，名称与内容域的映射由观看报告端按版本维护，脚本只采集平台给出的原始值，规则调整时不必回写历史记录。报告端判定顺序为平台标签、平台分区、标题关键词、作者名。</p>
                             <div class="bvh-cold-management">
                                 <button type="button" data-enrich-fill>补齐标签与分区…</button>
+                                <button type="button" data-meta-import>导入元数据 JSON…</button>
+                                <input type="file" accept=".json,application/json" data-meta-file hidden>
                             </div>
-                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。</p>
+                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。导入 JSON 走同一条写入路径，但不发任何请求，适合先用外部已采集的数据把记录补齐，再逐条核对。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
                             <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
@@ -1872,6 +1874,13 @@
         bindCoverToggles(overlay);
         SettingsOperations.bind(overlay.querySelector('[data-cover-fill]'), 'click', () => openCoverFillPanel(overlay));
         SettingsOperations.bind(overlay.querySelector('[data-enrich-fill]'), 'click', () => openEnrichFillPanel(overlay));
+        SettingsOperations.bind(overlay.querySelector('[data-meta-import]'), 'click', () => pickMetaImportFile(overlay));
+        const metaFile = overlay.querySelector('[data-meta-file]');
+        metaFile?.addEventListener('change', () => {
+            const file = metaFile.files && metaFile.files[0];
+            if (!file) return;
+            runMetaImport(overlay, file).catch(() => alert('导入失败：文件读取或写入过程中出错。'));
+        });
     }
 
     // 封面开关的状态说明：说明开启后的实际行为与代价，而不是只报“已开启”。
@@ -2413,6 +2422,69 @@
         } finally {
             enrichFillOpening = false;
             if (!TagService.isBusy() && !RegionService.isBusy()) restoreButton();
+        }
+    }
+
+    // 离线导入平台元数据（2.1）。
+    // 输入为 { BV: { tags, tid } }（或 BV: [tags] / BV: tid 两种简写），只写本地记录、不联网。
+    // 写入前必须给出条数与代价：这是一次会改动大量记录的批量操作，键对不上时也只会计入未命中，
+    // 不会新建记录，也不会删除既有字段。
+    let metaImportBusy = false;
+    function pickMetaImportFile(overlay = null) {
+        if (metaImportBusy) { alert('上一批导入还没结束，请等它跑完。'); return; }
+        if (PlatformImport.isBusy() || TagService.isBusy() || RegionService.isBusy()) {
+            alert('补齐或导入正在进行，请等它结束后再导入。');
+            return;
+        }
+        const input = overlay?.querySelector ? overlay.querySelector('[data-meta-file]') : null;
+        if (!input) return;
+        input.value = '';
+        input.click();
+    }
+
+    async function runMetaImport(overlay, file) {
+        const status = overlay?.querySelector ? overlay.querySelector('[data-enrich-status]') : null;
+        const say = text => { if (status) status.textContent = text; };
+        metaImportBusy = true;
+        try {
+            const text = await file.text();
+            let table = null;
+            try {
+                table = JSON.parse(text);
+            } catch (_) {
+                alert('文件不是合法 JSON。');
+                return;
+            }
+            if (!table || typeof table !== 'object' || Array.isArray(table)) {
+                alert('文件结构不对：顶层应为以 BV 号为键的对象。');
+                return;
+            }
+            const keys = Object.keys(table).filter(key => /^BV[0-9A-Za-z]+$/i.test(String(key || '').trim()));
+            if (!keys.length) {
+                alert('文件里没有可用的 BV 号。');
+                return;
+            }
+            const confirmed = confirm(`即将把 ${keys.length} 条平台元数据写入本地记录。\n\n`
+                + '写入只更新已有记录，不新建、不删除；键对不上的条目会计入未命中。'
+                + '标签按并集合并，分区以文件为准，不会发起任何网络请求。\n\n继续导入？');
+            if (!confirmed) return;
+
+            say(`导入中：0 / ${keys.length}`);
+            const result = await PlatformImport.importTable(table, {
+                onProgress: info => say(`导入中：${info.done} / ${info.total}，已写入 ${info.written}，未命中 ${info.missing}`),
+                coldIdsOf: key => {
+                    const item = HistoryViewIndex._index?.itemsByKey?.[key];
+                    if (!item) return [];
+                    return (item._coldDatabaseIds || (item._coldDatabaseId ? [item._coldDatabaseId] : [])).filter(Boolean);
+                }
+            });
+            say(`导入完成：文件 ${keys.length} 条，写入 ${result.written} 条，未命中 ${result.missing} 条`
+                + `${result.stopped ? '（已中止）' : ''}。列表刷新后可核对条目标签。`);
+            if (result.written) {
+                try { HistoryViewIndex.refresh?.(); } catch (_) { /* 索引刷新失败不影响已写入的数据 */ }
+            }
+        } finally {
+            metaImportBusy = false;
         }
     }
 

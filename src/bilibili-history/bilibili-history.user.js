@@ -15778,8 +15778,10 @@
                             <p class="bvh-setting-note">这一组管理记录里的平台元数据：视频标签与分区编号。标签是发布者逐条标注的内容描述（单条约 5~6 个词，估 60 字节），分区编号是整数（单条约 12 字节）；两者都不保存名称对照，名称与内容域的映射由观看报告端按版本维护，脚本只采集平台给出的原始值，规则调整时不必回写历史记录。报告端判定顺序为平台标签、平台分区、标题关键词、作者名。</p>
                             <div class="bvh-cold-management">
                                 <button type="button" data-enrich-fill>补齐标签与分区…</button>
+                                <button type="button" data-meta-import>导入元数据 JSON…</button>
+                                <input type="file" accept=".json,application/json" data-meta-file hidden>
                             </div>
-                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。</p>
+                            <p class="bvh-setting-note" data-enrich-status>补齐只处理缺少元数据的记录，先取标签、再取分区：并发受限、连续失败自动冷却并放回重试，可随时中止。标签与分区都不会变动，取得一次后长期有效；稿件已删除或不可见的条目记入本地负缓存，不再重复请求。导入 JSON 走同一条写入路径，但不发任何请求，适合先用外部已采集的数据把记录补齐，再逐条核对。</p>
                         </div>
                         <div class="bvh-setting-group" id="bvh-group-sync-card"><h4>历史页展示</h4>
                             <p class="bvh-setting-note">同步完成后，历史页顶部会多出一张卡片，逐条列出本次同步新增与更新的记录。数据只存在当前会话（sessionStorage），刷新页面即消失，不写任何本地存储、不参与记录判定。</p>
@@ -17449,6 +17451,13 @@
         bindCoverToggles(overlay);
         SettingsOperations.bind(overlay.querySelector('[data-cover-fill]'), 'click', () => openCoverFillPanel(overlay));
         SettingsOperations.bind(overlay.querySelector('[data-enrich-fill]'), 'click', () => openEnrichFillPanel(overlay));
+        SettingsOperations.bind(overlay.querySelector('[data-meta-import]'), 'click', () => pickMetaImportFile(overlay));
+        const metaFile = overlay.querySelector('[data-meta-file]');
+        metaFile?.addEventListener('change', () => {
+            const file = metaFile.files && metaFile.files[0];
+            if (!file) return;
+            runMetaImport(overlay, file).catch(() => alert('导入失败：文件读取或写入过程中出错。'));
+        });
     }
 
     // 封面开关的状态说明：说明开启后的实际行为与代价，而不是只报“已开启”。
@@ -17990,6 +17999,69 @@
         } finally {
             enrichFillOpening = false;
             if (!TagService.isBusy() && !RegionService.isBusy()) restoreButton();
+        }
+    }
+
+    // 离线导入平台元数据（2.1）。
+    // 输入为 { BV: { tags, tid } }（或 BV: [tags] / BV: tid 两种简写），只写本地记录、不联网。
+    // 写入前必须给出条数与代价：这是一次会改动大量记录的批量操作，键对不上时也只会计入未命中，
+    // 不会新建记录，也不会删除既有字段。
+    let metaImportBusy = false;
+    function pickMetaImportFile(overlay = null) {
+        if (metaImportBusy) { alert('上一批导入还没结束，请等它跑完。'); return; }
+        if (PlatformImport.isBusy() || TagService.isBusy() || RegionService.isBusy()) {
+            alert('补齐或导入正在进行，请等它结束后再导入。');
+            return;
+        }
+        const input = overlay?.querySelector ? overlay.querySelector('[data-meta-file]') : null;
+        if (!input) return;
+        input.value = '';
+        input.click();
+    }
+
+    async function runMetaImport(overlay, file) {
+        const status = overlay?.querySelector ? overlay.querySelector('[data-enrich-status]') : null;
+        const say = text => { if (status) status.textContent = text; };
+        metaImportBusy = true;
+        try {
+            const text = await file.text();
+            let table = null;
+            try {
+                table = JSON.parse(text);
+            } catch (_) {
+                alert('文件不是合法 JSON。');
+                return;
+            }
+            if (!table || typeof table !== 'object' || Array.isArray(table)) {
+                alert('文件结构不对：顶层应为以 BV 号为键的对象。');
+                return;
+            }
+            const keys = Object.keys(table).filter(key => /^BV[0-9A-Za-z]+$/i.test(String(key || '').trim()));
+            if (!keys.length) {
+                alert('文件里没有可用的 BV 号。');
+                return;
+            }
+            const confirmed = confirm(`即将把 ${keys.length} 条平台元数据写入本地记录。\n\n`
+                + '写入只更新已有记录，不新建、不删除；键对不上的条目会计入未命中。'
+                + '标签按并集合并，分区以文件为准，不会发起任何网络请求。\n\n继续导入？');
+            if (!confirmed) return;
+
+            say(`导入中：0 / ${keys.length}`);
+            const result = await PlatformImport.importTable(table, {
+                onProgress: info => say(`导入中：${info.done} / ${info.total}，已写入 ${info.written}，未命中 ${info.missing}`),
+                coldIdsOf: key => {
+                    const item = HistoryViewIndex._index?.itemsByKey?.[key];
+                    if (!item) return [];
+                    return (item._coldDatabaseIds || (item._coldDatabaseId ? [item._coldDatabaseId] : [])).filter(Boolean);
+                }
+            });
+            say(`导入完成：文件 ${keys.length} 条，写入 ${result.written} 条，未命中 ${result.missing} 条`
+                + `${result.stopped ? '（已中止）' : ''}。列表刷新后可核对条目标签。`);
+            if (result.written) {
+                try { HistoryViewIndex.refresh?.(); } catch (_) { /* 索引刷新失败不影响已写入的数据 */ }
+            }
+        } finally {
+            metaImportBusy = false;
         }
     }
 
@@ -19432,6 +19504,147 @@
                 }
             }
         },
+    };
+
+    // ── 平台元数据导入（2.1）──
+    // 【模块 M41 · 采集层：离线导入标签与分区】
+    //
+    // 在线补齐受接口配额与 412 拦截限制，一次跑不完上万条；离线导入把外部已采集的
+    // { BV: { tags, tid } } 直接写进记录，不发起任何网络请求，速度只受存储写入限制。
+    //
+    // 格式约定（三种写法都接受，任一存在即可）：
+    //   { "BV1xx": { "tags": ["a","b"], "tid": 183 } }
+    //   { "BV1xx": ["a","b"] }   只给标签
+    //   { "BV1xx": 183 }         只给分区
+    // 键按 BV 号匹配，不区分大小写；非 BV 键（ep/ss/live）跳过。
+    //
+    // 写入规则与在线补齐一致：标签按并集合并、分区以导入值为准，相同值不重写；
+    // 热层走 updateCommitted（静默），归档条目经冷库 updateMergedRecord 同步。
+    const PlatformImport = {
+        _busy: false,
+        _aborted: false,
+        isBusy() { return this._busy; },
+
+        normalizeEntry(value) {
+            const tags = Array.isArray(value)
+                ? value
+                : Array.isArray(value?.tags) ? value.tags : (Array.isArray(value?.mediaTags) ? value.mediaTags : []);
+            const tid = Number(Array.isArray(value) ? 0 : (value?.tid ?? value?.mediaTid)) || 0;
+            return {
+                tags: [...new Set(tags.map(item => String(item || '').trim()).filter(Boolean))],
+                tid: tid > 0 ? Math.floor(tid) : 0,
+            };
+        },
+
+        // 一次事务里同时写标签与分区，避免同一记录被两条链路各写一次。
+        _patchMeta(raw, meta, target) {
+            if (!raw || typeof raw !== 'object') return null;
+            const apply = source => {
+                let next = source;
+                let changed = false;
+                if (meta.tags.length) {
+                    const own = Array.isArray(source.mediaTags) ? source.mediaTags : (Array.isArray(source.tags) ? source.tags : []);
+                    const merged = [...new Set([...own, ...meta.tags].map(item => String(item || '').trim()).filter(Boolean))];
+                    if (merged.length !== own.length || merged.some((item, index) => item !== own[index])) {
+                        next = { ...next, mediaTags: merged };
+                        changed = true;
+                    }
+                }
+                if (meta.tid && Number(next.mediaTid) !== meta.tid) {
+                    next = { ...next, mediaTid: meta.tid };
+                    changed = true;
+                }
+                return changed ? next : null;
+            };
+            if (Array.isArray(raw.parts)) {
+                let hitPart = false;
+                const parts = raw.parts.map(part => {
+                    if (!part || typeof part !== 'object') return part;
+                    const ident = String(part.epKey || part.bv || part.key || '').toLowerCase();
+                    if (ident !== target && ident !== target.split('?')[0]) return part;
+                    const patched = apply(part);
+                    if (!patched) return part;
+                    hitPart = true;
+                    return patched;
+                });
+                if (hitPart) return { ...raw, parts };
+                return apply(raw);
+            }
+            return apply(raw);
+        },
+
+        async writeOne(key, meta, coldIds = []) {
+            const target = String(key || '').toLowerCase();
+            if (!target || (!meta.tags.length && !meta.tid)) return false;
+            let written = false;
+            for (const storageKey of CoverService.storageKeysOf(key)) {
+                if (!CoverService.hasRecord(storageKey)) continue;
+                await RecordStore.updateCommitted(storageKey, raw => {
+                    const patched = this._patchMeta(raw, meta, target);
+                    if (!patched) return raw;
+                    written = true;
+                    return patched;
+                }, [], { silent: true });
+                if (written) break;
+            }
+            const list = (Array.isArray(coldIds) ? coldIds : []).filter(Boolean);
+            if (written && list.length) {
+                try {
+                    await ColdArchiveStore.updateMergedRecord(list, key, data => this._patchMeta(data, meta, target) || data, { silent: true });
+                } catch (_) { /* 冷库副本同步失败不影响热层结论 */ }
+            }
+            return written;
+        },
+
+        /**
+         * 把导入表批量写进本地记录。
+         * 候选只取本地存在的键：导入表可能来自另一台机器，键对不上时直接计入 missing。
+         * @param {object} table 形如 { BV: { tags, tid } }
+         * @param {{ onProgress?: Function, coldIdsOf?: Function }} options
+         */
+        async importTable(table, { onProgress = null, coldIdsOf = null } = {}) {
+            if (this._busy) return { total: 0, done: 0, written: 0, missing: 0, stopped: true, reason: 'busy' };
+            const index = HistoryViewIndex._index;
+            const itemsByKey = index?.itemsByKey || {};
+            const keys = [];
+            for (const [rawKey, value] of Object.entries(table || {})) {
+                const key = String(rawKey || '').trim();
+                if (!/^BV[0-9A-Za-z]+$/i.test(key)) continue;
+                const meta = this.normalizeEntry(value);
+                if (!meta.tags.length && !meta.tid) continue;
+                if (!itemsByKey[key] && !CoverService.hasRecord(key)) continue;
+                keys.push([key, meta]);
+            }
+            this._busy = true;
+            this._aborted = false;
+            const total = keys.length;
+            let done = 0, written = 0, missing = 0;
+            try {
+                try { setHistoryListRefreshHold(true); } catch (_) {}
+                for (let i = 0; i < total; i += 1) {
+                    if (this._aborted) break;
+                    const [key, meta] = keys[i];
+                    let ok = false;
+                    try {
+                        ok = await this.writeOne(key, meta, typeof coldIdsOf === 'function' ? (coldIdsOf(key) || []) : []);
+                    } catch (_) {
+                        ok = false;
+                    }
+                    done += 1;
+                    if (ok) written += 1; else missing += 1;
+                    if (done % 100 === 0 || done === total) {
+                        try { onProgress?.({ done, total, written, missing }); } catch (_) {}
+                        await new Promise(resolve => setTimeout(resolve, 0));
+                    }
+                }
+            } finally {
+                try { setHistoryListRefreshHold(false); } catch (_) {}
+                this._busy = false;
+            }
+            return { total, done, written, missing, stopped: this._aborted };
+        },
+
+        abort() { this._aborted = true; },
     };
     function normalizeAllLocalRecords() {
         let fixed = 0;
