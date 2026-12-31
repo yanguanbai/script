@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.6
+// @version      6.1.7
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.7：标签新增两个免请求来源。
+//        - 播放页顺带读：落盘快照时读取正文下方的标签区，并入 mediaTags；切换分集时不读，
+//          避免把新页面标签贴到上一集。
+//        - 同步后补缺：官方历史同步只带卡片媒体类型，收尾时对本次新增里仍无标签的记录补一次，
+//          已有标签、负缓存内不请求，每轮上限 30 条，后台进行、不阻塞同步返回。
 // 6.1.6：「本次同步明细」开关移到「同步官方历史」按钮下方。
 //        - 该开关只作用于官方历史同步，随同步入口摆放，找的时候不用跨组。
 // 6.1.5：撤掉离线导入平台元数据的界面入口。

@@ -235,6 +235,9 @@
         TAG_MISS_TTL_DAYS: 90,
         TAG_MISS_MAX: 8000,
         TAG_FILL_PAGE: 120,
+        // 官方历史同步后的标签补缺：只补本次新增、仍无标签的记录，每轮上限固定。
+        // 历史页翻页会反复触发同步，不设上限等于每次翻页都把接口打一轮，因此宁可分多轮补齐。
+        SYNC_TAG_BACKFILL_LIMIT: 30,
     };
 
     const COLOR_THEMES = {

@@ -600,9 +600,19 @@
             // 空跑一次同步不会亮红点。
             try { markHistoryHasNewDataIfChanged(); } catch (_) { /* 忽略 */ }
 
+            // 标签补缺（6.1.7）：同步只带卡片的媒体类型，没有平台标签。
+            // 本轮新增里仍无标签的记录在这里补一次，已有标签、已判定失效的不再请求；
+            // 不等待结果——补缺是后台任务，同步本身应立即返回，限额与冷却由 SyncTagBackfill 控制。
+            try {
+                SyncTagBackfill.afterSync(syncChanges).catch(error => {
+                    console.warn(`${TAG} [标签补缺] 本轮未完成，可在设置里手动补齐：`, error);
+                });
+            } catch (error) {
+                console.warn(`${TAG} [标签补缺] 未能启动：`, error);
+            }
+
             return summary;
         },
-
         // 时间/进度差值的统一判定；播放页写入也调用同一规则，避免不同入口各算各的。
         _isContinuousView(lastSnap, newTs, newProgressNum) {
             return isDuplicateWatchBySettings(lastSnap, newTs, newProgressNum);

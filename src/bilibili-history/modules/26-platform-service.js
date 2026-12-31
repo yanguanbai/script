@@ -861,8 +861,81 @@
         },
     };
 
+    // ── 同步后标签补缺（6.1.7）──
+    // 【模块 M41 · 采集层：官方历史同步结果的标签补缺】
+    //
+    // 「同步官方历史」写进来的记录只有历史卡片上的媒体类型，没有平台标签。
+    // 全交给手动补齐会漏，完全放开自动补又容易被接口风控，所以取中间：
+    // 每轮只补本次新增里仍无标签、且没被判定失效的那批，条数上限由 SYNC_TAG_BACKFILL_LIMIT 固定；
+    // 并发、间隔、分页休息与冷却全部沿用 TagService 的批量参数，不另起一套节奏。
+    // 播放页顺带读标签（CardDom.readPageTags）之后，同步来的记录在看过一次视频后也能自然带上标签。
+    const SyncTagBackfill = {
+        _running: false,
+        _lastResult: null,
+
+        // 这条记录是否已经有标签。合集容器按分集身份再查一遍，避免为同一集重复请求。
+        _hasTags(key) {
+            const target = String(key || '').toLowerCase();
+            for (const storageKey of CoverService.storageKeysOf(key)) {
+                let raw = null;
+                try { raw = StorageRouter.getValue(storageKey, null); } catch (_) { continue; }
+                const record = RecordNormalizer.normalize(raw);
+                if (!record) continue;
+                if (Array.isArray(record.mediaTags) && record.mediaTags.length) return true;
+                if (Array.isArray(record.parts)) {
+                    for (const part of record.parts) {
+                        const ident = String(part?.epKey || part?.bv || part?.key || '').toLowerCase();
+                        if (ident !== target && ident !== target.split('?')[0]) continue;
+                        if (Array.isArray(part.mediaTags) && part.mediaTags.length) return true;
+                    }
+                }
+            }
+            return false;
+        },
+
+        // 候选只留：能构造接口地址、不在负缓存、当前确实没有标签。
+        candidatesOf(keys) {
+            const out = [];
+            for (const raw of (Array.isArray(keys) ? keys : [])) {
+                const key = String(raw || '').trim();
+                if (!key || out.includes(key)) continue;
+                if (!TagService.endpointOf(key)) continue;
+                if (TagService.isKnownMiss(key)) continue;
+                if (this._hasTags(key)) continue;
+                out.push(key);
+            }
+            return out;
+        },
+
+        // changes 为同步过程的明细数组（含 kind，新增条目的 kind 以「新增」开头）。
+        // 返回 { skipped, ... } 表示本轮没补；补了则返回 TagService.fillMany 的结果。
+        async afterSync(changes) {
+            if (this._running) return { skipped: true, stopReason: 'running' };
+            if (TagService.isBusy()) return { skipped: true, stopReason: 'busy' };
+            const limit = Math.max(0, Number(CONFIG.SYNC_TAG_BACKFILL_LIMIT) || 0);
+            if (!limit) return { skipped: true, stopReason: 'off' };
+            const addedKeys = (Array.isArray(changes) ? changes : [])
+                .filter(item => item && /新增/.test(String(item.kind || '')))
+                .map(item => item.key);
+            const list = this.candidatesOf(addedKeys).slice(0, limit);
+            if (!list.length) return { skipped: true, stopReason: 'nothing' };
+            this._running = true;
+            try {
+                const result = await TagService.fillMany(list);
+                this._lastResult = { at: Date.now(), total: list.length, filled: Number(result?.filled) || 0 };
+                console.log(`${TAG} [标签补缺] 本次同步新增里补 ${this._lastResult.filled}/${list.length} 条`);
+                return result;
+            } finally {
+                this._running = false;
+            }
+        },
+
+        isRunning() { return this._running; },
+        lastResult() { return this._lastResult; },
+    };
+
     // ── 平台元数据导入（2.1）──
-    // 【模块 M41 · 采集层：离线导入标签与分区】
+    // 【模块 M42 · 采集层：离线导入标签与分区】
     //
     // 在线补齐受接口配额与 412 拦截限制，一次跑不完上万条；离线导入把外部已采集的
     // { BV: { tags, tid } } 直接写进记录，不发起任何网络请求，速度只受存储写入限制。

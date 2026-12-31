@@ -1164,6 +1164,19 @@
                     const cover = PageData.resolveCoverUrl();
                     if (cover) record.pic = cover;
                 }
+                // 平台标签：播放页正文下方就有，读下来直接写进记录。
+                // 只在确实是当前这条路由时读，切换上一集时不能把新页面的标签贴到上一集上。
+                // 已有标签取并集而不是覆盖：同一条视频在不同页面版本上读到的标签可能有多有少。
+                if (isSameRoute && !context.isBangumi) {
+                    const pageTags = CardDom.readPageTags();
+                    if (pageTags.length) {
+                        const merged = Array.isArray(record.mediaTags) ? record.mediaTags.slice() : [];
+                        for (const tag of pageTags) {
+                            if (!merged.includes(tag)) merged.push(tag);
+                        }
+                        record.mediaTags = merged;
+                    }
+                }
 
                 let commitCompletion;
                 const writeSucceeded = RecordStore.upsertRecord(key, record, {
