@@ -988,7 +988,6 @@
                     title: normalized.title || '',
                     author_name: normalized.authorName || '',
                     media_type: normalized.mediaType || '视频',
-                    media_tags: (normalized.mediaTags || []).join('、'),
                     media_tid: Number(normalized.mediaTid) > 0 ? Number(normalized.mediaTid) : '',
                     media_subtitle: normalized.mediaSubtitle || '',
                     collection_title: normalized.collectionTitle || '',

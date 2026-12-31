@@ -34,10 +34,13 @@ test('归一化只在取到值时写 mediaTid，旧记录结构不变', () => {
     assert.equal((normalizerSource.match(/mediaTid: normalizeMediaTid/g) || []).length, guarded);
 });
 
-test('导出备份写入归一化结果，CSV 带上分区号列', () => {
+test('导出备份写入归一化结果，CSV 只带分区号、不带标签列', () => {
     assert.match(storageSource, /data: normalized/);
     assert.match(storageSource, /media_tid: Number\(normalized\.mediaTid\) > 0 \? Number\(normalized\.mediaTid\) : ''/);
     assert.match(baseSource, /\['media_tid', '平台分区号'\]/);
+    // 标签不进 CSV：列定义与行数据里都不该再有 media_tags。
+    assert.equal(baseSource.includes("'media_tags'"), false);
+    assert.equal(storageSource.includes('media_tags:'), false);
     // 合集分集展开时继承分集或容器的分区号，不写死空值。
     assert.match(storageSource, /mediaTid: Number\(part\.mediaTid\) \|\| Number\(normalized\.mediaTid\) \|\| 0/);
 });

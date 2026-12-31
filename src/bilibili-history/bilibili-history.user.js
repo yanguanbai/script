@@ -35,7 +35,8 @@
 //         - 按快照展开时标签与分区从所属整记录取，展开的行不会因为快照本身没有字段而漏检。
 //        二、导出
 //         - 完整备份与冷库备份本就写入归一化结果，mediaTags / mediaTid 随 JSON 落盘；
-//           CSV 新增 media_tid 列（平台分区号），合集分集展开时继承分集或容器的值。
+//           CSV 只展开观看事实与平台分区号（新增 media_tid 列，合集分集继承分集或容器的值），
+//           不导出标签：卡片标签这一列撤销，标签以 JSON 为准。
 //        三、导入
 //         - 「导入平台元数据」入口移到“数据导入导出”组，与“导入到当前存储”并列：
 //           前者只补字段、不新建记录、不联网；后者按同键取较新合并整条记录。
@@ -810,7 +811,6 @@
         ['title', '视频标题'],
         ['author_name', '作者名字'],
         ['media_type', '内容类型'],
-        ['media_tags', '卡片标签'],
         ['media_tid', '平台分区号'],
         ['media_subtitle', '分集/副标题'],
         ['collection_title', '合集标题'],
@@ -6968,7 +6968,6 @@
                     title: normalized.title || '',
                     author_name: normalized.authorName || '',
                     media_type: normalized.mediaType || '视频',
-                    media_tags: (normalized.mediaTags || []).join('、'),
                     media_tid: Number(normalized.mediaTid) > 0 ? Number(normalized.mediaTid) : '',
                     media_subtitle: normalized.mediaSubtitle || '',
                     collection_title: normalized.collectionTitle || '',
