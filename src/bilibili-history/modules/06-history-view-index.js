@@ -585,7 +585,9 @@
                 this._pendingChanges.clear();
                 this._building = false;
                 this._rebuild(itemsByKey, true, hotSnapshots);
-                throttledRefresh(true);
+                // 索引第一次建好：主动补画一次（不静默）。用户打开面板后看到的是
+                // 独立快照缓存里的"最近几条"，这里把完整列表补上；位置停在顶部，符合首次加载。
+                refreshOpenHistoryLists(true);
             };
 
             runWhenIdle(processBatch, 500);

@@ -16,6 +16,10 @@
     // 列表每次重画都会重新建 <img>，没有这张表就会每条都把"加载中→加载失败→撤图位"
     // 重放一遍，视觉上就是列表一直在有图/无图之间跳。只活在内存里，刷新即重置。
     const coverStatusCache = new Map();
+    // 索引未就绪时为 true：这时"最近快照"的 pic 还借不到（pic 挂在 itemsByKey 上），
+    // 但版式必须先按"有图"排出来 —— 否则索引好了重画一次就从紧凑行变成多行，行高跳变。
+    // 所以这段窗口里输出的是"待定图位"（占位扫光、不发请求），重画时只换 src 不换版式。
+    let indexPendingCovers = false;
     const COVER_STATUS_CACHE_MAX = 4000;
     function rememberCoverStatus(url, status) {
         // 统一按规范化后的地址做 key：渲染侧查表用的是 normalizeCoverUrl 的结果，
@@ -1141,12 +1145,17 @@
         // 5.16.16：图在下载完成之前先是骨架动画（.bvh-cover-loading），不再是一块灰白空白；
         // 并且同一地址上一次的结论会被记住（coverStatusCache）：确认过能出图的直接用，
         // 确认过出不来的直接按无图排版输出，不再每轮渲染都重演一遍“有图排版→撤位”。
-        _coverTag(pic) {
+        _coverTag(pic, pending) {
             if (!CONFIG.COVER_SHOW) return '';
             // 已确认连不上图床：整条按无图输出，不产生 <img>、不发请求、不留图位。
             if (coverNetworkState === 'offline') return '';
             const url = normalizeCoverUrl(pic);
-            if (!url) return '';
+            if (!url) {
+                // 封面待定（索引未就绪，pic 还没借到）：先占住图位、走扫光骨架，
+                // 不发请求。等索引就绪重画时换成真图位，版式不变。
+                if (pending) return `<img class="bvh-cover bvh-cover-loading" alt="" decoding="async">`;
+                return '';
+            }
             // 这张图在本会话里已经确认出不来：图位照留（否则同一列里有的有图位、有的没有，
             // 行高不一致，一滚动整列表就在窜），但不发请求、也不再重试。
             if (coverStatusCache.get(url) === 'fail') {
@@ -1566,7 +1575,8 @@
             li._bvhKind = 'snap';
             const mediaLabel = this._mediaLabel(snap.mediaType, snap.bvKey);
             const stateMark = this._stateMark(snap);
-            const coverTag = this._coverTag(snap.pic);
+            // 索引未就绪时快照借不到 pic：按"待定图位"排成紧凑形态，索引好了只换图不换版式。
+            const coverTag = this._coverTag(snap.pic, indexPendingCovers);
             // 两种形态：这条有图就走紧凑三行（标题两行 + 次数·作者），没图就保持原来的
             // 多行排版，信息照旧全在面上。判据只看这条有没有封面地址，和两个开关无关。
             const compact = !!coverTag;
@@ -1643,7 +1653,7 @@
             const snapshotText = it.snapshots.map(s => `${s.watchTimeStr} ${s.progress}`).join(' | ');
             const mediaLabel = this._mediaLabel(it.mediaType, it.key);
             const stateMark = this._stateMark(it);
-            const coverTag = this._coverTag(it.pic);
+            const coverTag = this._coverTag(it.pic, indexPendingCovers && !it.pic);
             // 与快照条目同一套规则：有图走紧凑三行，没图保持原来的多行完整排版。
             const compact = !!coverTag;
             li.className = 'bvh-history-item' + (compact ? ' bvh-compact' : '') + (it._coldDatabaseId ? ' bvh-cold-history-item' : '');
@@ -1806,11 +1816,12 @@
             : `最近${CONFIG.RECENT_SNAPSHOT_COUNT}次快照`;
             const allHeaderText = variant === 'playback' ? '【全部内容 · 按观看次数排名】' : '全部内容 · 按观看次数';
 
-            // 索引还在建、这里又是历史页：不要先画一批"借不到封面"的最近快照（5.16.20）。
-            // 那批快照的 pic 是从 itemsByKey 借的，索引没就绪时借不到，所以先天无图；
-            // 等索引建好整表重画，图片才出现 —— 用户看到的就是"先无封面、再弹成有封面"。
-            // 现在改成只显示加载骨架，索引就绪后一次画完，全程只画一次。
-            if (isBuilding && variant === 'history-page' && !this._historyIdxWaitExpired(listDom)) {
+            // 索引还在建、这里又是历史页：只要独立快照缓存拿得到，就先把"最近几条"画出来，
+            // 不能一进来就摆骨架干等索引（等一下午就是"一进面板转半天"）。
+            // 骨架只留给"连快照缓存都没有"的真首次，避免一片空白。
+            // 索引就绪后由 _rebuildAsync 收尾自动补画一次，不需要用户手动点刷新。
+            indexPendingCovers = isBuilding;
+            if (isBuilding && variant === 'history-page' && !recentSource && !this._historyIdxWaitExpired(listDom)) {
                 this.renderTasks(listDom, [() => this._listSkeleton('正在读取本地记录，完成后自动显示…')], {
                     ...options,
                     onFinish: () => { options.onFinish?.(); flushCovers(); }
