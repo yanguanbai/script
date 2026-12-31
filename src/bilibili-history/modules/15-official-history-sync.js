@@ -470,15 +470,27 @@
                         // 拿官方卡片这三项跟它比永远不相等（每次同步都会判成“仅元数据变化”并白写盘）。
                         // 所以分集记录只把“标题补全”和“作者变化”算作变更。
                         const isEpisodeRecord = ident.type === 'bangumi' && RecordKey.isEpisodeKey(key);
+                        // 卡片标签为空时不得覆盖本地：历史页卡片多数不带标签，而播放页读到的是
+                        // 该视频的完整标签，批量补齐写回的也是同一份事实。直接赋值会让每次同步
+                        // 都把已采到的标签清空，表现为“标签一直采不到”。
+                        const localTags = Array.isArray(localRecord.mediaTags) ? localRecord.mediaTags : [];
+                        const tagsChanged = mediaTags.length > 0
+                            && JSON.stringify(mediaTags) !== JSON.stringify(localTags);
                         const metadataChanged = titleMetadataChanged || authorChanged
                         || (!isEpisodeRecord && (
                             mediaType !== (localRecord.mediaType || '')
                             || subtitle !== (localRecord.mediaSubtitle || '')
-                            || JSON.stringify(mediaTags) !== JSON.stringify(localRecord.mediaTags || [])
+                            || tagsChanged
                         ));
                         localRecord.mediaType = mediaType || '视频';
                         localRecord.mediaSubtitle = subtitle;
-                        localRecord.mediaTags = mediaTags;
+                        if (mediaTags.length) {
+                            const mergedTags = localTags.slice();
+                            for (const tag of mediaTags) if (!mergedTags.includes(tag)) mergedTags.push(tag);
+                            localRecord.mediaTags = mergedTags;
+                        } else if (!Array.isArray(localRecord.mediaTags)) {
+                            localRecord.mediaTags = [];
+                        }
                         CardDom.mergeAuthorMetadata(localRecord, authorName);
 
                         if (!snapshotChanged && !metadataChanged && !isNewView) {
