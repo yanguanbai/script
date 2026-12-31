@@ -176,7 +176,7 @@ if (-not $NoShortcut) {
   Set-ItemProperty $key QuietUninstallString ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $Dir 'uninstall.ps1') + '" -Quiet')
 }
 
-if ($oldVersion -and $oldVersion -ne $Version) { Write-Host ('已从 ' + $oldVersion + ' 升级到 ' + $Version) }
+if ($oldVersion -and $oldVersion -ne $Version) { Write-Host ('版本 ' + $oldVersion + ' → ' + $Version) }
 Write-Host ('安装完成。安装位置：' + $Dir)
 if (-not $NoLaunch) { Start-Process (Join-Path $Dir '打开报告.cmd') }
 

@@ -34,21 +34,46 @@ New-Item -ItemType Directory -Force (Join-Path $stage 'app\server') | Out-Null
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 Copy-Item (Join-Path $root '观看报告.html') (Join-Path $stage 'app\观看报告.html')
-# 页面与服务端文件清单：worker 侧的依赖（analytics、content-domains）写死，server.mjs 的本地模块
-# 由下面的扫描补齐——清单漏一个，装出来就是启动时 ERR_MODULE_NOT_FOUND，而构建本身不报错。
-$serverFiles = @('index.html', 'observatory.css', 'app.js', 'worker.js', 'analytics.mjs', 'content-domains.mjs', 'server.mjs', 'exporter.mjs', 'version.mjs', 'README.md')
-$serverText = [System.IO.File]::ReadAllText((Join-Path $root 'server.mjs'))
-foreach ($match in [regex]::Matches($serverText, "from\s+'\./([A-Za-z0-9_.-]+\.mjs)'")) {
-  $name = $match.Groups[1].Value
-  if ($serverFiles -notcontains $name) { $serverFiles += $name }
+# 页面与服务端文件清单：静态页面写死，脚本模块从两个入口递归解析相对 import 自动收集。
+# 漏一个的表现分两种：服务端起不来（ERR_MODULE_NOT_FOUND），或 worker 起不来——页面永远停在
+# "正在本机读取文件"且不报错。所以这里既递归收集，也在打包前按同样的图做一次自检。
+$serverFiles = @('index.html', 'observatory.css', 'README.md')
+$entries = @('server.mjs', 'app.js', 'worker.js', 'exporter.mjs', 'version.mjs', 'analytics.mjs')
+$queue = [System.Collections.Generic.Queue[string]]::new()
+foreach ($entry in $entries) { $queue.Enqueue($entry) }
+$resolved = [System.Collections.Generic.HashSet[string]]::new()
+while ($queue.Count -gt 0) {
+  $name = $queue.Dequeue()
+  if (-not $resolved.Add($name)) { continue }
+  $file = Join-Path $root $name
+  if (-not (Test-Path $file)) { throw ('打包缺少入口文件：' + $name) }
+  $serverFiles += $name
+  $text = [System.IO.File]::ReadAllText($file)
+  # 同一目录内的相对导入：./xxx.mjs、./xxx.js（vendor 目录整体复制，单独处理）
+  foreach ($match in [regex]::Matches($text, "from\s+'\./([A-Za-z0-9_.-]+\.(?:mjs|js))'")) {
+    $queue.Enqueue($match.Groups[1].Value)
+  }
+  foreach ($match in [regex]::Matches($text, "from\s+'\./vendor/([A-Za-z0-9_.-]+)'")) {
+    $queue.Enqueue('vendor\' + $match.Groups[1].Value)
+  }
 }
 foreach ($name in $serverFiles) {
-  if (Test-Path (Join-Path $root $name)) { Copy-Item (Join-Path $root $name) (Join-Path $stage 'app\server') }
+  $file = Join-Path $root $name
+  if (-not (Test-Path $file)) { throw ('打包缺少文件：' + $name) }
+  $targetDir = Join-Path $stage 'app\server'
+  if ($name.StartsWith('vendor\')) {
+    $targetDir = Join-Path $targetDir 'vendor'
+    New-Item -ItemType Directory -Force $targetDir | Out-Null
+    $name = $name.Substring(7)
+  }
+  Copy-Item $file $targetDir -Force
 }
 # 平台元数据不随包走：data/tag-cache.json、platform-meta.json 都带着观看过的 BV 号，
 # 混进发行包等于把它们推到远端。运行期从用户数据目录（%APPDATA%\HistoryInsights\data）读取，
 # 升级覆盖安装只动 app 目录，不会碰这份数据。
-Copy-Item (Join-Path $root 'vendor') (Join-Path $stage 'app\server') -Recurse
+# vendor 目录整体带上（含许可证文本）；上面按 import 图的收集已经把用到的模块放进去了。
+New-Item -ItemType Directory -Force (Join-Path $stage 'app\server\vendor') | Out-Null
+Copy-Item (Join-Path $root 'vendor\*') (Join-Path $stage 'app\server\vendor') -Recurse -Force
 # PowerShell 脚本统一以 UTF-8（含 BOM）写出。Windows PowerShell 5.1 读取无 BOM 的 UTF-8
 # 文件时按系统 ANSI 代码页解码，脚本中的中文内容会被破坏，进而导致整份脚本解析失败。
 foreach ($name in 'install.ps1', 'launch.ps1', 'uninstall.ps1') {
@@ -75,13 +100,26 @@ if (-not $SkipNode) {
 }
 
 Write-Host '3/5 打包 payload.zip'
-# 装包自检：server.mjs 里 import 的每个本地模块都必须已进入 app\server，否则装出来启动即报错。
+# 装包自检：app\server 里每个模块的相对 import 都必须能在包内解析。
+# 服务端缺文件表现为启动即崩，worker 侧缺文件表现为页面无声卡死，两种都要在打包时挡掉。
 $missing = @()
-foreach ($match in [regex]::Matches($serverText, "from\s+'\./([A-Za-z0-9_.-]+\.mjs)'")) {
-  $name = $match.Groups[1].Value
-  if (-not (Test-Path (Join-Path $stage ('app\server\' + $name)))) { $missing += $name }
+$checkQueue = [System.Collections.Generic.Queue[string]]::new()
+foreach ($entry in $entries) { $checkQueue.Enqueue($entry) }
+$checked = [System.Collections.Generic.HashSet[string]]::new()
+while ($checkQueue.Count -gt 0) {
+  $name = $checkQueue.Dequeue()
+  if (-not $checked.Add($name)) { continue }
+  $file = Join-Path (Join-Path $stage 'app\server') $name
+  if (-not (Test-Path $file)) { $missing += $name; continue }
+  $text = [System.IO.File]::ReadAllText($file)
+  foreach ($match in [regex]::Matches($text, "from\s+'\./([A-Za-z0-9_.-]+\.(?:mjs|js))'")) {
+    $checkQueue.Enqueue($match.Groups[1].Value)
+  }
+  foreach ($match in [regex]::Matches($text, "from\s+'\./vendor/([A-Za-z0-9_.-]+)'")) {
+    $checkQueue.Enqueue('vendor\' + $match.Groups[1].Value)
+  }
 }
-if ($missing.Count -gt 0) { throw ('打包缺少服务端模块：' + ($missing -join '、')) }
+if ($missing.Count -gt 0) { throw ('打包缺少模块：' + (($missing | Sort-Object -Unique) -join '、')) }
 # 便携包也要能一键用：根上放一个 ASCII 的启动脚本，网页顺带改名成 report.html
 $bundleHtml = Join-Path $stage 'app\观看报告.html'
 if (Test-Path $bundleHtml) { Copy-Item $bundleHtml (Join-Path $stage 'app\report.html') -Force }

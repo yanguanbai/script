@@ -1,5 +1,12 @@
 const worker = new Worker('./worker.js', { type: 'module' });
 
+// 分析线程加载失败时页面不会自己报错，只会停在"正在读取"，看不出原因。
+// 这里把 worker 的加载错误直接显示出来，缺模块、脚本报错都能立刻看到。
+worker.onerror = event => {
+  const reason = (event && event.message) || '脚本加载失败';
+  showStatus(`分析线程未能启动：${reason}。请确认本地服务是最新版本，或重新启动后再试。`, true);
+};
+
 // 平台元数据（BV → 平台标签 / 分区号）：判定链以标签为第一级证据，其次具体分区，最后才是标题。
 // 本地服务模式下由 /tag-cache、/region-cache 提供，两处都合并了脚本缓存与脚本导出的 platform-meta 表。
 // 单文件版（file://）没有服务端，fetch 必然失败，改读打包时内嵌的 __BVH_META__，离线打开同样有标签。

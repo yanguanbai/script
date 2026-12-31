@@ -96,8 +96,10 @@ test('上限为 0 时不发起任何请求', () => {
 
 test('播放页标签写进记录的接线存在，且只在当前路由读取', () => {
     assert.match(cardDomSource, /readPageTags\(\)/, '14 应提供 readPageTags');
-    assert.match(cardDomSource, /#v_tag a\.tag/, '选择器要覆盖当前版本的标签容器');
-    assert.match(cardDomSource, /ul\.tag-list a\.tag/, '选择器要覆盖旧版标签容器');
+    assert.match(cardDomSource, /\.ordinary-tag a/, '要取当前版本的真实标签节点');
+    assert.match(cardDomSource, /closest\('\.bgm-tag, \.topic-tag'\)/, '要排除背景音乐引用与活动话题');
+    assert.match(cardDomSource, /#v_tag/, '容器要覆盖当前版本的标签区');
+    assert.match(cardDomSource, /ul\.tag-list a/, '要覆盖旧版标签容器');
     assert.match(playbackSource, /CardDom\.readPageTags\(\)/, '17 的落盘流程要调用它');
     assert.match(playbackSource, /if \(isSameRoute && !context\.isBangumi\)/, '切换分集时不能把新页面标签贴到上一集');
     assert.match(playbackSource, /record\.mediaTags = merged;/, '读到的标签要并进记录');

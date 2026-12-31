@@ -290,10 +290,16 @@ export function setRegionLookup(fn) {
 
 // 分区优先于文本推断，但泛分区除外：泛分区的内容跨度太大，只当兜底用。
 // 返回 { id, generic } 或 null；缓存（BV → tid）与记录自带字段都走同一条路。
+// 缓存值有两种形态：脚本导出的 { tid, tid2 } 与前端转好的纯 tid，两种都要认。
+function regionTid(value) {
+  if (value && typeof value === 'object') return Number(value.tid) || Number(value.tid2) || 0;
+  return Number(value) || 0;
+}
+
 function regionInfoOf(record) {
   const own = regionDomainOf({ tid: record.mediaTid, region: record.mediaRegion });
   if (own) return own;
-  const cached = Number(regionLookup(record.key)) || 0;
+  const cached = regionTid(regionLookup(record.key));
   return cached ? regionDomainOf({ tid: cached }) : null;
 }
 
@@ -321,11 +327,12 @@ export function enrichRecord(record) {
     const region = regionInfoOf(record);
     const text = [record.title, record.subtitle, record.collectionTitle, ...tags].filter(Boolean).join(' ');
     let domain = null;
-    // 判定顺序：平台标签 > 具体分区 > 标题与媒体类型 > 泛分区兜底。
-    // 标签由发布者逐条标注，实测可获取率与准确率都高于分区（分区可由上传者随手选择）。
-    if (tagged) domain = { ...tagged, source: 'tag' };
-    if (!domain && region && !region.generic) { domain = domainById(region.id); if (domain) domain = { ...domain, source: 'region' }; }
+    // 判定顺序：平台标签 > 标题与媒体类型 > 具体分区 > 泛分区。
+    // 标签由发布者逐条标注，实测可获取率与准确率都高于分区；分区由上传者随手选择，
+    // 跨领域内容常见（知识类投稿挂在单机游戏下），只当兜底，不参与抢判。
+    if (tagged) domain = { ...tagged, source: tagged.source || 'tag' };
     if (!domain) domain = domainForRecord({ text, mediaType: record.mediaType, author: record.author || record.authorName });
+    if (!domain && region && !region.generic) { domain = domainById(region.id); if (domain) domain = { ...domain, source: 'region' }; }
     if (!domain && region) { domain = domainById(region.id); if (domain) domain = { ...domain, source: 'region' }; }
     record.domain = domain ? domain.id : null;
     record.domainName = domain ? domain.name : '';

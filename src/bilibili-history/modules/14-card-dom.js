@@ -108,33 +108,50 @@
         // 接口按 BV 一条条取，量大了会被风控，页面读取没有这个代价。
         // 选择器按新旧两版页面排布都覆盖：现在的 tag-panel 与老版的 #tag-list 都是 a.tag 结构。
         readPageTags() {
-            const selectors = [
-                '#v_tag a.tag', '#v_tag a[href*="/tag/"]',
-                '.video-tag-container a.tag', '.video-tag a.tag',
-                '.tag-panel a.tag', 'ul.tag-list a.tag', '#tag-list a.tag',
-                '.video-tags a.tag'
-            ];
-            const result = [];
-            const seen = new Set();
-            for (const sel of selectors) {
-                let els;
-                try { els = document.querySelectorAll(sel); } catch (_) { continue; }
-                if (!els || !els.length) continue;
+            // 播放页标签区结构（实测 2026-12）：
+            //   .video-tag-container > .tag-panel > .tag
+            //     .bgm-tag    —— 背景音乐引用，文案形如「发现《恭喜发财》」
+            //     .topic-tag  —— 活动话题，形如「动画种草激励计划」「火影手游高能团」
+            //     .ordinary-tag —— 真实内容标签，形如「跨年」「mygo」「高松灯」
+            // 前两类是平台活动与音乐引用，不描述内容，混进来会让标签失真，
+            // 因此优先只取 ordinary-tag，旧版页面结构再退回宽匹配并做同样的排除。
+            const pick = (root, selector) => {
+                const result = [];
+                const seen = new Set();
+                let els = [];
+                try { els = root.querySelectorAll(selector); } catch (_) { return result; }
                 els.forEach(el => {
+                    // 旧结构里标签是 a.tag，新结构是 .ordinary-tag 里的 a
+                    if (el.closest && el.closest('.bgm-tag, .topic-tag')) return;
                     const text = String(el.textContent || '').replace(/\s+/g, ' ').trim();
-                    // 标签区里可能混着「标签」「添加标签」这类按钮，按长度与文案排除。
                     if (!text || text.length > 24) return;
-                    if (text === '标签' || /添加标签|更多标签/.test(text)) return;
+                    if (text === '标签' || /添加标签|更多标签|展开|收起/.test(text)) return;
+                    // 音乐引用与活动话题的文字特征兜底
+                    if (/^发现《.+》$/.test(text)) return;
+                    if (/激励计划|征集令|挑战赛|高能团|必剪创作|创作激励|投稿/.test(text)) return;
                     const href = String(el.getAttribute('href') || '');
-                    if (href && !/\/tag\/|search.*keyword|tagid=/.test(href)) return;
+                    if (href && !/\/tag\/|search.*keyword|tagid=|topic[_-]detail/.test(href)) return;
                     if (seen.has(text)) return;
                     seen.add(text);
                     result.push(text);
                 });
-                // 命中一个容器就不再往下找，避免把推荐位上的同名标签也算进来。
-                if (result.length) break;
+                return result;
+            };
+            const containers = ['.video-tag-container', '.video-tag', '#v_tag', '.tag-panel'];
+            for (const container of containers) {
+                const root = document.querySelector(container);
+                if (!root) continue;
+                const strict = pick(root, '.ordinary-tag a, .ordinary-tag .tag-link');
+                if (strict.length) return strict.slice(0, 20);
+                const loose = pick(root, 'a.tag, a.tag-link, a[href*="/tag/"], a[href*="keyword="]');
+                if (loose.length) return loose.slice(0, 20);
             }
-            return result.slice(0, 20);
+            // 没有标准容器时（老播放页、番剧页）退回全局限定匹配，排除噪声标签后仍可用。
+            for (const selector of ['#tag-list a', 'ul.tag-list a', '.video-tags a']) {
+                const text = pick(document, selector);
+                if (text.length) return text.slice(0, 20);
+            }
+            return [];
         },
 
         // 合并作者信息，避免空值或重复同步覆盖已有有效数据。
