@@ -1878,30 +1878,96 @@
     // 补齐封面面板（5.16.0）。
     // 先列清单再执行的原因：每条记录对应一次接口请求，几千条连续请求会触发图床限流。
     // 先把候选列出来由用户取舍（已删除视频、不关心的条目可以勾掉），再按限速参数成批执行。
-    function openCoverFillPanel() {
+    // 补齐封面（5.16.0 起，5.16.1 补上冷库）。
+    // 候选来自两处：① 热层索引 itemsByKey；② 冷库——归档之后热层副本被释放的记录
+    // 已经不在这份索引里，只扫索引永远补不到它们，表现出"冷库的封面补不上"。
+    // 冷库逐库顺序扫描，边扫边筛，不把整库读成数组；单库超时或超上限只提示、不中断。
+    // 扫冷库是异步的，按钮连点会并发扫同一批库；用一个开关挡住重复进入。
+    let coverFillOpening = false;
+    async function openCoverFillPanel(overlay = null) {
+        if (coverFillOpening) return;
+        const button = overlay?.querySelector ? overlay.querySelector('[data-cover-fill]') : null;
+        const sayButton = text => { if (button) { button.disabled = true; button.textContent = text; } };
+        const restoreButton = () => { if (button) { button.disabled = false; button.textContent = '补齐封面…'; } };
+
         const index = HistoryViewIndex._index;
-        if (!index || !HistoryViewIndex._ready) {
-            alert('索引还没准备好。先打开一次历史记录页、等列表加载完，再回来补齐。');
-            return;
+        const indexReady = !!(index && HistoryViewIndex._ready);
+        const itemsByKey = indexReady ? (index.itemsByKey || {}) : {};
+
+        // key -> { key, title, lastTs, coldIds: Set, cold }
+        const candidates = new Map();
+        const pick = (key, title, lastTs) => {
+            const id = String(key || '').trim();
+            if (!id || !CoverService.endpointOf(id)) return null;
+            let entry = candidates.get(id);
+            if (!entry) {
+                entry = { key: id, title: title || '无标题', lastTs: 0, coldIds: new Set(), cold: false };
+                candidates.set(id, entry);
+            } else if ((!entry.title || entry.title === '无标题') && title) {
+                entry.title = title;
+            }
+            entry.lastTs = Math.max(entry.lastTs || 0, Number(lastTs) || 0);
+            return entry;
+        };
+
+        Object.keys(itemsByKey).forEach(key => {
+            const item = itemsByKey[key];
+            if (!item || item.pic) return;
+            const entry = pick(key, item.title, item.lastTs);
+            if (!entry) return;
+            const ids = item._coldDatabaseIds || (item._coldDatabaseId ? [item._coldDatabaseId] : []);
+            ids.filter(Boolean).forEach(id => entry.coldIds.add(id));
+        });
+
+        const coldNotes = [];
+        let coldScanned = 0;
+        coverFillOpening = true;
+        let databases = [];
+        try {
+            databases = (ColdArchiveStore && typeof ColdArchiveStore.list === 'function')
+                ? ColdArchiveStore.list().filter(meta => meta && !meta.unavailable)
+                : [];
+            for (const meta of databases) {
+                sayButton(`正在读取冷库 ${meta.name || meta.id}…`);
+                const result = await ColdArchiveStore.scanRecords(meta.id, {
+                    onRow: row => {
+                        const data = row?.data;
+                        const key = String(row?.key || data?.key || '').trim();
+                        // 容器与扁平记录的封面字段都叫 pic；已经有图的不用再列。
+                        if (!key || !data || data.pic) return;
+                        const entry = pick(key, data.title, data.lastTs);
+                        if (!entry) return;
+                        entry.coldIds.add(meta.id);
+                        entry.cold = true;
+                    }
+                });
+                coldScanned += Number(result?.scanned) || 0;
+                if (result?.stopped === 'timeout' || result?.stopped === 'limit') {
+                    coldNotes.push(`「${meta.name || meta.id}」只扫了 ${result.scanned} 条就${result.stopped === 'timeout' ? '超时' : '达到上限'}，可能仍有未列出的记录，稍后可再点一次`);
+                }
+            }
+        } finally {
+            coverFillOpening = false;
+            restoreButton();
         }
-        const itemsByKey = index.itemsByKey || {};
-        const missing = Object.keys(itemsByKey)
-            .filter(key => {
-                const item = itemsByKey[key];
-                return item && !item.pic && CoverService.endpointOf(key);
-            })
-            .map(key => ({
-                key,
-                title: itemsByKey[key].title || '无标题',
-                lastTs: Number(itemsByKey[key].lastTs) || 0,
-                coldIds: itemsByKey[key]._coldDatabaseIds || (itemsByKey[key]._coldDatabaseId ? [itemsByKey[key]._coldDatabaseId] : [])
+
+        const missing = [...candidates.values()]
+            .map(entry => ({
+                key: entry.key,
+                title: entry.title,
+                lastTs: entry.lastTs,
+                coldIds: [...entry.coldIds],
+                cold: entry.cold
             }))
             .sort((a, b) => b.lastTs - a.lastTs);
 
         if (!missing.length) {
-            alert('没有需要补齐的记录了。');
+            alert(databases.length
+                ? '热层与冷库里都没有需要补齐的记录了。'
+                : '没有需要补齐的记录了。');
             return;
         }
+        const coldCount = missing.filter(entry => entry.cold).length;
 
         const mask = document.createElement('div');
         mask.className = 'bvh-cover-fill-mask';
@@ -1912,7 +1978,7 @@
                 <span>补齐封面</span>
                 <button type="button" data-close aria-label="关闭">✕</button>
             </div>
-            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。</p>
+            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条记录缺少封面地址${coldCount ? `，其中 <b>${coldCount}</b> 条来自冷库归档` : ''}${databases.length ? `（本次扫描 ${databases.length} 个冷库、${coldScanned} 行）` : ''}。取消勾选即跳过该条；写入成功的条目不会再次列出，接口确认取不到的条目记入失败名单、本次会话内不再重复请求。${indexReady ? '' : '热层索引尚未就绪，本次只列出冷库归档记录；先打开一次历史记录页可以连热层记录一起列出。'}${coldNotes.length ? `冷库提示：${coldNotes.join('；')}。` : ''}</p>
             <div class="bvh-cover-fill-actions">
                 <button type="button" data-all>全选</button>
                 <button type="button" data-none>全不选</button>
@@ -1935,7 +2001,7 @@
             if (pickedLabel) pickedLabel.textContent = `已选 ${picked.size} / ${missing.length}`;
         };
 
-        missing.forEach(({ key, title }) => {
+        missing.forEach(({ key, title, cold }) => {
             const li = document.createElement('li');
             const label = document.createElement('label');
             const box = document.createElement('input');
@@ -1952,7 +2018,16 @@
             const titleSpan = document.createElement('span');
             titleSpan.className = 'bvh-cover-fill-title';
             titleSpan.textContent = title;
-            label.append(box, keySpan, titleSpan);
+            // 冷库归档的记录热层里已经没有副本，补的时候要走数据库那条写入路径，
+            // 标出来让用户知道为什么这条不在列表里见过。
+            if (cold) {
+                const flag = document.createElement('span');
+                flag.className = 'bvh-cover-fill-cold';
+                flag.textContent = '冷库';
+                label.append(box, keySpan, flag, titleSpan);
+            } else {
+                label.append(box, keySpan, titleSpan);
+            }
             li.appendChild(label);
             listDom.appendChild(li);
         });

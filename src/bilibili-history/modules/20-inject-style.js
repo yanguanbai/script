@@ -614,7 +614,14 @@
             .bvh-cover-fill-list li.is-done { opacity: .45; }
             .bvh-cover-fill-list label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
             .bvh-cover-fill-key { font-variant-numeric: tabular-nums; color: var(--bvh-theme-muted, #77717c); min-width: 78px; }
-            .bvh-cover-fill-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            .bvh-cover-fill-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+            /* 冷库来源标记：这条热层已经没有副本，补写要走数据库那条路径。 */
+            .bvh-cover-fill-cold {
+                flex: 0 0 auto; margin-right: 6px; padding: 1px 5px; border-radius: 5px;
+                border: 1px solid color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 45%, transparent);
+                background: color-mix(in srgb, var(--bvh-theme-accent, #fb7299) 12%, transparent);
+                color: var(--bvh-theme-accent, #fb7299); font-size: .86em; white-space: nowrap;
+            }
             /* [族 D · 同步明细] 本次同步“新增 + 更新”的临时卡片：默认收起，刷新页面即消失。 */
             .bvh-sync-changes-card {
                 border: 1px dashed rgba(214,198,215,.9); border-radius: 10px; padding: 8px 10px;

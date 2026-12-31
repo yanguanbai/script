@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.1
+// @version      5.16.2
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.2：补齐封面支持冷库归档记录。
+//         - 补齐面板的候选原来只取热层索引 itemsByKey，归档后热层副本已释放的记录
+//           根本不在索引里，于是"冷库的封面补不上"。现在同时扫描全部可用冷库，
+//           把缺封面的条目一起列出，冷库来源的条目带标记。
+//         - 新增 ColdArchiveStore.scanRecords：逐行边读边筛，不在内存里攒整库副本；
+//           每库有行数上限与超时，扫不完只提示不中断，避免一个大库卡住整个功能。
+//         - 写入本来就走两条路（热层 writeCover、冷库 writeCoverToCold），本次只补候选来源。
 // 5.16.1：列表条目改为紧凑三行布局，详细信息改为悬停展开。
 //         - 条目主行只留「标题（两行封顶、超出省略）+ 观看次数 · 作者」，编号、进度、
 //           类型、标签、快照与操作入口收进悬停浮层；标题行数固定，条目高度不再随标题

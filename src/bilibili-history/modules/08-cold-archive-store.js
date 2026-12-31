@@ -445,6 +445,37 @@
                 });
             } finally { db.close(); }
         },
+        // 逐行扫描一个冷库，边读边把行交给 onRow，不在内存里攒整库副本。
+        // readRecords 会把整个库读成一个数组，冷库上万条时峰值很高；这里只做"按条件筛候选"
+        // 这类只需要个别字段的事，攒候选由调用方自己决定。
+        // 有上限也有超时：一个库扫不完总比整个功能卡死好，返回 stopped 说明是超时、超上限
+        // 还是库本身不可用，调用方据此提示用户。
+        async scanRecords(id, { onRow = null, limitRows = 20000, timeoutMs = 8000 } = {}) {
+            const meta = this.getMeta(id);
+            if (!meta) return { scanned: 0, stopped: 'missing' };
+            const db = await this._open(meta);
+            const deadline = Date.now() + Math.max(500, Number(timeoutMs) || 8000);
+            let scanned = 0;
+            let stopped = '';
+            try {
+                await new Promise((resolve, reject) => {
+                    const request = db.transaction(this.RECORDS_STORE, 'readonly').objectStore(this.RECORDS_STORE).openCursor();
+                    request.onsuccess = () => {
+                        const cursor = request.result;
+                        if (!cursor) { resolve(); return; }
+                        scanned += 1;
+                        if (scanned > limitRows) { stopped = 'limit'; resolve(); return; }
+                        if (Date.now() > deadline) { stopped = 'timeout'; resolve(); return; }
+                        try { onRow?.(cursor.value); } catch (_) { /* 单行出错不该中断整轮扫描 */ }
+                        cursor.continue();
+                    };
+                    request.onerror = () => reject(request.error || new Error('读取冷库失败'));
+                });
+            } catch (error) {
+                stopped = String(error?.message || error || '读取冷库失败');
+            } finally { db.close(); }
+            return { scanned, stopped };
+        },
         async getRecord(id, key) {
             const meta = this.getMeta(id);
             if (!meta) throw new Error('所选冷库不存在');
