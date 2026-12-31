@@ -1895,7 +1895,6 @@
         // 那些条目还能重新进候选；而确认没封面（gone）的继续记住，不再反复请求。
         CoverService.resetFailures('throttled');
         const button = overlay?.querySelector ? overlay.querySelector('[data-cover-fill]') : null;
-        const sayButton = text => { if (button) { button.disabled = true; button.textContent = text; } };
         const restoreButton = () => { if (button) { button.disabled = false; button.textContent = '补齐封面…'; } };
 
         const index = HistoryViewIndex._index;
@@ -1931,70 +1930,11 @@
             ids.filter(Boolean).forEach(id => entry.coldIds.add(id));
         });
 
+        // 冷库扫描放到面板挂上去之后再跑：先让面板出现，候选边扫边往里加。
+        // 扫之前就干等，是"点了没反应、像卡死"的另一半原因。
         const coldNotes = [];
         let coldScanned = 0;
-        coverFillOpening = true;
         let databases = [];
-        try {
-            databases = (ColdArchiveStore && typeof ColdArchiveStore.list === 'function')
-                ? ColdArchiveStore.list().filter(meta => meta && !meta.unavailable)
-                : [];
-            for (const meta of databases) {
-                sayButton(`正在读取冷库 ${meta.name || meta.id}…`);
-                const result = await ColdArchiveStore.scanRecords(meta.id, {
-                    onRow: row => {
-                        const data = row?.data;
-                        const key = String(row?.key || data?.key || '').trim();
-                        // 容器与扁平记录的封面字段都叫 pic；已经有图的不用再列。
-                        if (!key || !data || data.pic) return;
-                        const entry = pick(key, data.title, data.lastTs);
-                        if (!entry) return;
-                        entry.coldIds.add(meta.id);
-                        entry.cold = true;
-                    }
-                });
-                coldScanned += Number(result?.scanned) || 0;
-                if (result?.stopped === 'timeout' || result?.stopped === 'limit') {
-                    coldNotes.push(`「${meta.name || meta.id}」只扫了 ${result.scanned} 条就${result.stopped === 'timeout' ? '超时' : '达到上限'}，可能仍有未列出的记录，稍后可再点一次`);
-                }
-            }
-        } finally {
-            coverFillOpening = false;
-            restoreButton();
-        }
-
-        const missing = [...candidates.values()]
-            .map(entry => ({
-                key: entry.key,
-                title: entry.title,
-                lastTs: entry.lastTs,
-                coldIds: [...entry.coldIds],
-                cold: entry.cold
-            }))
-            .sort((a, b) => b.lastTs - a.lastTs);
-
-        if (!missing.length) {
-            const knownMiss = CoverService.missCount();
-            if (knownMiss) {
-                const warning = `热层与冷库里都没有待补的记录了。\n\n`
-                    + `另有 ${knownMiss} 条此前已确认没有封面（已删、私密，或番剧/直播接口不返回封面）而被跳过。\n\n`
-                    + `清除这份记忆后，这 ${knownMiss} 条会重新请求一次接口：配额按累计量算，多出来的请求会挤占以后能补的名额，`
-                    + `其中大部分大概仍然取不到，还可能因此更早撞上 412 限流。\n\n`
-                    + `只在确认某些稿件重新公开、值得再试一次时清除。要清除吗？`;
-                if (confirm(warning) && confirm(`二次确认：清掉这 ${knownMiss} 条「确认无封面」的记忆并重新扫描？`)) {
-                    CoverService.clearMiss();
-                    CoverService.resetFailures();
-                    restoreButton();
-                    openCoverFillPanel(overlay);
-                    return;
-                }
-            }
-            alert(databases.length
-                ? '热层与冷库里都没有需要补齐的记录了。'
-                : '没有需要补齐的记录了。');
-            return;
-        }
-        const coldCount = missing.filter(entry => entry.cold).length;
 
         // 耗时的构成：每条的间隔 + 一次接口往返（约 220ms），再除以并发。
         // 用户看到"还要多久、在等什么"就不会以为卡死；估算值会随实际速度修正。
@@ -2007,6 +1947,8 @@
             return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分`;
         };
 
+        // 面板先挂上去，再开始扫冷库。候选随时可能增加，列表按 candidates 实时重建
+        // （一次 DocumentFragment，几千行也就几十毫秒）。
         const mask = document.createElement('div');
         mask.className = 'bvh-cover-fill-mask';
         const panel = document.createElement('div');
@@ -2016,13 +1958,12 @@
                 <span>补齐封面</span>
                 <button type="button" data-close aria-label="关闭">✕</button>
             </div>
-            <p class="bvh-cover-fill-note">共 <b>${missing.length}</b> 条缺封面${coldCount ? `，冷库 <b>${coldCount}</b> 条` : ''}${databases.length ? `（扫 ${databases.length} 个库、${coldScanned} 行）` : ''}。取消勾选即跳过，已补到的不再列出${missSkipped ? `；另有 <b>${missSkipped}</b> 条<b>确认无封面</b>，${Math.max(1, Number(CONFIG.COVER_MISS_TTL_DAYS) || 30)} 天内不再请求，要重试就点「重扫」` : ''}。<br>并发 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b>、间隔 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b>ms，每 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；连续失败先冷却 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}</b> / <b>${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}</b> / <b>${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}</b>，三次仍被拒才停。配额按账号<b>累计请求量</b>算，撞墙就停一会儿再「再补一次」。${indexReady ? '' : '热层索引未就绪，本次只列冷库记录。'}${coldNotes.length ? ` 冷库提示：${coldNotes.join('；')}。` : ''}</p>
+            <p class="bvh-cover-fill-note" data-note></p>
             <div class="bvh-cover-fill-actions">
-                <button type="button" data-all>全选</button>
-                <button type="button" data-none>全不选</button>
-                ${missSkipped ? `<button type="button" data-rescan title="清除「确认无封面」的记忆，重新扫描一次">重扫（含 ${missSkipped} 条已跳过）</button>` : ''}
+                <button type="button" data-all disabled>全选</button>
+                <button type="button" data-none disabled>全不选</button>
                 <span class="bvh-cover-fill-picked" data-picked></span>
-                <button type="button" data-start>开始补齐</button>
+                <button type="button" data-start disabled>开始补齐</button>
                 <button type="button" data-stop hidden>停止</button>
             </div>
             <div class="bvh-cover-fill-progress" data-progress hidden></div>
@@ -2030,48 +1971,97 @@
         `;
 
         const listDom = panel.querySelector('[data-list]');
+        const noteDom = panel.querySelector('[data-note]');
         const pickedLabel = panel.querySelector('[data-picked]');
         const progressDom = panel.querySelector('[data-progress]');
-
+        const actionsDom = panel.querySelector('.bvh-cover-fill-actions');
         const startBtn = panel.querySelector('[data-start]');
         const stopBtn = panel.querySelector('[data-stop]');
-        const picked = new Set(missing.map(entry => entry.key));
-        const coldIdsByKey = new Map(missing.map(entry => [entry.key, entry.coldIds]));
+        const allBtn = panel.querySelector('[data-all]');
+        const noneBtn = panel.querySelector('[data-none]');
+
+        // 用户手动取消的键要记住：扫描还在往列表里加东西时，新条目默认选中，
+        // 但不能把他已经取消的那些又勾回去。
+        const picked = new Set();
+        const userUnpicked = new Set();
+        let scanning = true;
+        let closed = false;
+        let coldCount = 0;
+        let rowTick = 0;
+        const missDays = Math.max(1, Number(CONFIG.COVER_MISS_TTL_DAYS) || 30);
+
         const syncPicked = () => {
-            if (pickedLabel) pickedLabel.textContent = `已选 ${picked.size} / ${missing.length}`;
+            if (pickedLabel) pickedLabel.textContent = `已选 ${picked.size} / ${candidates.size}`;
         };
 
-        missing.forEach(({ key, title, cold }) => {
-            const li = document.createElement('li');
-            const label = document.createElement('label');
-            const box = document.createElement('input');
-            box.type = 'checkbox';
-            box.checked = true;
-            box.value = key;
-            box.addEventListener('change', () => {
-                if (box.checked) picked.add(key); else picked.delete(key);
-                syncPicked();
-            });
-            const keySpan = document.createElement('span');
-            keySpan.className = 'bvh-cover-fill-key';
-            keySpan.textContent = key;
-            const titleSpan = document.createElement('span');
-            titleSpan.className = 'bvh-cover-fill-title';
-            titleSpan.textContent = title;
-            // 冷库归档的记录热层里已经没有副本，补的时候要走数据库那条写入路径，
-            // 标出来让用户知道为什么这条不在列表里见过。
-            if (cold) {
-                const flag = document.createElement('span');
-                flag.className = 'bvh-cover-fill-cold';
-                flag.textContent = '冷库';
-                label.append(box, keySpan, flag, titleSpan);
-            } else {
-                label.append(box, keySpan, titleSpan);
+        const setActionsEnabled = enabled => {
+            [allBtn, noneBtn, startBtn].forEach(el => { if (el) el.disabled = !enabled; });
+        };
+
+        const renderNote = () => {
+            if (scanning) {
+                // 扫描中只写一句进度，别用长段落占地方：这一步本来就是最慢的一段。
+                noteDom.innerHTML = `正在收集候选：已找到 <b>${candidates.size}</b> 条缺封面`
+                    + `${databases.length ? `，冷库已读 <b>${coldScanned}</b> 行` : ''}…`;
+                return;
             }
-            li.appendChild(label);
-            listDom.appendChild(li);
-        });
-        syncPicked();
+            noteDom.innerHTML = `共 <b>${candidates.size}</b> 条缺封面${coldCount ? `，冷库 <b>${coldCount}</b> 条` : ''}`
+                + `${databases.length ? `（扫 ${databases.length} 个库、${coldScanned} 行）` : ''}。取消勾选即跳过，已补到的不再列出`
+                + `${missSkipped ? `；另有 <b>${missSkipped}</b> 条<b>确认无封面</b>，${missDays} 天内不再请求，要重试点「重扫」` : ''}。`
+                + `<br>并发 <b>${Math.max(1, Math.min(24, Number(CONFIG.COVER_BATCH_CONCURRENCY) || 1))}</b>、间隔 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_INTERVAL) || 0)}</b>ms，每 <b>${Math.max(0, Number(CONFIG.COVER_BATCH_CHUNK) || 0)}</b> 条休整 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_REST) || 0)}</b>；连续失败先冷却 <b>${fmtSeconds(Number(CONFIG.COVER_BATCH_COOL) || 0)}</b> / <b>${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 2)}</b> / <b>${fmtSeconds((Number(CONFIG.COVER_BATCH_COOL) || 0) * 4)}</b>，三次仍被拒才停；配额按账号<b>累计请求量</b>算，撞墙就停一会儿再「再补一次」。`
+                + `${indexReady ? '' : ' 热层索引未就绪，本次只列冷库记录。'}`
+                + `${coldNotes.length ? ` 冷库提示：${coldNotes.join('；')}。` : ''}`;
+        };
+
+        // 重画整张列表。补齐期间不会调用它（那时列表是静态的，只逐条划掉），
+        // 所以不会把 is-done 状态冲掉。
+        const renderList = () => {
+            coldCount = 0;
+            const rows = [...candidates.values()].sort((a, b) => b.lastTs - a.lastTs);
+            const fragment = document.createDocumentFragment();
+            rows.forEach(entry => {
+                if (entry.cold) coldCount += 1;
+                if (!userUnpicked.has(entry.key)) picked.add(entry.key);
+                const li = document.createElement('li');
+                const label = document.createElement('label');
+                const box = document.createElement('input');
+                box.type = 'checkbox';
+                box.checked = picked.has(entry.key);
+                box.value = entry.key;
+                box.addEventListener('change', () => {
+                    if (box.checked) { picked.add(entry.key); userUnpicked.delete(entry.key); }
+                    else { picked.delete(entry.key); userUnpicked.add(entry.key); }
+                    syncPicked();
+                });
+                const keySpan = document.createElement('span');
+                keySpan.className = 'bvh-cover-fill-key';
+                keySpan.textContent = entry.key;
+                const titleSpan = document.createElement('span');
+                titleSpan.className = 'bvh-cover-fill-title';
+                titleSpan.textContent = entry.title;
+                // 冷库归档的记录热层里已经没有副本，补的时候要走数据库那条写入路径，
+                // 标出来让用户知道为什么这条不在列表里见过。
+                if (entry.cold) {
+                    const flag = document.createElement('span');
+                    flag.className = 'bvh-cover-fill-cold';
+                    flag.textContent = '冷库';
+                    label.append(box, keySpan, flag, titleSpan);
+                } else {
+                    label.append(box, keySpan, titleSpan);
+                }
+                li.appendChild(label);
+                fragment.appendChild(li);
+            });
+            listDom.textContent = '';
+            listDom.appendChild(fragment);
+            syncPicked();
+            renderNote();
+        };
+
+        mask.appendChild(panel);
+        document.body.appendChild(mask);
+        // 热层候选是内存遍历，先立刻画出来，用户点完就已经看到东西了。
+        renderList();
 
         // 关面板：任务在跑时不许关。关掉就没有「停止」按钮了，
         // 后台还在写库、用户却以为已经停了，这是最容易出问题的一条路。
@@ -2080,6 +2070,7 @@
                 alert('正在补齐封面，先点「停止」再关闭。');
                 return;
             }
+            closed = true;
             mask.remove();
         };
         panel.querySelector('[data-close]')?.addEventListener('click', close);
@@ -2102,8 +2093,10 @@
         // 这条出口是必要的 —— 稿件重新公开后封面会变回可取，没有它那些条目就永远补不上。
         // 但它会把一份有用的负缓存清空，代价是真实的请求量，所以必须让用户看清代价再决定：
         // 一次说明代价、一次确认动作，两道都过才执行。
-        panel.querySelector('[data-rescan]')?.addEventListener('click', () => {
+        // 这个按钮要等扫描完、missSkipped 定下来才出现，所以单独建元素再插进操作栏。
+        const handleRescan = () => {
             if (CoverService.isBusy()) { alert('正在补齐封面，先点「停止」再重扫。'); return; }
+            if (scanning) { alert('还在扫描候选，等它扫完再重扫。'); return; }
             const had = CoverService.missCount();
             if (!had) { alert('现在没有「确认无封面」的记录，不需要重扫。'); return; }
             const warning = `重扫会把 ${had} 条「确认没有封面」的记录全部作废，让它们重新进入候选。\n\n`
@@ -2119,15 +2112,17 @@
             CoverService.resetFailures();
             close();
             openCoverFillPanel(overlay);
-        });
-        panel.querySelector('[data-all]')?.addEventListener('click', () => {
+        };
+        allBtn?.addEventListener('click', () => {
             picked.clear();
-            missing.forEach(entry => picked.add(entry.key));
+            userUnpicked.clear();
+            candidates.forEach(entry => picked.add(entry.key));
             listDom.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = true; });
             syncPicked();
         });
-        panel.querySelector('[data-none]')?.addEventListener('click', () => {
+        noneBtn?.addEventListener('click', () => {
             picked.clear();
+            candidates.forEach(entry => userUnpicked.add(entry.key));
             listDom.querySelectorAll('input[type="checkbox"]').forEach(box => { box.checked = false; });
             syncPicked();
         });
@@ -2150,7 +2145,7 @@
             progressDom.textContent = `0 / ${keys.length} · 预计 ${fmtSeconds(estimatedSeconds)}`
                 + `（并发 ${width}、间隔 ${gap}ms，可随时停止；补齐期间设置窗口已锁定，改配置请先停）`;
             const result = await CoverService.fillMany(keys, {
-                coldIdsOf: key => coldIdsByKey.get(key) || [],
+                coldIdsOf: key => [...(candidates.get(key)?.coldIds || [])],
                 onProgress: ({ done, total, filled, failed, stopped, stopReason, coolingSeconds, coolingAttempt, resting, reasons }) => {
                     if (!done) return; // 首帧已经写过预计耗时，别被 0/总数 覆盖掉
                     const elapsed = (Date.now() - startedAt) / 1000;
@@ -2197,8 +2192,65 @@
             syncPicked();
         });
 
-        mask.appendChild(panel);
-        document.body.appendChild(mask);
+        // ── 冷库扫描：所有交互绑定好之后才开始读库 ──
+        // 顺序很重要：先挂面板、先绑按钮，再 await 扫库。反过来的话，扫描那几秒里
+        // 面板上的按钮还没接事件，看起来就是"卡住不动"。
+        coverFillOpening = true;
+        try {
+            try {
+                databases = (ColdArchiveStore && typeof ColdArchiveStore.list === 'function')
+                    ? ColdArchiveStore.list().filter(meta => meta && !meta.unavailable)
+                    : [];
+            } catch (_) {
+                databases = [];
+            }
+            for (const meta of databases) {
+                if (closed) break;
+                if (noteDom) noteDom.innerHTML = `正在读取冷库「${meta.name || meta.id}」：先把这个库逐行过一遍…`;
+                const result = await ColdArchiveStore.scanRecords(meta.id, {
+                    onRow: row => {
+                        const data = row?.data;
+                        const key = String(row?.key || data?.key || '').trim();
+                        // 容器与扁平记录的封面字段都叫 pic；已经有图的不用再列。
+                        if (!key || !data || data.pic) return;
+                        const entry = pick(key, data.title, data.lastTs);
+                        if (!entry) return;
+                        entry.coldIds.add(meta.id);
+                        entry.cold = true;
+                        // 大库中途也要让用户看到条目在长，否则一行不动更容易被当成卡死。
+                        rowTick += 1;
+                        if (rowTick % 2000 === 0 && !closed) renderList();
+                    }
+                });
+                coldScanned += Number(result?.scanned) || 0;
+                if (result?.stopped === 'timeout' || result?.stopped === 'limit') {
+                    coldNotes.push(`「${meta.name || meta.id}」只扫了 ${result.scanned} 条就${result.stopped === 'timeout' ? '超时' : '达到上限'}，可能仍有未列出的记录，稍后可再点一次`);
+                }
+                if (!closed) renderList();
+            }
+        } finally {
+            scanning = false;
+            coverFillOpening = false;
+            restoreButton();
+            if (!closed) {
+                renderList();
+                setActionsEnabled(candidates.size > 0);
+                if (missSkipped) {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.dataset.rescan = '';
+                    btn.textContent = `重扫（含 ${missSkipped} 条已跳过）`;
+                    btn.title = '清除「确认无封面」的记忆，重新扫描一次';
+                    btn.addEventListener('click', handleRescan);
+                    actionsDom?.insertBefore(btn, noneBtn ? noneBtn.nextSibling : null);
+                }
+                if (!candidates.size) {
+                    if (noteDom) {
+                        noteDom.innerHTML = `没有需要补齐的记录${CoverService.missCount() ? `；另有 <b>${CoverService.missCount()}</b> 条<b>确认无封面</b>，${missDays} 天内不再请求` : ''}。`;
+                    }
+                }
+            }
+        }
     }
 
     // 启动时检查本地记录格式，只在归一化结果确有变化时写回。

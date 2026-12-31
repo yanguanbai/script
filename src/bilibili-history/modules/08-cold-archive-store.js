@@ -450,30 +450,58 @@
         // 这类只需要个别字段的事，攒候选由调用方自己决定。
         // 有上限也有超时：一个库扫不完总比整个功能卡死好，返回 stopped 说明是超时、超上限
         // 还是库本身不可用，调用方据此提示用户。
-        async scanRecords(id, { onRow = null, limitRows = 20000, timeoutMs = 8000 } = {}) {
+        //
+        // 分页 + 页间让出：IndexedDB 的事务一旦让出事件循环就失效，所以不能在同一条 cursor
+        // 链里 sleep，只能一页一个新事务、页与页之间让主线程喘口气。否则上万行连续跑，
+        // 页面会在这几秒里完全没有响应（点关闭都点不动），用户会认定是脚本卡死。
+        async scanRecords(id, { onRow = null, limitRows = 20000, timeoutMs = 8000, pageSize = 800 } = {}) {
             const meta = this.getMeta(id);
             if (!meta) return { scanned: 0, stopped: 'missing' };
-            const db = await this._open(meta);
             const deadline = Date.now() + Math.max(500, Number(timeoutMs) || 8000);
+            // 没有 IDBKeyRange 就没法从上次读到的位置续读，只能退化成一次读完，
+            // 否则"分页"会变成反复从头读同一段。
+            const canPage = typeof IDBKeyRange !== 'undefined';
+            const perPage = canPage ? Math.max(50, Math.min(5000, Number(pageSize) || 800)) : Number.MAX_SAFE_INTEGER;
             let scanned = 0;
             let stopped = '';
-            try {
-                await new Promise((resolve, reject) => {
-                    const request = db.transaction(this.RECORDS_STORE, 'readonly').objectStore(this.RECORDS_STORE).openCursor();
-                    request.onsuccess = () => {
-                        const cursor = request.result;
-                        if (!cursor) { resolve(); return; }
-                        scanned += 1;
-                        if (scanned > limitRows) { stopped = 'limit'; resolve(); return; }
-                        if (Date.now() > deadline) { stopped = 'timeout'; resolve(); return; }
-                        try { onRow?.(cursor.value); } catch (_) { /* 单行出错不该中断整轮扫描 */ }
-                        cursor.continue();
-                    };
-                    request.onerror = () => reject(request.error || new Error('读取冷库失败'));
-                });
-            } catch (error) {
-                stopped = String(error?.message || error || '读取冷库失败');
-            } finally { db.close(); }
+            let lastKey = null;
+            while (!stopped) {
+                if (Date.now() > deadline) { stopped = 'timeout'; break; }
+                let batch = 0;
+                let nextKey = null;
+                let db = null;
+                try {
+                    db = await this._open(meta);
+                    const range = canPage && lastKey != null ? IDBKeyRange.lowerBound(lastKey, true) : null;
+                    await new Promise((resolve, reject) => {
+                        const request = db.transaction(this.RECORDS_STORE, 'readonly')
+                            .objectStore(this.RECORDS_STORE).openCursor(range);
+                        request.onsuccess = () => {
+                            const cursor = request.result;
+                            if (!cursor) { resolve(); return; }
+                            scanned += 1;
+                            batch += 1;
+                            nextKey = cursor.primaryKey !== undefined ? cursor.primaryKey : cursor.key;
+                            if (scanned > limitRows) { stopped = 'limit'; resolve(); return; }
+                            try { onRow?.(cursor.value); } catch (_) { /* 单行出错不该中断整轮扫描 */ }
+                            // 这一页读够了就收手，事务正常结束；下一页另开事务并让出主线程。
+                            if (batch >= perPage) { resolve(); return; }
+                            cursor.continue();
+                        };
+                        request.onerror = () => reject(request.error || new Error('读取冷库失败'));
+                    });
+                } catch (error) {
+                    stopped = String(error?.message || error || '读取冷库失败');
+                } finally {
+                    try { db?.close(); } catch (_) {}
+                }
+                // 没有前进（空库、或主键读不出来）就停，避免死循环。
+                if (stopped || nextKey == null || nextKey === lastKey) break;
+                lastKey = nextKey;
+                if (scanned >= limitRows) break;
+                // 让出主线程：给界面一次响应点击、重绘的机会。
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
             return { scanned, stopped };
         },
         async getRecord(id, key) {

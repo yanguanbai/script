@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.7
+// @version      5.16.8
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,16 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.8：点「补齐封面」不再一卡几秒 —— 面板先出来，冷库边扫边列。
+//         - 冷库扫描改分页续读（scanRecords 新增 pageSize，默认 800 行一页）：
+//           IndexedDB 事务一让出事件循环就失效，所以不能在同一条 cursor 链里 sleep，
+//           只能一页一个新事务、页间 setTimeout(0) 让出主线程。原来两万行连续跑，
+//           这几秒里点关闭都点不动，用户会直接判定卡死。
+//         - 面板改"先挂后扫"：热层候选是内存遍历，立刻画出来；冷库扫到的新条目边扫边加，
+//           每 2000 行与每个库扫完各重画一次列表；说明行在扫描期间只显示一行进度。
+//         - 交互绑定提前到扫描之前，扫描期间关闭、全选、开始都能正常响应（按钮在有候选前禁用）。
+//         - 手动取消勾选的键记进 userUnpicked：重画列表时不会把用户取消的条目又勾回去。
+//         - 重扫按钮改为扫描结束后按 missSkipped 动态插入。
 // 5.16.7：补齐任务期间上锁，避免一边扫描一边乱点导致卡死与乱跳。
 //         - 互斥：fillMany 见到 _batching 直接返回 stopReason='busy'，
 //           两批共用同一份失败记忆、休整闸门和冷却计数，同时跑会互相打架。

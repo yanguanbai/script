@@ -101,14 +101,19 @@ function mockDatabase(meta, rows = []) {
             schedule(() => { request.onsuccess?.(); });
             return request;
           },
-          openCursor() {
+          openCursor(range) {
             const request = {};
-            const keys = [...store.keys()];
+            // 真实 IndexedDB 按主键字典序遍历，range 用来从上次位置续读；mock 照此实现，
+            // 否则分页扫描的"漏行 / 重行"在测试里根本测不出来。
+            const keys = [...store.keys()].sort();
             let index = 0;
+            if (range && range.lower != null) {
+              while (index < keys.length && (range.open ? keys[index] <= range.lower : keys[index] < range.lower)) index += 1;
+            }
             const advance = () => schedule(() => {
               if (index >= keys.length) { request.result = null; request.onsuccess?.(); return; }
               const key = keys[index];
-              request.result = { value: store.get(key), continue() { index++; advance(); } };
+              request.result = { key, primaryKey: key, value: store.get(key), continue() { index++; advance(); } };
               request.onsuccess?.();
             });
             advance();
@@ -153,6 +158,8 @@ const ctx = {
   // 所以接到 node 的真实定时器上（其它用例只当它是"秒回"，不受影响）。
   setTimeout: (callback, ms) => setTimeout(callback, ms), clearTimeout: id => clearTimeout(id),
   requestAnimationFrame() {},
+  // 分页扫描靠主键范围续读，沙箱必须提供它，否则会退化成一次读完。
+  IDBKeyRange: { lowerBound: (value, open) => ({ lower: value, open: !!open }) },
 };
 vm.createContext(ctx);
 vm.runInContext(script, ctx, { filename: 'Bilibili-history.user.js' });
@@ -1076,6 +1083,33 @@ async function verifyCoverTaskLock() {
   console.log('Cover task lock cases passed');
 }
 
+// 冷库扫描要能分页续读：页与页之间让出主线程，同时不能漏行、不能重行。
+async function verifyColdScanPaging() {
+  const { ColdArchiveStore } = ctx.bvhTest;
+  const meta = {
+    id: 'paging', name: 'bvh_cold_paging', createdAt: Date.now(),
+    archivedAt: 0, count: 5, minTs: 1, maxTs: 5
+  };
+  const rows = [1, 2, 3, 4, 5].map(index => {
+    const key = `BV1page000${index}`;
+    return { key, data: { key, title: `第 ${index} 条`, lastTs: index } };
+  });
+  databases.set(meta.name, mockDatabase(meta, rows));
+  // getMeta 只认目录里的条目，所以这里只放这一个库。
+  records.set('bvh_cold_database_directory_v1', [meta]);
+
+  const seen = [];
+  const result = await ColdArchiveStore.scanRecords('paging', { pageSize: 2, onRow: row => seen.push(row.key) });
+  assert.equal(result.scanned, 5, '分页扫描要读完整个库');
+  assert.equal(seen.length, 5, '分页续读不能漏行也不能重行');
+  assert.equal(new Set(seen).size, 5, '同一条记录不该被读两次');
+  assert.equal(result.stopped, '', '正常读完不该留下 stopped 原因');
+
+  const limited = await ColdArchiveStore.scanRecords('paging', { pageSize: 2, limitRows: 3, onRow() {} });
+  assert.equal(limited.stopped, 'limit', '上限仍然生效');
+  console.log('Cold scan paging cases passed');
+}
+
 await verifyLockedCorrectionCommit();
 await verifyColdDatabaseManagement();
 await verifyHotOnlyBackup();
@@ -1087,5 +1121,6 @@ await verifyCoverWrite();
 await verifyCoverBatchBackoff();
 await verifyCoverMissMemory();
 await verifyCoverTaskLock();
+await verifyColdScanPaging();
 await verifyIrreversiblePrimaryModeAndQueue();
 })().catch(error => { console.error(error); process.exitCode = 1; });
