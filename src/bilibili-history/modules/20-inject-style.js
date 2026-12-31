@@ -479,11 +479,14 @@
                3) 占位宽度要克制：条目首行是"[观看N次] [类型] BV号 | 进度"，左右一挤就会折行，
                   一折行整条就高出一截。图按 40px 高（约 71px 宽）、文字从 84px 起排，首行放得下。 */
             .bvh-cover {
+                /* 图位底色/扫光走变量：深色面板下黑色低透明度等于看不见，必须换亮色（5.16.20）。 */
+                --bvh-cover-base: rgba(120, 110, 125, .10);
+                --bvh-cover-hi: rgba(120, 110, 125, .22);
                 position: absolute; left: 7px; top: 50%; transform: translateY(-50%);
                 height: min(40px, calc(100% - 8px)); width: auto; aspect-ratio: 16 / 9;
                 display: block; object-fit: cover;
                 overflow: hidden; border-radius: 5px;
-                background: rgba(0, 0, 0, .05); pointer-events: none;
+                background: var(--bvh-cover-base); pointer-events: none;
             }
             .bvh-history-item.bvh-has-cover:not(.bvh-compact) { position: relative; padding-left: 84px; }
             /* 图位在下载完成前显示骨架扫光（5.16.16）：以前这里是一块静止的浅灰，
@@ -492,11 +495,15 @@
                coverStatusCache 里，同一次会话不会对同一个地址再试第二次。 */
             .bvh-cover.bvh-cover-loading {
                 background-image: linear-gradient(100deg,
-                    rgba(0, 0, 0, .05) 25%,
-                    rgba(0, 0, 0, .14) 45%,
-                    rgba(0, 0, 0, .05) 65%);
+                    var(--bvh-cover-base) 25%,
+                    var(--bvh-cover-hi) 45%,
+                    var(--bvh-cover-base) 65%);
                 background-size: 220% 100%;
                 animation: bvh-cover-shimmer 1.1s linear infinite;
+            }
+            :root[data-bvh-theme="dark"] .bvh-cover {
+                --bvh-cover-base: rgba(255, 255, 255, .07);
+                --bvh-cover-hi: rgba(255, 255, 255, .18);
             }
             @keyframes bvh-cover-shimmer {
                 from { background-position: 130% 0; }
@@ -507,27 +514,39 @@
             }
             /* 已确认出不了的图（5.16.20）：图位保留、定格成一块浅灰，不再扫光也不再重试。
                保留图位是为了排版稳定 —— 撤掉图位会让该行塌成完整多行排版，行高一变列表就窜。 */
-            .bvh-cover.bvh-cover-miss { background: rgba(0, 0, 0, .07); }
-            /* 索引构建期的列表骨架（5.16.20）：一行文案 + 几条占位行，形状与真条目一致。 */
-            .bvh-list-skeleton { display: block; padding: 2px 0 6px; }
+            .bvh-cover.bvh-cover-miss { background: var(--bvh-cover-base, rgba(120, 110, 125, .10)); }
+            /* 索引构建期的列表骨架（5.16.20）：一行文案 + 几条占位行，形状与真条目一致。
+               颜色走主题变量：深色面板下用黑色低透明度等于看不见，必须换成亮色扫光。 */
+            .bvh-list-skeleton {
+                --bvh-skel-base: rgba(120, 110, 125, .10);
+                --bvh-skel-hi: rgba(120, 110, 125, .22);
+                display: block; padding: 2px 0 6px;
+            }
             .bvh-skel-note {
                 display: flex; align-items: center; gap: 8px;
-                color: #88818d; padding: 8px 6px 10px;
+                color: var(--bvh-theme-muted, #77717c); padding: 8px 6px 10px;
             }
             .bvh-skel-row { display: flex; align-items: center; gap: 10px; padding: 7px 6px; }
             .bvh-skel-thumb {
                 flex: 0 0 auto; width: 96px; height: 54px; border-radius: 6px;
                 background-image: linear-gradient(100deg,
-                    rgba(0, 0, 0, .05) 25%, rgba(0, 0, 0, .13) 45%, rgba(0, 0, 0, .05) 65%);
+                    var(--bvh-skel-base) 25%, var(--bvh-skel-hi) 45%, var(--bvh-skel-base) 65%);
                 background-size: 220% 100%;
                 animation: bvh-cover-shimmer 1.1s linear infinite;
             }
             .bvh-skel-lines { flex: 1 1 auto; min-width: 0; }
             .bvh-skel-lines i {
                 display: block; height: 10px; border-radius: 4px; margin: 6px 0;
-                background: rgba(0, 0, 0, .07);
+                background: var(--bvh-skel-base);
             }
             .bvh-skel-lines i:last-child { width: 55%; }
+            :root[data-bvh-theme="dark"] .bvh-list-skeleton {
+                --bvh-skel-base: rgba(255, 255, 255, .07);
+                --bvh-skel-hi: rgba(255, 255, 255, .20);
+            }
+            :root[data-bvh-theme="dark"] .bvh-cover.bvh-cover-miss {
+                background: rgba(255, 255, 255, .08);
+            }
             @media (prefers-reduced-motion: reduce) {
                 .bvh-skel-thumb { animation: none; }
             }
