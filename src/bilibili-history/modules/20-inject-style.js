@@ -634,6 +634,12 @@
             #bvh-item-detail .bvh-item-detail-entry.has-cover .bvh-item-detail-entry-meta {
                 flex: 0 0 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
             }
+            /* 小窗打开时先报"加载封面"，等图有结果再一次性画行，避免先无图后有图的跳动。 */
+            #bvh-item-detail .bvh-item-detail-loading {
+                display: flex; align-items: center; gap: 8px; padding: 10px 4px;
+                color: var(--bvh-theme-muted, #77717c); font-size: .95em;
+            }
+            #bvh-item-detail .bvh-item-detail-loading-spinner { width: 14px; height: 14px; border-width: 2px; }
             /* 「展开全部 N 条」：居中、弱化，看起来是操作而不是一条分集。 */
             #bvh-item-detail button.bvh-item-detail-entry.bvh-item-detail-more {
                 justify-content: center; margin-top: 4px; color: var(--bvh-theme-muted, #77717c);

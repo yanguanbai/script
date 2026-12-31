@@ -949,6 +949,8 @@
         },
 
         _scheduleItemDetail(li) {
+            // 这个条目的浮层已经钉住了：鼠标再放回来不该重新建一个（重建会把 pin 状态冲掉）。
+            if (itemDetailPinned && itemDetailLi === li && itemDetailNode) return;
             if (itemDetailTimer) { clearTimeout(itemDetailTimer); itemDetailTimer = null; }
             itemDetailTimer = setTimeout(() => {
                 itemDetailTimer = null;
@@ -988,10 +990,36 @@
             window.removeEventListener('resize', hideItemDetailOnShift, true);
         },
 
+        // 把分集封面在后台先拉一遍，结论记在 entry 上（_coverChecked / _coverUrl）：
+        // 能出图就记地址，出不来就记空。单张 3 秒不出结果按失败算，免得一直转圈；
+        // 同一份 payload 只拉一次，第二次悬停直接用结论。
+        _preloadEntryCovers(entries) {
+            const targets = entries.filter(entry => entry.pic && entry._coverChecked !== true);
+            if (!targets.length) return Promise.resolve();
+            const TIMEOUT = 3000;
+            return Promise.all(targets.map(entry => new Promise(resolve => {
+                let done = false;
+                const finish = ok => {
+                    if (done) return;
+                    done = true;
+                    entry._coverChecked = true;
+                    entry._coverUrl = ok ? entry.pic : '';
+                    resolve();
+                };
+                const probe = new Image();
+                probe.onload = () => finish(true);
+                probe.onerror = () => finish(false);
+                setTimeout(() => finish(false), TIMEOUT);
+                probe.src = entry.pic;
+            })));
+        },
+
         // pin 为 true 时浮层钉住：鼠标移开不收起，换成点浮层外或再点触发元素关闭。
         _showItemDetail(li, pin = false) {
             const payload = li && li._bvhDetailPayload;
             if (!payload || !li.isConnected) return;
+            // 已经钉在这条上：保留下来的浮层不动它（尤其它可能正在加载封面或已展开全部分集）。
+            if (!pin && itemDetailPinned && itemDetailLi === li && itemDetailNode) return;
             this._hideItemDetail();
 
             const node = document.createElement('div');
@@ -1037,7 +1065,10 @@
                     row.className = 'bvh-item-detail-entry';
                     // 小窗里的分集和列表里展开合集的分集行一个样子：左边自己的封面，
                     // 右边第一行是「第几集 + 标题」，第二行是进度与观看次数。
-                    if (entry.pic) {
+                    // 用 _coverUrl（预加载结果）而不是 pic：图能不能出来在开窗时就定了，
+                    // 不会先冒出无图行、等图到了再变成有图行。
+                    const coverUrl = entry._coverUrl || '';
+                    if (coverUrl) {
                         row.classList.add('has-cover');
                         const cover = document.createElement('img');
                         cover.className = 'bvh-item-detail-entry-cover';
@@ -1045,7 +1076,7 @@
                         cover.alt = '';
                         cover.loading = 'lazy';
                         cover.decoding = 'async';
-                        // 图挂了就退回纯文字那一套，不留一个空槽。
+                        // 预加载已经确认过能出图，这里只是兜底：真挂了就退回纯文字那一套。
                         cover.addEventListener('error', () => {
                             cover.remove();
                             row.classList.remove('has-cover');
@@ -1137,7 +1168,30 @@
                 node.style.left = `${Math.round(left)}px`;
                 node.style.top = `${Math.round(top)}px`;
             };
-            if (entries.length) fillEntries();
+            if (entries.length) {
+                // 封面预加载：先把图在后台拉一遍，等有结果再一次性画出分集行。
+                // 这样不会出现"先是一排无图行、图到了再弹成有图行"；没网就全按纯文字一次性画。
+                const needLoad = entries.some(entry => entry.pic && entry._coverChecked !== true);
+                if (needLoad) {
+                    const loading = document.createElement('div');
+                    loading.className = 'bvh-item-detail-loading';
+                    const spinner = document.createElement('span');
+                    spinner.className = 'bvh-loading-spinner bvh-item-detail-loading-spinner';
+                    spinner.setAttribute('aria-hidden', 'true');
+                    const text = document.createElement('span');
+                    text.textContent = '加载封面…';
+                    loading.append(spinner, text);
+                    entriesBox.appendChild(loading);
+                    this._preloadEntryCovers(entries).then(() => {
+                        // 浮层已经关掉或被换成别的条目了，就别再往里画。
+                        if (itemDetailNode !== node) return;
+                        fillEntries();
+                        reposition();
+                    });
+                } else {
+                    fillEntries();
+                }
+            }
             reposition();
 
             node.addEventListener('mouseenter', () => {

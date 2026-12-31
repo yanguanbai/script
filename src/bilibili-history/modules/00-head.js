@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      5.16.13
+// @version      5.16.14
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 5.16.14：小窗的分集不再"先无图、图到了再弹成有图"；钉住的小窗不会被悬停覆盖。
+//         - 封面预加载（_preloadEntryCovers）：开窗时先把各集封面在后台拉一遍（单张 3 秒超时
+//           按失败算），有结果再一次性画分集行；期间只显示 one 行「加载封面…」+ 转圈。
+//           没网就是全部记空、一次性画成纯文字行，不会中途变形。结论缓存在 entry 上，
+//           同一份 payload 只拉一次。
+//         - 钉住的浮层：mouseenter 再飘回同一条组头时，_scheduleItemDetail / _showItemDetail
+//           都不重建它（原来重建会丢掉 pin 状态，鼠标一移开就消失，"盖掉原有指令"）。
 // 5.16.13：小窗里的分集带上每集自己的封面，排布与列表内展开合集的分集行一致。
 //         - entries 增加 pic（按 COVER_SHOW 与白名单规范化），渲染成「左图 58×16:9 + 右边两行：
 //           [第几集] 标题（单行省略）/ 进度 · 观看次数」。
