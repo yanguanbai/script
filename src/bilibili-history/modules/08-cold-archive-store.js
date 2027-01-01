@@ -504,6 +504,75 @@
             }
             return { scanned, stopped };
         },
+        // 一次连接内并发取多条：IndexedDB 的 get 本来就是并发请求，逐条 await 只是把 N 次往返
+        // 拉成 N 个事件循环回合。归档的回读校验与台账释放都按这个走，返回顺序与入参一致。
+        async _readMany(id, keys) {
+            const meta = this.getMeta(id);
+            if (!meta) throw new Error('所选冷库不存在');
+            const list = Array.isArray(keys) ? keys : [];
+            if (!list.length) return [];
+            const db = await this._open(meta);
+            try {
+                return await Promise.all(list.map(key => new Promise((resolve, reject) => {
+                    const request = db.transaction(this.RECORDS_STORE, 'readonly').objectStore(this.RECORDS_STORE).get(key);
+                    request.onsuccess = () => resolve(request.result || null);
+                    request.onerror = () => reject(request.error || new Error('读取冷库记录失败'));
+                })));
+            } finally { try { db.close(); } catch (_) {} }
+        },
+        // 只读键的游标：收集"这个库里有哪些键"时，值里带着标题与快照，比键重一个数量级，
+        // 整库读成数组只为拿键名既慢又占内存。与 scanRecords 一样分页并页间让出主线程。
+        async scanKeys(id, { onKeys = null, limitRows = 20000, timeoutMs = 8000, pageSize = 800 } = {}) {
+            const meta = this.getMeta(id);
+            if (!meta) return { keys: [], scanned: 0, stopped: 'missing' };
+            const deadline = Date.now() + Math.max(500, Number(timeoutMs) || 8000);
+            const canPage = typeof IDBKeyRange !== 'undefined';
+            const perPage = canPage ? Math.max(50, Math.min(5000, Number(pageSize) || 800)) : Number.MAX_SAFE_INTEGER;
+            const keys = [];
+            let scanned = 0;
+            let stopped = '';
+            let lastKey = null;
+            while (!stopped) {
+                if (Date.now() > deadline) { stopped = 'timeout'; break; }
+                let batch = 0;
+                let nextKey = null;
+                let db = null;
+                try {
+                    db = await this._open(meta);
+                    const range = canPage && lastKey != null ? IDBKeyRange.lowerBound(lastKey, true) : null;
+                    await new Promise((resolve, reject) => {
+                        const objectStore = db.transaction(this.RECORDS_STORE, 'readonly').objectStore(this.RECORDS_STORE);
+                        // openKeyCursor 只加载主键，最省；个别环境（含测试桩）没有它时退回普通游标，
+                        // 仍按 primaryKey 取值，页面逻辑不受影响。
+                        const request = typeof objectStore.openKeyCursor === 'function'
+                            ? objectStore.openKeyCursor(range)
+                            : objectStore.openCursor(range);
+                        request.onsuccess = () => {
+                            const cursor = request.result;
+                            if (!cursor) { resolve(); return; }
+                            scanned += 1;
+                            batch += 1;
+                            nextKey = cursor.primaryKey !== undefined ? cursor.primaryKey : cursor.key;
+                            keys.push(nextKey);
+                            if (scanned > limitRows) { stopped = 'limit'; resolve(); return; }
+                            try { onKeys?.(nextKey); } catch (_) { /* 单个键回调出错不该中断整轮扫描 */ }
+                            if (batch >= perPage) { resolve(); return; }
+                            cursor.continue();
+                        };
+                        request.onerror = () => reject(request.error || new Error('读取冷库键失败'));
+                    });
+                } catch (error) {
+                    stopped = String(error?.message || error || '读取冷库键失败');
+                } finally {
+                    try { db?.close(); } catch (_) {}
+                }
+                if (stopped || nextKey == null || nextKey === lastKey) break;
+                lastKey = nextKey;
+                if (scanned >= limitRows) break;
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
+            return { keys, scanned, stopped };
+        },
         async getRecord(id, key) {
             const meta = this.getMeta(id);
             if (!meta) throw new Error('所选冷库不存在');
@@ -861,7 +930,11 @@
         },
         // 归档后热层的延迟删除：到期时把热层当前值再归档一次（宽限期内可能又看了同一条），
         // 回读校验通过才删热层，避免把宽限期里新增的观看丢掉。
-        async releaseHeldRecords({ retainDays = CONFIG.COLD_HOT_RETAIN_DAY, targetId = null } = {}) {
+        //
+        // 5.x：按目标库分批。原实现是每条一次事务（写 + 回读 + 删除三次往返），台账几百条就是
+        // 上千次 IndexedDB 往返，面板上只显示一句“正在归档”时用户会以为卡死。现在同一库的
+        // 待释放记录合成一次批量写、一次批量回读，往返次数与条数脱钩。
+        async releaseHeldRecords({ retainDays = CONFIG.COLD_HOT_RETAIN_DAY, targetId = null, onProgress = null } = {}) {
             const days = Math.max(0, Number(retainDays) || 0);
             const fallbackMeta = this.getMeta(targetId || CONFIG.COLD_ARCHIVE_TARGET_ID);
             const hold = this.readHold();
@@ -869,60 +942,99 @@
             const due = Object.keys(hold).filter(key => now - hold[key].at >= days * 86400000);
             let released = 0;
             let kept = 0;
+            // 先按“当初归档进的那个库”分组；库没了退回默认目标库，两边都没有就计数保留。
+            const groups = new Map();
             for (const key of due) {
-                // 每条按它当初归档进的那个库校验；库没了就退回默认目标库。
                 const meta = this.getMeta(hold[key].coldId) || fallbackMeta;
                 if (!meta) { kept++; continue; }
                 const raw = GM_getValue(key, null);
                 if (raw === null || raw === undefined) { delete hold[key]; continue; }
                 const data = RecordNormalizer.normalize(raw);
                 if (!data) { delete hold[key]; continue; }
+                if (!groups.has(meta.id)) groups.set(meta.id, []);
+                // raw 快照留着做删除时的乐观并发校验：热层在这期间被改过就不能删。
+                groups.get(meta.id).push({ key, data, lastTs: this._recordTimestampRange(data).maxTs, rawSnapshot: JSON.stringify(raw) });
+            }
+            let handled = 0;
+            const total = due.length;
+            for (const [id, items] of groups) {
+                let written = null;
                 try {
-                    const item = { key, data, lastTs: this._recordTimestampRange(data).maxTs };
-                    const writeResult = await this._putRecords(meta.id, [item], { mergeExisting: true, preferIncomingTitle: true });
-                    const expected = writeResult.writtenRecords.get(key);
-                    const row = await this.getRecord(meta.id, key);
-                    if (!row || !expected || JSON.stringify(row.data) !== JSON.stringify(expected.data)) throw new Error('冷库回读校验失败，热层记录已保留');
-                    if (RecordStore.deleteRaw(key, JSON.stringify(raw), { hotOnly: true })) { released++; delete hold[key]; } else { kept++; }
+                    written = await this._putRecords(id, items, { mergeExisting: true, preferIncomingTitle: true });
                 } catch (error) {
-                    kept++;
-                    reportError('E4002', `热层延迟删除失败：${key}｜${error?.message || String(error)}`, { where: 'releaseHold', silent: true });
+                    kept += items.length;
+                    handled += items.length;
+                    reportError('E4002', `热层延迟删除批量写入失败｜${error?.message || String(error)}`, { where: 'releaseHold', silent: true });
+                    try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
+                    continue;
                 }
+                const expected = written.writtenRecords;
+                let rows = [];
+                try {
+                    rows = await this._readMany(id, items.map(item => item.key));
+                } catch (error) {
+                    kept += items.length;
+                    handled += items.length;
+                    reportError('E4002', `热层延迟删除批量回读失败｜${error?.message || String(error)}`, { where: 'releaseHold', silent: true });
+                    try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
+                    continue;
+                }
+                items.forEach((item, index) => {
+                    handled++;
+                    const row = rows[index];
+                    const expect = expected.get(item.key);
+                    if (!row || !expect || JSON.stringify(row.data) !== JSON.stringify(expect.data)) {
+                        kept++;
+                        reportError('E4002', `热层延迟删除失败：${item.key}｜冷库回读校验失败，热层记录已保留`, { where: 'releaseHold', silent: true });
+                        return;
+                    }
+                    if (RecordStore.deleteRaw(item.key, item.rawSnapshot, { hotOnly: true })) { released++; delete hold[item.key]; } else { kept++; }
+                });
+                // 每处理完一个库落一次台账，避免中途出错丢掉已成功的部分。
+                this.writeHold(hold);
+                try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
             }
             this.writeHold(hold);
             return { released, kept };
         },
-        async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null, retainDays = CONFIG.COLD_HOT_RETAIN_DAY } = {}) {
+        async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null, retainDays = CONFIG.COLD_HOT_RETAIN_DAY, onProgress = null } = {}) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
             await Promise.all([...StorageRouter._pendingWrites.values()]);
             const keys = GM_listValues().filter(RecordKey.isRecordKey);
-            return StorageOperations.run(keys, () => this._archiveOldRecords({ ageDays, targetId, keys, retainDays }));
+            return StorageOperations.run(keys, () => this._archiveOldRecords({ ageDays, targetId, keys, retainDays, onProgress }));
         },
-        async _archiveOldRecords({ ageDays, targetId, keys, retainDays }) {
+        async _archiveOldRecords({ ageDays, targetId, keys, retainDays, onProgress = null }) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
             await ColdArchiveApi.ensureDefault();
             const id = targetId || CONFIG.COLD_ARCHIVE_TARGET_ID;
             if (!this.getMeta(id)) throw new Error('归档目标冷库不存在');
+            const report = (phase, done, total, note = '') => {
+                try { onProgress?.({ phase, done, total, note }); } catch (_) { /* 进度回调出错不能影响归档 */ }
+            };
             // 先处理到期的延迟删除，再判断有没有新的待归档记录。
-            const released = await this.releaseHeldRecords({ targetId: id, retainDays });
+            report('release', 0, 0);
+            const released = await this.releaseHeldRecords({ targetId: id, retainDays, onProgress });
             // 已在等延迟删除的键不要再归档一遍，否则每次归档都会把到期时间往后推，永远等不到删除。
             const hold = this.readHold();
             const cutoff = Date.now() - Math.max(1, Number(ageDays) || CONFIG.COLD_ARCHIVE_AGE_DAY) * 86400000;
             const directory = this._directory();
             const keysInOtherDatabases = new Set();
             const unavailableDatabases = [];
-            for (const dbMeta of directory) {
-                if (dbMeta.id === id) continue;
-                if (dbMeta.unavailable) {
-                    unavailableDatabases.push(dbMeta.name);
-                    continue;
-                }
+            const scannable = directory.filter(dbMeta => dbMeta.id !== id && !dbMeta.unavailable);
+            directory.filter(dbMeta => dbMeta.id !== id && dbMeta.unavailable).forEach(dbMeta => unavailableDatabases.push(dbMeta.name));
+            report('scan', 0, scannable.length);
+            for (let index = 0; index < scannable.length; index += 1) {
+                const dbMeta = scannable[index];
                 try {
-                    for (const row of await this.readRecords(dbMeta.id)) keysInOtherDatabases.add(row.key);
+                    // 只取键：整库读成数组只为收集键名时，值与标题、快照一起被搬进内存，代价远大于收益。
+                    const scanned = await this.scanKeys(dbMeta.id);
+                    scanned.keys.forEach(key => keysInOtherDatabases.add(key));
+                    if (scanned.stopped && scanned.stopped !== 'limit') unavailableDatabases.push(dbMeta.name);
                 } catch (error) {
                     unavailableDatabases.push(dbMeta.name);
                     console.warn(`${TAG} 归档时跳过不可用冷库 ${dbMeta.name}`, error);
                 }
+                report('scan', index + 1, scannable.length, dbMeta.name);
             }
             const candidates = keys.map(key => {
                 const raw = GM_getValue(key, null);
@@ -936,34 +1048,21 @@
                 GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
                 return { archived: 0, held: 0, released, targetId: id, unavailableDatabases };
             }
+            report('write', 0, candidates.length);
             const writeResult = await this._putRecords(id, candidates, { mergeExisting: true, preferIncomingTitle: true });
             const expectedByKey = writeResult.writtenRecords;
+            report('write', candidates.length, candidates.length);
             // A same-key row may have appeared after the initial cold-tier scan. Keep the
             // existing row rather than overwriting it, then use the read-back below to
             // accept an identical copy or reject a conflicting one before touching hot data.
             // Confirm every candidate is readable from the cold tier before deleting any hot-tier row.
-            const db = await ColdArchiveStore._open(ColdArchiveStore.getMeta(id));
-            try {
-                const verified = await new Promise((resolve, reject) => {
-                    const store = db.transaction(ColdArchiveStore.RECORDS_STORE, 'readonly').objectStore(ColdArchiveStore.RECORDS_STORE);
-                    const readRecords = records => {
-                        const output = [];
-                        let index = 0;
-                        const next = () => {
-                            if (index >= records.length) { resolve(output); return; }
-                            const request = store.get(records[index].key);
-                            request.onsuccess = () => { output.push(request.result); index++; next(); };
-                            request.onerror = () => reject(request.error || new Error('冷库校验失败'));
-                        };
-                        next();
-                    };
-                    readRecords(candidates);
-                });
-                if (verified.some((row, index) => !row || row.key !== candidates[index].key
-                    || JSON.stringify(row.data) !== JSON.stringify(expectedByKey.get(candidates[index].key)?.data))) {
-                    throw new Error('冷库回读校验失败，热层记录已保留');
-                }
-            } finally { db.close(); }
+            report('verify', 0, candidates.length);
+            const verified = await this._readMany(id, candidates.map(record => record.key));
+            if (verified.some((row, index) => !row || row.key !== candidates[index].key
+                || JSON.stringify(row.data) !== JSON.stringify(expectedByKey.get(candidates[index].key)?.data))) {
+                throw new Error('冷库回读校验失败，热层记录已保留');
+            }
+            report('verify', candidates.length, candidates.length);
             // 写入期间若热层有新观看，不能删除这些比冷库副本更新的记录。
             // 5.13.0 起热层不再即时删除：先登记“已归档、待延迟删除”，到期后再核验一次再删。
             const now = Date.now();

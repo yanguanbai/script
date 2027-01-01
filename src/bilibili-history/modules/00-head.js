@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.12
+// @version      6.1.13
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.13：归档长任务改为批量执行并上报进度。
+//         - 台账释放原先每条一次事务（写 + 回读 + 删除三次往返），台账几百条就是上千次
+//           IndexedDB 往返；改为按目标库分组，一次批量写、一次批量回读，往返与条数脱钩。
+//         - 扫其它冷库改用只读键的游标（openKeyCursor，环境不支持时退回普通游标按主键取），
+//           不再把整库的值与快照读进内存。
+//         - 归档回读校验改一次批量取，移除串行游标链。
+//         - archiveOldRecords/archiveNow 接受 onProgress，设置面板把阶段与计数写进状态行：
+//           释放台账、核对其它冷库、写入、回读校验各有一行进度，结束还原原状态。
 // 6.1.12：存储信息把热层条数与冷库条数分开报。
 //         - 原“总条数”只统计油猴存储里的记录键，冷库（IndexedDB）记录不在内，
 //           文案却写成总数，与实际记录量对不上。

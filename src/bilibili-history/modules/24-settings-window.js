@@ -818,8 +818,32 @@
             const ageDays = Number(overlay.querySelector('#bvh-setting-cold-age').value);
             if (!(ageDays > 0)) { alert('年龄为 0 时请点击“保存设置”，确认后再进入主存模式。'); return; }
             const retainDays = Math.max(ageDays, Number(overlay.querySelector('#bvh-setting-hot-retain')?.value) || 0);
-            try { await ColdArchiveApi.archiveNow(ageDays, retainDays); }
+            const status = overlay.querySelector('[data-cold-status]');
+            const defaultStatus = status?.textContent || '';
+            // 归档是长任务且没有网络请求，只有阶段进度可看：把阶段名与计数写进状态行，
+            // 否则面板停在“正在把过期记录归档到冷库…”一句话上，看起来像卡死。
+            const phaseText = progress => {
+                if (!status || !progress) return;
+                const { phase, done = 0, total = 0, note = '' } = progress;
+                if (phase === 'release') {
+                    status.textContent = total ? `正在释放已归档的热层副本：${done}/${total}` : '正在检查已归档记录…';
+                    return;
+                }
+                if (phase === 'scan') {
+                    status.textContent = total ? `正在核对其它冷库：${done}/${total}${note ? `（${note}）` : ''}` : '正在核对其它冷库…';
+                    return;
+                }
+                if (phase === 'write') {
+                    status.textContent = `正在写入冷库：${done}/${total} 条`;
+                    return;
+                }
+                if (phase === 'verify') {
+                    status.textContent = `正在回读校验：${done}/${total} 条`;
+                }
+            };
+            try { await ColdArchiveApi.archiveNow(ageDays, retainDays, phaseText); }
             catch (error) { alert(`归档失败，热层记录已保留：${reportError('E4002', error.message, { where: 'archiveNow' })}`); }
+            finally { if (status) status.textContent = defaultStatus; }
             await refreshColdDatabaseInfo(true);
         }));
         const coldFile = overlay.querySelector('[data-cold-file]');

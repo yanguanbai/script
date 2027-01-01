@@ -38,10 +38,10 @@
             this._ensurePromise = wrapped;
             return wrapped;
         },
-        async archiveNow(ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, retainDays = CONFIG.COLD_HOT_RETAIN_DAY) {
+        async archiveNow(ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, retainDays = CONFIG.COLD_HOT_RETAIN_DAY, onProgress = null) {
             if (!(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
             const meta = await this.ensureDefault();
-            const result = await ColdArchiveStore.archiveOldRecords({ ageDays, targetId: meta.id, retainDays });
+            const result = await ColdArchiveStore.archiveOldRecords({ ageDays, targetId: meta.id, retainDays, onProgress });
             const skipped = result.unavailableDatabases?.length
                 ? `\n另有 ${result.unavailableDatabases.length} 个失联冷库已跳过（${reportError('E3003', '冷库无法打开，本次归档跳过，源记录仍在热层', { where: 'archiveNow', silent: true })}）；完整导出仍会提示处理。`
                 : '';
