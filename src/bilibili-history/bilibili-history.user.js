@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.15
+// @version      6.1.16
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.16：把容量统计与索引落盘移出播放热路径。
+//         - 容量统计不再每次同步全量序列化所有存储键。原实现每存一次播放进度（约 5 秒）
+//           就遍历全部键并拼接成十余兆字符串量体积，播放中周期性顿卡。
+//         - 改为读取缓存值；真实占用由 refreshStorageSize 在空闲时校准，启动时校准一次。
+//         - 统计时跳过排序索引这个几兆的巨键，其体积在落盘时实测登记（bvh_storage_index_bytes_v1），
+//           统计端不再为量它而反序列化一遍。
+//         - 索引落盘由 400 毫秒防抖改为 3 秒合并，页面隐藏或关闭前 flushSave 补写一次，不丢最后变更。
+//         - 容量提醒两天内只弹一次，不再每次进度存档都提示。
 // 6.1.15：台账改记绝对到期时刻。
 //         - 原判定为“当前时间减归档时刻是否超过保留天数”，保留天数取的是设置里的当前值，
 //           调整滑条会连带改写已排队记录：改小则立刻全到期，改大则一直不到期。
@@ -582,6 +590,10 @@
     const RECORD_CHANGE_SIGNAL_KEY = 'bvh_internal_record_change_signal_v1';
 
     const HISTORY_VIEW_INDEX_KEY = 'bvh_history_view_index_v1';
+    // 索引实测体积：统计已用空间时直接取这个值，避免为了量索引去反序列化那个几 MB 的巨键。
+    const STORAGE_INDEX_BYTES_KEY = 'bvh_storage_index_bytes_v1';
+    // 容量提醒节流：同一提醒两天内只弹一次，避免播放中每次进度存档都弹窗。
+    const STORAGE_WARN_AT_KEY = 'bvh_storage_warn_at_v1';
     // 一次性本地数据修复标记：清除旧版本遗留的空观看记录，避免每次启动重复迁移。
     const LOCAL_DATA_REPAIR_VERSION_KEY = 'bvh_local_data_repair_version_v1';
     // 独立保存少量最近快照，避免首次打开面板时为了显示顶部 N 条而先读取整个大索引。
@@ -1002,27 +1014,65 @@
     // 统计结果带短时缓存，避免搜索、列表刷新等高频操作反复序列化全部数据。
     const ByteTool = {
         _cache: { ts: 0, size: 0, recordCount: 0 },
+        _indexBytes: 0,
+        // 索引体积由写入时实测并落地，读取端不再为量它去反序列化那个几 MB 的巨键。
+        setIndexBytes(bytes) {
+            const value = Math.max(0, Number(bytes) || 0);
+            if (!value) return;
+            this._indexBytes = value;
+            try { GM_setValue(STORAGE_INDEX_BYTES_KEY, value); } catch (_) { /* 体积登记失败不影响主流程 */ }
+        },
+        indexBytes() {
+            if (this._indexBytes) return this._indexBytes;
+            try {
+                const stored = Number(GM_getValue(STORAGE_INDEX_BYTES_KEY, 0)) || 0;
+                this._indexBytes = stored;
+                return stored;
+            } catch (_) { return 0; }
+        },
         // 按字节、KB、MB 选择合适单位，供存储信息展示。
         format(bytes) {
             if (bytes < 1024) return bytes + ' B';
             if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(2) + ' KB';
             return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
         },
-        // 遍历油猴存储并估算占用体积；短时间内复用缓存，避免重复序列化。
-        calcStorageSize() {
+        // 遍历油猴存储并估算占用体积。
+        // force=false 时直接复用上次结果：这份统计要序列化全部 GM 数据，播放中每存一次进度
+        // 都会走到这里，同步全量扫描会把播放卡住；真实校准交给 refreshStorageSize 在空闲时做。
+        calcStorageSize(force = false) {
             const now = Date.now();
-            if (now - this._cache.ts < 15000) return this._cache.size;
+            if (!force && this._cache.ts) return this._cache.size;
             const keys = GM_listValues();
             let totalStr = '';
             let recordCount = 0;
+            let indexBytes = this.indexBytes();
+            if (!indexBytes && keys.includes(HISTORY_VIEW_INDEX_KEY)) {
+                // 升级后还没有登记值，先量一次并登记，后续统计直接复用。
+                try {
+                    indexBytes = new Blob([JSON.stringify(GM_getValue(HISTORY_VIEW_INDEX_KEY))]).size;
+                    this.setIndexBytes(indexBytes);
+                } catch (_) { indexBytes = 0; }
+            }
             keys.forEach(k => {
                 // 诊断类键不计入占用：日志和备份确认信息不应影响容量判断与清理提示。
                 if (ErrorLog.EXCLUDED_FROM_SIZE.includes(k)) return;
-                totalStr += k + JSON.stringify(GM_getValue(k));
                 if (RecordKey.isRecordKey(k)) recordCount++;
+                // 索引是单个几 MB 的巨键，它的体积由写入时实测登记，这里直接取，不再反序列化。
+                if (k === HISTORY_VIEW_INDEX_KEY) return;
+                totalStr += k + JSON.stringify(GM_getValue(k));
             });
-            this._cache = { ts: now, size: new Blob([totalStr]).size, recordCount };
-            return this._cache.size;
+            const size = new Blob([totalStr]).size + indexBytes;
+            this._cache = { ts: now, size, recordCount };
+            return size;
+        },
+        // 空闲时校准真实占用；不占用交互路径，结果写回缓存供同步读取。
+        refreshStorageSize() {
+            const run = () => { try { this.calcStorageSize(true); } catch (_) { /* 校准失败保留旧值 */ } };
+            if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(run, { timeout: 3000 });
+                return;
+            }
+            setTimeout(run, 200);
         },
         // 汇总当前已用空间和剩余空间，并提供格式化后的显示值。
         getStorageInfo() {
@@ -3016,6 +3066,9 @@
         },
 
         // 延迟保存索引，合并短时间内的多次更新，减少存储写入。
+        // 索引是单个几 MB 的巨键，一次落盘就要序列化这么大的对象，所以不再跟着
+        // 每次记录变更走（播放中每 5 秒就存一次进度），改为 3 秒合并一次。
+        _saveDelayMs: 3000,
         _scheduleSave() {
             if (!this._index) return;
             // 构建中的半成品不落盘：落盘后被 ensure() 读到会当成完整索引，
@@ -3025,48 +3078,65 @@
                 return;
             }
             if (this._saveTimer) clearTimeout(this._saveTimer);
-            const doSave = () => {
-                // 回调执行时重新取索引，避免把早先捕获的半成品写出去。
-                const snapshot = this._index;
-                if (!snapshot) return;
-                if (snapshot.building) {
-                    this._savePending = true;
-                    return;
-                }
-                this._savePending = false;
-                let saved = false;
-                let lastError = null;
-                for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
-                    try {
-                        GM_setValue(HISTORY_VIEW_INDEX_KEY, snapshot);
-                        saved = true;
-                    } catch (err) {
-                        lastError = err;
-                    }
-                }
-                if (!saved) {
-                    console.warn('[Bilibili History] 保存排序索引失败，将在下次打开时重建：', lastError);
-                    reportError('E3005', `历史索引写入失败：${lastError && lastError.message ? lastError.message : lastError}`, { where: 'historyViewIndex.save', silent: true });
-                }
-                const recentCache = this._makeRecentCache(snapshot);
-                if (recentCache) {
-                    try {
-                        GM_setValue(RECENT_SNAPSHOT_CACHE_KEY, recentCache);
-                        this._recentCacheMemory = recentCache;
-                        this._recentCacheLoaded = true;
-                    } catch (err) {
-                        console.warn('[Bilibili History] 保存最近快照缓存失败：', err);
-                    }
-                }
-            };
             this._saveTimer = setTimeout(() => {
                 this._saveTimer = null;
                 if (typeof window.requestIdleCallback === 'function') {
-                    window.requestIdleCallback(doSave, { timeout: 800 });
+                    window.requestIdleCallback(() => this._writeNow(), { timeout: 1500 });
                 } else {
-                    doSave();
+                    this._writeNow();
                 }
-            }, 400);
+            }, this._saveDelayMs);
+        },
+
+        // 页面隐藏或关闭前补写一次：3 秒的合并窗口不能把最后一次变更丢掉。
+        flushSave() {
+            if (this._saveTimer) {
+                clearTimeout(this._saveTimer);
+                this._saveTimer = null;
+            }
+            if (this._index && this._index.building) {
+                this._savePending = true;
+                return;
+            }
+            this._writeNow();
+        },
+
+        // 真正落盘：写入前量一次体积，供存储统计直接使用，避免统计端再反序列化这个巨键。
+        _writeNow() {
+            const snapshot = this._index;
+            if (!snapshot) return;
+            if (snapshot.building) {
+                this._savePending = true;
+                return;
+            }
+            this._savePending = false;
+            let saved = false;
+            let lastError = null;
+            let indexBytes = 0;
+            for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
+                try {
+                    if (!indexBytes) indexBytes = new Blob([JSON.stringify(snapshot)]).size;
+                    GM_setValue(HISTORY_VIEW_INDEX_KEY, snapshot);
+                    saved = true;
+                } catch (err) {
+                    lastError = err;
+                }
+            }
+            if (saved && indexBytes) ByteTool.setIndexBytes(indexBytes);
+            if (!saved) {
+                console.warn('[Bilibili History] 保存排序索引失败，将在下次打开时重建：', lastError);
+                reportError('E3005', `历史索引写入失败：${lastError && lastError.message ? lastError.message : lastError}`, { where: 'historyViewIndex.save', silent: true });
+            }
+            const recentCache = this._makeRecentCache(snapshot);
+            if (recentCache) {
+                try {
+                    GM_setValue(RECENT_SNAPSHOT_CACHE_KEY, recentCache);
+                    this._recentCacheMemory = recentCache;
+                    this._recentCacheLoaded = true;
+                } catch (err) {
+                    console.warn('[Bilibili History] 保存最近快照缓存失败：', err);
+                }
+            }
         },
 
         // 合并索引刷新请求，在空闲时重建排序并更新已打开的列表。
@@ -8306,13 +8376,17 @@
 
         // 检查油猴存储是否接近容量上限，超过警戒线时提示用户。
         // ── 容量提醒 ──
+        // 读的是缓存口径，不在这里触发全量扫描；提醒本身两天内只弹一次，
+        // 避免播放中每次进度存档都弹窗。
         checkStorageWarn() {
             const used = ByteTool.calcStorageSize();
-            if (used > CONFIG.STORAGE_WARN_THRESHOLD) {
-                alert(`⚠️ 存储即将满！已用 ${ByteTool.format(used)}，上限 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}，建议导出备份+清理过期记录`);
-                return true;
-            }
-            return false;
+            if (used <= CONFIG.STORAGE_WARN_THRESHOLD) return false;
+            let lastWarnAt = 0;
+            try { lastWarnAt = Number(GM_getValue(STORAGE_WARN_AT_KEY, 0)) || 0; } catch (_) { lastWarnAt = 0; }
+            if (Date.now() - lastWarnAt < 2 * 86400000) return true;
+            try { GM_setValue(STORAGE_WARN_AT_KEY, Date.now()); } catch (_) { /* 记不上就下次再提醒 */ }
+            alert(`⚠️ 存储即将满！已用 ${ByteTool.format(used)}，建议值 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}，建议导出备份+清理过期记录（两天内不再重复提醒）`);
+            return true;
         }
     };
 
@@ -12997,8 +13071,14 @@
 
         const onBeforeUnload = () => {
             if (!disposed && lastActiveContext) savePlaybackCheckpoint(lastActiveContext, 'exit');
+            HistoryViewIndex.flushSave();
         };
         window.addEventListener('beforeunload', onBeforeUnload);
+        // 切到后台标签页也可能直接关闭或断网，此时同样需要把合并窗口里的索引变更落盘。
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'hidden') HistoryViewIndex.flushSave();
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
 
         const cleanup = (reason = 'switch') => {
             if (disposed) return;
@@ -13012,6 +13092,7 @@
             detachVideoEvents();
             window.removeEventListener('bvh-bangumi-season-resolved', onSeasonResolved);
             window.removeEventListener('beforeunload', onBeforeUnload);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
             lastActiveContext = null;
             lastVideoElement = null;
         };
@@ -20762,6 +20843,8 @@
             }
             HistoryPageUI.init();
             startHistoryAutoSync();
+            // 后台校准一次真实占用，之后的容量提示与进度条都读缓存值，不再触发全量扫描。
+            ByteTool.refreshStorageSize();
             // 定时补齐与自动同步都在历史页：同步负责新增，定时轮负责存量，两者互不替代。
             TagTimer.start();
             return;

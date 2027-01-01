@@ -40,7 +40,8 @@ function makeHarness({ setValue, getValue } = {}) {
             store.set(key, value);
         },
         GM_deleteValue: key => { store.delete(key); },
-        GM_listValues: () => [...store.keys()]
+        GM_listValues: () => [...store.keys()],
+        ByteTool: { setIndexBytes: bytes => { calls.indexBytes = bytes; }, indexBytes: () => 0 }
     };
     const api = new Function(...Object.keys(env), `${indexSource}\nreturn HistoryViewIndex;`)(...Object.values(env));
     return { api, store, calls };
@@ -108,8 +109,10 @@ test('落盘失败重试一次，两次都失败才上报 E3005', async () => {
         }
     });
     api._index = validCache();
+    // 落盘改为 3 秒合并，测试里把合并窗口压到 0，只验行为不验时长。
+    api._saveDelayMs = 0;
     api._scheduleSave();
-    await new Promise(resolve => setTimeout(resolve, 600));
+    await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(calls.set, 2, '应写入两次（一次重试）');
     assert.equal(calls.errors.length, 1);
     assert.equal(calls.errors[0].code, 'E3005');
@@ -129,8 +132,9 @@ test('首次失败、重试成功后不写错误日志', async () => {
         }
     });
     api._index = validCache();
+    api._saveDelayMs = 0;
     api._scheduleSave();
-    await new Promise(resolve => setTimeout(resolve, 600));
+    await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(calls.set, 2);
     assert.equal(calls.errors.length, 0);
     assert.equal(store.get(INDEX_KEY).version, VERSION);
@@ -140,10 +144,29 @@ test('构建完成后的正常保存会清掉待保存标记', async () => {
     const { api, store } = makeHarness();
     api._savePending = true;
     api._index = validCache();
+    api._saveDelayMs = 0;
     api._scheduleSave();
-    await new Promise(resolve => setTimeout(resolve, 600));
+    await new Promise(resolve => setTimeout(resolve, 50));
     assert.equal(api._savePending, false);
     assert.equal(store.has(INDEX_KEY), true);
+});
+
+test('flushSave 跳过合并窗口，立即落盘', () => {
+    const { api, store } = makeHarness();
+    api._index = validCache();
+    api._scheduleSave();
+    assert.equal(api._saveTimer !== null, true, '应已排定一次延迟写入');
+    api.flushSave();
+    assert.equal(api._saveTimer, null, '合并窗口应被取消');
+    assert.equal(store.has(INDEX_KEY), true);
+});
+
+test('落盘时实测索引体积并登记，供统计端免于反序列化巨键', () => {
+    const { api, calls } = makeHarness();
+    api._index = validCache();
+    api.flushSave();
+    assert.equal(typeof calls.indexBytes, 'number');
+    assert.equal(calls.indexBytes > 0, true);
 });
 
 test('reset 清掉待保存标记并删除持久化键', () => {

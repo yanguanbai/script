@@ -147,6 +147,8 @@
             }
             HistoryPageUI.init();
             startHistoryAutoSync();
+            // 后台校准一次真实占用，之后的容量提示与进度条都读缓存值，不再触发全量扫描。
+            ByteTool.refreshStorageSize();
             // 定时补齐与自动同步都在历史页：同步负责新增，定时轮负责存量，两者互不替代。
             TagTimer.start();
             return;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.15
+// @version      6.1.16
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,14 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.16：把容量统计与索引落盘移出播放热路径。
+//         - 容量统计不再每次同步全量序列化所有存储键。原实现每存一次播放进度（约 5 秒）
+//           就遍历全部键并拼接成十余兆字符串量体积，播放中周期性顿卡。
+//         - 改为读取缓存值；真实占用由 refreshStorageSize 在空闲时校准，启动时校准一次。
+//         - 统计时跳过排序索引这个几兆的巨键，其体积在落盘时实测登记（bvh_storage_index_bytes_v1），
+//           统计端不再为量它而反序列化一遍。
+//         - 索引落盘由 400 毫秒防抖改为 3 秒合并，页面隐藏或关闭前 flushSave 补写一次，不丢最后变更。
+//         - 容量提醒两天内只弹一次，不再每次进度存档都提示。
 // 6.1.15：台账改记绝对到期时刻。
 //         - 原判定为“当前时间减归档时刻是否超过保留天数”，保留天数取的是设置里的当前值，
 //           调整滑条会连带改写已排队记录：改小则立刻全到期，改大则一直不到期。

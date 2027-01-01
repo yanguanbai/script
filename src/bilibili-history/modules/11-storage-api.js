@@ -1961,13 +1961,17 @@
 
         // 检查油猴存储是否接近容量上限，超过警戒线时提示用户。
         // ── 容量提醒 ──
+        // 读的是缓存口径，不在这里触发全量扫描；提醒本身两天内只弹一次，
+        // 避免播放中每次进度存档都弹窗。
         checkStorageWarn() {
             const used = ByteTool.calcStorageSize();
-            if (used > CONFIG.STORAGE_WARN_THRESHOLD) {
-                alert(`⚠️ 存储即将满！已用 ${ByteTool.format(used)}，上限 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}，建议导出备份+清理过期记录`);
-                return true;
-            }
-            return false;
+            if (used <= CONFIG.STORAGE_WARN_THRESHOLD) return false;
+            let lastWarnAt = 0;
+            try { lastWarnAt = Number(GM_getValue(STORAGE_WARN_AT_KEY, 0)) || 0; } catch (_) { lastWarnAt = 0; }
+            if (Date.now() - lastWarnAt < 2 * 86400000) return true;
+            try { GM_setValue(STORAGE_WARN_AT_KEY, Date.now()); } catch (_) { /* 记不上就下次再提醒 */ }
+            alert(`⚠️ 存储即将满！已用 ${ByteTool.format(used)}，建议值 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}，建议导出备份+清理过期记录（两天内不再重复提醒）`);
+            return true;
         }
     };
 

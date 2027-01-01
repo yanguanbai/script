@@ -1398,8 +1398,14 @@
 
         const onBeforeUnload = () => {
             if (!disposed && lastActiveContext) savePlaybackCheckpoint(lastActiveContext, 'exit');
+            HistoryViewIndex.flushSave();
         };
         window.addEventListener('beforeunload', onBeforeUnload);
+        // 切到后台标签页也可能直接关闭或断网，此时同样需要把合并窗口里的索引变更落盘。
+        const onVisibilityChange = () => {
+            if (document.visibilityState === 'hidden') HistoryViewIndex.flushSave();
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
 
         const cleanup = (reason = 'switch') => {
             if (disposed) return;
@@ -1413,6 +1419,7 @@
             detachVideoEvents();
             window.removeEventListener('bvh-bangumi-season-resolved', onSeasonResolved);
             window.removeEventListener('beforeunload', onBeforeUnload);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
             lastActiveContext = null;
             lastVideoElement = null;
         };

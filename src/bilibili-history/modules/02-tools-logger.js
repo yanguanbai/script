@@ -54,27 +54,65 @@
     // 统计结果带短时缓存，避免搜索、列表刷新等高频操作反复序列化全部数据。
     const ByteTool = {
         _cache: { ts: 0, size: 0, recordCount: 0 },
+        _indexBytes: 0,
+        // 索引体积由写入时实测并落地，读取端不再为量它去反序列化那个几 MB 的巨键。
+        setIndexBytes(bytes) {
+            const value = Math.max(0, Number(bytes) || 0);
+            if (!value) return;
+            this._indexBytes = value;
+            try { GM_setValue(STORAGE_INDEX_BYTES_KEY, value); } catch (_) { /* 体积登记失败不影响主流程 */ }
+        },
+        indexBytes() {
+            if (this._indexBytes) return this._indexBytes;
+            try {
+                const stored = Number(GM_getValue(STORAGE_INDEX_BYTES_KEY, 0)) || 0;
+                this._indexBytes = stored;
+                return stored;
+            } catch (_) { return 0; }
+        },
         // 按字节、KB、MB 选择合适单位，供存储信息展示。
         format(bytes) {
             if (bytes < 1024) return bytes + ' B';
             if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(2) + ' KB';
             return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
         },
-        // 遍历油猴存储并估算占用体积；短时间内复用缓存，避免重复序列化。
-        calcStorageSize() {
+        // 遍历油猴存储并估算占用体积。
+        // force=false 时直接复用上次结果：这份统计要序列化全部 GM 数据，播放中每存一次进度
+        // 都会走到这里，同步全量扫描会把播放卡住；真实校准交给 refreshStorageSize 在空闲时做。
+        calcStorageSize(force = false) {
             const now = Date.now();
-            if (now - this._cache.ts < 15000) return this._cache.size;
+            if (!force && this._cache.ts) return this._cache.size;
             const keys = GM_listValues();
             let totalStr = '';
             let recordCount = 0;
+            let indexBytes = this.indexBytes();
+            if (!indexBytes && keys.includes(HISTORY_VIEW_INDEX_KEY)) {
+                // 升级后还没有登记值，先量一次并登记，后续统计直接复用。
+                try {
+                    indexBytes = new Blob([JSON.stringify(GM_getValue(HISTORY_VIEW_INDEX_KEY))]).size;
+                    this.setIndexBytes(indexBytes);
+                } catch (_) { indexBytes = 0; }
+            }
             keys.forEach(k => {
                 // 诊断类键不计入占用：日志和备份确认信息不应影响容量判断与清理提示。
                 if (ErrorLog.EXCLUDED_FROM_SIZE.includes(k)) return;
-                totalStr += k + JSON.stringify(GM_getValue(k));
                 if (RecordKey.isRecordKey(k)) recordCount++;
+                // 索引是单个几 MB 的巨键，它的体积由写入时实测登记，这里直接取，不再反序列化。
+                if (k === HISTORY_VIEW_INDEX_KEY) return;
+                totalStr += k + JSON.stringify(GM_getValue(k));
             });
-            this._cache = { ts: now, size: new Blob([totalStr]).size, recordCount };
-            return this._cache.size;
+            const size = new Blob([totalStr]).size + indexBytes;
+            this._cache = { ts: now, size, recordCount };
+            return size;
+        },
+        // 空闲时校准真实占用；不占用交互路径，结果写回缓存供同步读取。
+        refreshStorageSize() {
+            const run = () => { try { this.calcStorageSize(true); } catch (_) { /* 校准失败保留旧值 */ } };
+            if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(run, { timeout: 3000 });
+                return;
+            }
+            setTimeout(run, 200);
         },
         // 汇总当前已用空间和剩余空间，并提供格式化后的显示值。
         getStorageInfo() {

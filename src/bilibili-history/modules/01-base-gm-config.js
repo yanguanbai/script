@@ -59,6 +59,10 @@
     const RECORD_CHANGE_SIGNAL_KEY = 'bvh_internal_record_change_signal_v1';
 
     const HISTORY_VIEW_INDEX_KEY = 'bvh_history_view_index_v1';
+    // 索引实测体积：统计已用空间时直接取这个值，避免为了量索引去反序列化那个几 MB 的巨键。
+    const STORAGE_INDEX_BYTES_KEY = 'bvh_storage_index_bytes_v1';
+    // 容量提醒节流：同一提醒两天内只弹一次，避免播放中每次进度存档都弹窗。
+    const STORAGE_WARN_AT_KEY = 'bvh_storage_warn_at_v1';
     // 一次性本地数据修复标记：清除旧版本遗留的空观看记录，避免每次启动重复迁移。
     const LOCAL_DATA_REPAIR_VERSION_KEY = 'bvh_local_data_repair_version_v1';
     // 独立保存少量最近快照，避免首次打开面板时为了显示顶部 N 条而先读取整个大索引。

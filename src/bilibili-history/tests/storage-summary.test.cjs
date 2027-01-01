@@ -16,6 +16,7 @@ function loadByteTool({ keys = [], coldList = [], maxByte = 5 * 1024 * 1024 } = 
     const factory = new Function(
         'CONFIG', 'GM_listValues', 'GM_getValue', 'GM_setValue', 'Blob', 'ColdArchiveStore', 'RecordKey',
         'ERROR_LOG_KEY', 'BACKUP_CONFIRM_KEY', 'DEV_MODE_KEY', 'DEV_EDIT_BACKUP_KEY',
+        'HISTORY_VIEW_INDEX_KEY', 'STORAGE_INDEX_BYTES_KEY',
         `${loggerSource}\nreturn { ByteTool };`
     );
     const RecordKey = {
@@ -29,7 +30,8 @@ function loadByteTool({ keys = [], coldList = [], maxByte = 5 * 1024 * 1024 } = 
         class FakeBlob { constructor(parts) { this.size = Buffer.byteLength(parts.join(''), 'utf8'); } },
         coldList === null ? { list: () => { throw new Error('冷库目录不可用'); } } : { list: () => coldList },
         RecordKey,
-        'bvh_error_log_v1', 'bvh_backup_confirm_v1', 'bvh_dev_mode_v1', 'bvh_dev_edit_backup_v1'
+        'bvh_error_log_v1', 'bvh_backup_confirm_v1', 'bvh_dev_mode_v1', 'bvh_dev_edit_backup_v1',
+        'bvh_history_view_index_v1', 'bvh_storage_index_bytes_v1'
     ).ByteTool;
 }
 

@@ -445,6 +445,9 @@
         },
 
         // 延迟保存索引，合并短时间内的多次更新，减少存储写入。
+        // 索引是单个几 MB 的巨键，一次落盘就要序列化这么大的对象，所以不再跟着
+        // 每次记录变更走（播放中每 5 秒就存一次进度），改为 3 秒合并一次。
+        _saveDelayMs: 3000,
         _scheduleSave() {
             if (!this._index) return;
             // 构建中的半成品不落盘：落盘后被 ensure() 读到会当成完整索引，
@@ -454,48 +457,65 @@
                 return;
             }
             if (this._saveTimer) clearTimeout(this._saveTimer);
-            const doSave = () => {
-                // 回调执行时重新取索引，避免把早先捕获的半成品写出去。
-                const snapshot = this._index;
-                if (!snapshot) return;
-                if (snapshot.building) {
-                    this._savePending = true;
-                    return;
-                }
-                this._savePending = false;
-                let saved = false;
-                let lastError = null;
-                for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
-                    try {
-                        GM_setValue(HISTORY_VIEW_INDEX_KEY, snapshot);
-                        saved = true;
-                    } catch (err) {
-                        lastError = err;
-                    }
-                }
-                if (!saved) {
-                    console.warn('[Bilibili History] 保存排序索引失败，将在下次打开时重建：', lastError);
-                    reportError('E3005', `历史索引写入失败：${lastError && lastError.message ? lastError.message : lastError}`, { where: 'historyViewIndex.save', silent: true });
-                }
-                const recentCache = this._makeRecentCache(snapshot);
-                if (recentCache) {
-                    try {
-                        GM_setValue(RECENT_SNAPSHOT_CACHE_KEY, recentCache);
-                        this._recentCacheMemory = recentCache;
-                        this._recentCacheLoaded = true;
-                    } catch (err) {
-                        console.warn('[Bilibili History] 保存最近快照缓存失败：', err);
-                    }
-                }
-            };
             this._saveTimer = setTimeout(() => {
                 this._saveTimer = null;
                 if (typeof window.requestIdleCallback === 'function') {
-                    window.requestIdleCallback(doSave, { timeout: 800 });
+                    window.requestIdleCallback(() => this._writeNow(), { timeout: 1500 });
                 } else {
-                    doSave();
+                    this._writeNow();
                 }
-            }, 400);
+            }, this._saveDelayMs);
+        },
+
+        // 页面隐藏或关闭前补写一次：3 秒的合并窗口不能把最后一次变更丢掉。
+        flushSave() {
+            if (this._saveTimer) {
+                clearTimeout(this._saveTimer);
+                this._saveTimer = null;
+            }
+            if (this._index && this._index.building) {
+                this._savePending = true;
+                return;
+            }
+            this._writeNow();
+        },
+
+        // 真正落盘：写入前量一次体积，供存储统计直接使用，避免统计端再反序列化这个巨键。
+        _writeNow() {
+            const snapshot = this._index;
+            if (!snapshot) return;
+            if (snapshot.building) {
+                this._savePending = true;
+                return;
+            }
+            this._savePending = false;
+            let saved = false;
+            let lastError = null;
+            let indexBytes = 0;
+            for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
+                try {
+                    if (!indexBytes) indexBytes = new Blob([JSON.stringify(snapshot)]).size;
+                    GM_setValue(HISTORY_VIEW_INDEX_KEY, snapshot);
+                    saved = true;
+                } catch (err) {
+                    lastError = err;
+                }
+            }
+            if (saved && indexBytes) ByteTool.setIndexBytes(indexBytes);
+            if (!saved) {
+                console.warn('[Bilibili History] 保存排序索引失败，将在下次打开时重建：', lastError);
+                reportError('E3005', `历史索引写入失败：${lastError && lastError.message ? lastError.message : lastError}`, { where: 'historyViewIndex.save', silent: true });
+            }
+            const recentCache = this._makeRecentCache(snapshot);
+            if (recentCache) {
+                try {
+                    GM_setValue(RECENT_SNAPSHOT_CACHE_KEY, recentCache);
+                    this._recentCacheMemory = recentCache;
+                    this._recentCacheLoaded = true;
+                } catch (err) {
+                    console.warn('[Bilibili History] 保存最近快照缓存失败：', err);
+                }
+            }
         },
 
         // 合并索引刷新请求，在空闲时重建排序并更新已打开的列表。
