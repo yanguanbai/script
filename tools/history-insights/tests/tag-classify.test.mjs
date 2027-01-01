@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { classifyTags, isNoiseTag } from '../content-domains.mjs';
-import { enrichRecord, setRegionLookup, setTagLookup } from '../analytics.mjs';
+import { enrichRecord, keywordsFor, setRegionLookup, setTagLookup } from '../analytics.mjs';
 
 test('活动话术标签不参与判类', () => {
     // “动画种草激励计划”整条是活动名，单独出现时不能因为没有内容标签就判成影视动漫
@@ -65,4 +65,22 @@ test('没有标签时才用分区兜底', () => {
     const record = enrichRecord({ key: 'BV2TEST', title: '', tags: [], snapshots: [], count: 1, mediaTid: 0 });
     assert.equal(record.domain, 'game');
     assert.equal(record.domainSource, 'region');
+});
+
+// 词云里“计划”“激励”霸榜的根因：keywordsFor 直接拿原始标签分词，
+// 活动话术标签“动画种草激励计划”被切成“动画/种草/激励/计划”四条内容词。
+// 整条剔除后，标签里真正的内容词仍要留下。
+test('活动话术标签不进关键词', () => {
+    const words = keywordsFor({ key: 'BVKW1', title: '猫咪日常', tags: ['动画种草激励计划', '萌宠'] }, 8);
+    assert.ok(!words.includes('计划'), `不应出现“计划”：${words.join('、')}`);
+    assert.ok(!words.includes('激励'), `不应出现“激励”：${words.join('、')}`);
+    assert.ok(!words.includes('种草'), `不应出现“种草”：${words.join('、')}`);
+    assert.ok(words.includes('萌宠'), `内容标签应保留：${words.join('、')}`);
+});
+
+// 标题里漏出的活动词同样没有信息量，但内容词要保住。
+test('标题里的活动词不进关键词，内容词保留', () => {
+    const words = keywordsFor({ key: 'BVKW2', title: '28天形象改造计划', tags: [] }, 8);
+    assert.ok(!words.includes('计划'), `不应出现“计划”：${words.join('、')}`);
+    assert.ok(words.includes('形象'), `内容词应保留：${words.join('、')}`);
 });

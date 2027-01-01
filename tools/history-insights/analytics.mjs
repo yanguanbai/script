@@ -1,5 +1,5 @@
 import { Segment, useDefault } from './vendor/segmentit.mjs';
-import { DOMAINS, classifyContent, classifyTags, domainById, domainFromMediaType, domainForRecord } from './content-domains.mjs';
+import { DOMAINS, classifyContent, classifyTags, domainById, domainFromMediaType, domainForRecord, isNoiseTag } from './content-domains.mjs';
 import { regionDomainOf } from './region-domains.mjs';
 
 const STOP_WORDS = new Set([
@@ -15,6 +15,15 @@ const TOPIC_WORDS = [
   '生活记录', '旅行攻略', '数码评测', '科技测评', '舞蹈翻跳', '鬼畜视频', '音乐推荐', '翻唱歌曲', '歌曲', '歌词', '小曲',
   '滚动歌词', '演唱会', '混剪', '纯享版', '高音质', '动态歌词', '中文翻译', '单曲循环', '视频解析', '教程', '攻略', '科普'
 ].sort((a, b) => b.length - a.length);
+
+// 运营活动话术词：说明「这条参加了什么活动」，不说明「讲了什么」。
+// 标签层已由 isNoiseTag 整条剔除，这里再兜住标题里漏出来的残渣：
+// “28天形象改造计划”“学习计划”这类标题切出的“计划”本身没有信息量，
+// 真正的内容词（“形象改造”“学习”）仍然保留。
+const NOISE_WORDS = new Set([
+  '计划', '激励', '激励金', '征集', '征集令', '征稿', '应援', '招募', '招募令',
+  '大赛', '挑战赛', '创作营', '扶持', '合伙人', '星计划', '赛道'
+]);
 
 // segmentit 的词性用位标记表示：保留名词、动词、形容词、地名与英文词，丢弃代词、助词、副词、连词与数词。
 const POS_KEEP = 1048576 | 8 | 64 | 4096 | 1073741824 | 16;
@@ -228,7 +237,10 @@ function flagsOf(segment) {
  */
 export function keywordsFor(record, limit = 8) {
   const title = cleanTitle(record.title);
-  const combined = [title, ...(record.tags || [])].join(' ');
+  // 活动话术标签（“动画种草激励计划”“原神UP主激励计划”）先整条丢掉再分词，
+  // 否则会被切成“计划”“激励”顶到词云最前面。整条剔除后标签里真正的内容词不受影响。
+  const tags = (record.tags || []).filter(tag => !isNoiseTag(tag));
+  const combined = [title, ...tags].join(' ');
   const tokens = [];
   let segments;
   try {
@@ -240,7 +252,7 @@ export function keywordsFor(record, limit = 8) {
     const word = String(segment.w || '').toLowerCase().trim();
     if (!word || word.length < 2) continue;
     if (!/[\p{Script=Han}a-z]/u.test(word)) continue;
-    if (STOP_WORDS.has(word)) continue;
+    if (STOP_WORDS.has(word) || NOISE_WORDS.has(word)) continue;
     if (/[的了呢吗呀吧啊哦]/.test(word) && word.length <= 2) continue;
     const flags = flagsOf(segment);
     if (flags) {
