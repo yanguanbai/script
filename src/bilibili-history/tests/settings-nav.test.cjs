@@ -78,3 +78,18 @@ test('两级目录的样式齐全，且跟主题变量走', () => {
     assert.match(styleSource, /\.bvh-setting-group h5\.bvh-sub\s*\{/, '小节标题要有分隔线');
     assert.match(styleSource, /h5\.bvh-sub:before/, '小节标题要有标记点，与一级分组标题区分');
 });
+
+test('导航吸顶：滚进分组后两级目录仍停在顶部，不被内容带走', () => {
+    assert.match(settingsSource, /class="bvh-settings-dock"/, '一级导航与二级目录要在同一个吸顶容器里');
+    assert.match(styleSource, /\.bvh-settings-dock\s*\{[^}]*position:sticky/, '吸顶容器必须是 sticky');
+    assert.match(styleSource, /\.bvh-settings-dock\s*\{[^}]*top:0/, '吸顶位置贴内容区顶部');
+    assert.match(styleSource, /\.bvh-settings-nav\s*\{[^}]*flex-wrap:nowrap/, '一级导航单行横滚，吸顶后不占两行');
+    assert.match(styleSource, /\.bvh-settings-subnav\s*\{[^}]*overflow-x:auto/, '小节多时横向滚动，不换行撑高吸顶栏');
+});
+
+test('滚动落点留出让位：分组标题与小节标题不被吸顶栏遮住', () => {
+    assert.match(styleSource, /scroll-margin-top:calc\(var\(--bvh-dock-h, 0px\) \+ 10px\)/, '落点偏移要按吸顶栏实测高度算');
+    assert.match(settingsSource, /_bvhSyncDockHeight/, '要实测吸顶栏高度写进 CSS 变量');
+    assert.match(settingsSource, /setProperty\('--bvh-dock-h'/, '变量名必须与样式里的 calc 一致');
+    assert.match(settingsSource, /overlay\._bvhSyncDockHeight\(\);/, '重建二级目录后要重新量高度');
+});

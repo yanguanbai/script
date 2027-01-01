@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.10
+// @version      6.1.11
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.11：设置目录改为吸顶。
+//         - 一级分组与二级小节合成一条吸顶栏，滚进任何分组后目录仍停在内容区顶部，
+//           不再出现“目录留在首屏、人已经在分组里”的情况。
+//         - 两者均单行横滚，窄窗口或大字号下不换行撑高吸顶栏。
+//         - 滚动落点按吸顶栏实测高度留出偏移，分组标题与小节标题不会被遮住。
 // 6.1.10：设置窗口改为两级目录。
 //         - 一级仍是九个分组；点分组后，导航下方列出该组的小节（保留与过期、官方历史同步与标签补齐、
 //           快照显示与短观看、归档策略、冷库维护、导入与导出、视频封面、平台标签与分区、修复与迁移、清理等）。

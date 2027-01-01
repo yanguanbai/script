@@ -103,7 +103,8 @@
                             <div class="bvh-settings-intro-mark">✦</div>
                             <div><strong>按你的观看习惯精细调整</strong><p>设置分九组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据与元数据、维护工具、运行日志、开发者模式。点上方分组后，导航下方会列出该组的小节目录，滚动时两级目录同步高亮。滑轨节点为常用值，右侧数字框可输入精确值。</p></div>
                         </section>
-                        <nav class="bvh-settings-nav" aria-label="设置分组导航">
+                        <div class="bvh-settings-dock">
+                            <nav class="bvh-settings-nav" aria-label="设置分组导航">
                             <button type="button" data-nav="bvh-group-theme">界面配色</button>
                             <button type="button" data-nav="bvh-group-panel-size">面板尺寸</button>
                             <button type="button" data-nav="bvh-group-dedup">观看去重</button>
@@ -113,8 +114,9 @@
                             <button type="button" data-nav="bvh-group-maint">维护工具</button>
                             <button type="button" data-nav="bvh-group-log">运行日志</button>
                             <button type="button" data-nav="bvh-group-dev">开发者模式</button>
-                        </nav>
-                        <div class="bvh-settings-subnav" data-subnav hidden aria-label="当前分组的次级目录"></div>
+                            </nav>
+                            <div class="bvh-settings-subnav" data-subnav hidden aria-label="当前分组的次级目录"></div>
+                        </div>
                         <div class="bvh-setting-group bvh-theme-settings" id="bvh-group-theme"><h4>界面配色</h4>
                             <h5 class="bvh-sub" id="bvh-sub-theme-basic">主题与字号</h5>
                             <label class="bvh-setting-row"><span>界面字号 <small title="调整设置窗口、历史列表、搜索规则卡和设置说明卡的主要文字字号。建议值：标准（16 px）。">ⓘ</small></span><select id="bvh-setting-font-size"><option value="14">较小（14px）</option><option value="16">标准（16px）</option><option value="18">较大（18px）</option><option value="20">特大（20px）</option></select></label>
@@ -498,7 +500,7 @@
         overlay._bvhHpPreview = null;
         // 打开时按当前滚动位置重置两级目录高亮：窗口是复用的，上一次留下的高亮不该带到这次。
         overlay._bvhNavGroup = null;
-        try { overlay._bvhSyncNav?.(); } catch (_) { /* 目录高亮失败不影响设置项本身 */ }
+        try { overlay._bvhSyncDockHeight?.(); overlay._bvhSyncNav?.(); } catch (_) { /* 目录高亮失败不影响设置项本身 */ }
         const values = {
             'bvh-setting-dedup-mode': CONFIG.CONTINUOUS_DEDUP_MODE,
             'bvh-setting-gap': CONFIG.CONTINUOUS_GAP_MIN,
@@ -1595,20 +1597,30 @@
         const groupDoms = [...overlay.querySelectorAll('.bvh-setting-group')];
         const subsOf = group => [...group.querySelectorAll('h5.bvh-sub')];
 
+        // 吸顶栏高度要量出来写进 CSS 变量：滚动到分组或小节时靠它留出不被遮住的偏移。
+        overlay._bvhSyncDockHeight = () => {
+            const dock = overlay.querySelector('.bvh-settings-dock');
+            const body = overlay.querySelector('.bvh-settings-body');
+            if (!dock || !body) return;
+            body.style.setProperty('--bvh-dock-h', `${Math.round(dock.offsetHeight)}px`);
+        };
+
         overlay._bvhRenderSubnav = group => {
             if (!subnavDom) return;
             subnavDom.innerHTML = '';
             const subs = group ? subsOf(group) : [];
             subnavDom.hidden = subs.length < 2;
-            if (subs.length < 2) return;
-            for (const sub of subs) {
-                const item = document.createElement('button');
-                item.type = 'button';
-                item.dataset.sub = sub.id;
-                item.textContent = sub.textContent;
-                item.addEventListener('click', () => sub.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-                subnavDom.appendChild(item);
+            if (subs.length >= 2) {
+                for (const sub of subs) {
+                    const item = document.createElement('button');
+                    item.type = 'button';
+                    item.dataset.sub = sub.id;
+                    item.textContent = sub.textContent;
+                    item.addEventListener('click', () => sub.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+                    subnavDom.appendChild(item);
+                }
             }
+            overlay._bvhSyncDockHeight();
         };
 
         overlay._bvhSetNavGroup = group => {
@@ -1636,6 +1648,7 @@
                 for (const sub of subs) if (sub.getBoundingClientRect().top - top <= 40) currentSub = sub;
                 subnavDom.querySelectorAll('button').forEach(item => item.classList.toggle('is-active', item.dataset.sub === currentSub.id));
             }
+            overlay._bvhSyncDockHeight();
         };
 
         overlay.querySelectorAll('[data-nav]').forEach(button => {

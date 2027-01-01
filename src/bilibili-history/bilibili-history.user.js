@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.10
+// @version      6.1.11
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.11：设置目录改为吸顶。
+//         - 一级分组与二级小节合成一条吸顶栏，滚进任何分组后目录仍停在内容区顶部，
+//           不再出现“目录留在首屏、人已经在分组里”的情况。
+//         - 两者均单行横滚，窄窗口或大字号下不换行撑高吸顶栏。
+//         - 滚动落点按吸顶栏实测高度留出偏移，分组标题与小节标题不会被遮住。
 // 6.1.10：设置窗口改为两级目录。
 //         - 一级仍是九个分组；点分组后，导航下方列出该组的小节（保留与过期、官方历史同步与标签补齐、
 //           快照显示与短观看、归档策略、冷库维护、导入与导出、视频封面、平台标签与分区、修复与迁移、清理等）。
@@ -13827,18 +13832,25 @@
             @keyframes bvh-toast-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
             /* ── 设置页新增族：分组导航 / 备份闸门 / 日期范围 / 运行日志 ── */
             /* 这些元素只为“功能可见、可解释”服务，沿用同一套主题变量，不引入独立配色。 */
-            .bvh-settings-nav { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 6px; }
+            .bvh-settings-nav { display:flex; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; gap:6px; margin:0 0 5px; }
+            .bvh-settings-nav::-webkit-scrollbar { height:0; }
+            /* 导航与二级目录合成一条吸顶栏：滚到任何分组，两级目录都停在内容区顶部，
+               不再出现“目录留在首屏、人已经滚进分组里看不到”的情况。 */
+            .bvh-settings-dock { position:sticky; top:0; z-index:6; margin:0 0 2px; padding:7px 0 6px; background:var(--bvh-theme-panel,#f7f7f9); box-shadow:0 6px 10px -8px rgba(90,70,95,.35); }
+            .bvh-settings-body { --bvh-dock-h:0px; }
+            .bvh-setting-group h4, .bvh-setting-group h5.bvh-sub { scroll-margin-top:calc(var(--bvh-dock-h, 0px) + 10px); }
             .bvh-settings-nav button { padding:6px 12px; border:1px solid var(--bvh-theme-border,#eadfe5); border-radius:999px; background:var(--bvh-theme-card,#fff); color:var(--bvh-theme-muted,#77717c); font-size:12px; cursor:pointer; transition:color .2s,border-color .2s,background .2s; }
             .bvh-settings-nav button:hover { color:var(--bvh-theme-accent,#fb7299); border-color:var(--bvh-theme-accent,#fb7299); background:color-mix(in srgb,var(--bvh-theme-accent,#fb7299) 10%,var(--bvh-theme-card,#fff)); }
             .bvh-setting-group h5 { margin:14px 0 8px; color:var(--bvh-theme-settings-text,#624b54); font-size:13px; letter-spacing:.6px; }
             /* 二级目录：点一级分组后在导航下方列出该组小节，滚动时同步高亮当前小节。 */
             .bvh-settings-nav button.is-active { color:#fff; border-color:var(--bvh-theme-accent,#fb7299); background:var(--bvh-theme-accent,#fb7299); }
-            .bvh-settings-subnav { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; padding:0 0 8px; border-bottom:1px dashed var(--bvh-theme-border,#eadfe5); }
+            .bvh-settings-subnav { display:flex; flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; gap:6px; margin:0; }
+            .bvh-settings-subnav::-webkit-scrollbar { height:0; }
             .bvh-settings-subnav[hidden] { display:none; }
             .bvh-settings-subnav button { padding:4px 10px; border:1px solid transparent; border-radius:8px; background:var(--bvh-theme-panel,#f7f7f9); color:var(--bvh-theme-muted,#77717c); font-size:12px; cursor:pointer; transition:color .2s,background .2s; }
             .bvh-settings-subnav button:hover { color:var(--bvh-theme-accent,#fb7299); }
             .bvh-settings-subnav button.is-active { color:var(--bvh-theme-accent,#fb7299); background:color-mix(in srgb,var(--bvh-theme-accent,#fb7299) 12%,var(--bvh-theme-panel,#f7f7f9)); }
-            .bvh-setting-group h5.bvh-sub { display:flex; align-items:center; gap:7px; margin:18px 0 6px; padding-top:10px; border-top:1px solid var(--bvh-theme-border,#eadfe5); scroll-margin-top:12px; }
+            .bvh-setting-group h5.bvh-sub { display:flex; align-items:center; gap:7px; margin:18px 0 6px; padding-top:10px; border-top:1px solid var(--bvh-theme-border,#eadfe5); }
             .bvh-setting-group h5.bvh-sub:before { content:""; width:6px; height:6px; border-radius:2px; background:var(--bvh-theme-accent,#fb7299); opacity:.75; }
             .bvh-setting-date-range { display:flex; flex-wrap:wrap; gap:8px; }
             .bvh-setting-date-range input { flex:1 1 120px; min-width:0; padding:7px 9px; border:1px solid var(--bvh-theme-border,#eadfe5); border-radius:9px; background:var(--bvh-theme-card,#fff); color:var(--bvh-theme-settings-text,#624b54); font:inherit; }
@@ -16104,7 +16116,8 @@
                             <div class="bvh-settings-intro-mark">✦</div>
                             <div><strong>按你的观看习惯精细调整</strong><p>设置分九组：界面配色、面板尺寸、观看去重、记录与保留、冷库与存储、数据与元数据、维护工具、运行日志、开发者模式。点上方分组后，导航下方会列出该组的小节目录，滚动时两级目录同步高亮。滑轨节点为常用值，右侧数字框可输入精确值。</p></div>
                         </section>
-                        <nav class="bvh-settings-nav" aria-label="设置分组导航">
+                        <div class="bvh-settings-dock">
+                            <nav class="bvh-settings-nav" aria-label="设置分组导航">
                             <button type="button" data-nav="bvh-group-theme">界面配色</button>
                             <button type="button" data-nav="bvh-group-panel-size">面板尺寸</button>
                             <button type="button" data-nav="bvh-group-dedup">观看去重</button>
@@ -16114,8 +16127,9 @@
                             <button type="button" data-nav="bvh-group-maint">维护工具</button>
                             <button type="button" data-nav="bvh-group-log">运行日志</button>
                             <button type="button" data-nav="bvh-group-dev">开发者模式</button>
-                        </nav>
-                        <div class="bvh-settings-subnav" data-subnav hidden aria-label="当前分组的次级目录"></div>
+                            </nav>
+                            <div class="bvh-settings-subnav" data-subnav hidden aria-label="当前分组的次级目录"></div>
+                        </div>
                         <div class="bvh-setting-group bvh-theme-settings" id="bvh-group-theme"><h4>界面配色</h4>
                             <h5 class="bvh-sub" id="bvh-sub-theme-basic">主题与字号</h5>
                             <label class="bvh-setting-row"><span>界面字号 <small title="调整设置窗口、历史列表、搜索规则卡和设置说明卡的主要文字字号。建议值：标准（16 px）。">ⓘ</small></span><select id="bvh-setting-font-size"><option value="14">较小（14px）</option><option value="16">标准（16px）</option><option value="18">较大（18px）</option><option value="20">特大（20px）</option></select></label>
@@ -16499,7 +16513,7 @@
         overlay._bvhHpPreview = null;
         // 打开时按当前滚动位置重置两级目录高亮：窗口是复用的，上一次留下的高亮不该带到这次。
         overlay._bvhNavGroup = null;
-        try { overlay._bvhSyncNav?.(); } catch (_) { /* 目录高亮失败不影响设置项本身 */ }
+        try { overlay._bvhSyncDockHeight?.(); overlay._bvhSyncNav?.(); } catch (_) { /* 目录高亮失败不影响设置项本身 */ }
         const values = {
             'bvh-setting-dedup-mode': CONFIG.CONTINUOUS_DEDUP_MODE,
             'bvh-setting-gap': CONFIG.CONTINUOUS_GAP_MIN,
@@ -17596,20 +17610,30 @@
         const groupDoms = [...overlay.querySelectorAll('.bvh-setting-group')];
         const subsOf = group => [...group.querySelectorAll('h5.bvh-sub')];
 
+        // 吸顶栏高度要量出来写进 CSS 变量：滚动到分组或小节时靠它留出不被遮住的偏移。
+        overlay._bvhSyncDockHeight = () => {
+            const dock = overlay.querySelector('.bvh-settings-dock');
+            const body = overlay.querySelector('.bvh-settings-body');
+            if (!dock || !body) return;
+            body.style.setProperty('--bvh-dock-h', `${Math.round(dock.offsetHeight)}px`);
+        };
+
         overlay._bvhRenderSubnav = group => {
             if (!subnavDom) return;
             subnavDom.innerHTML = '';
             const subs = group ? subsOf(group) : [];
             subnavDom.hidden = subs.length < 2;
-            if (subs.length < 2) return;
-            for (const sub of subs) {
-                const item = document.createElement('button');
-                item.type = 'button';
-                item.dataset.sub = sub.id;
-                item.textContent = sub.textContent;
-                item.addEventListener('click', () => sub.scrollIntoView({ block: 'start', behavior: 'smooth' }));
-                subnavDom.appendChild(item);
+            if (subs.length >= 2) {
+                for (const sub of subs) {
+                    const item = document.createElement('button');
+                    item.type = 'button';
+                    item.dataset.sub = sub.id;
+                    item.textContent = sub.textContent;
+                    item.addEventListener('click', () => sub.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+                    subnavDom.appendChild(item);
+                }
             }
+            overlay._bvhSyncDockHeight();
         };
 
         overlay._bvhSetNavGroup = group => {
@@ -17637,6 +17661,7 @@
                 for (const sub of subs) if (sub.getBoundingClientRect().top - top <= 40) currentSub = sub;
                 subnavDom.querySelectorAll('button').forEach(item => item.classList.toggle('is-active', item.dataset.sub === currentSub.id));
             }
+            overlay._bvhSyncDockHeight();
         };
 
         overlay.querySelectorAll('[data-nav]').forEach(button => {
