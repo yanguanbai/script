@@ -215,7 +215,7 @@ function renderTrend(items) {
       type: 'bar', data: values, barMaxWidth: 34,
       label: { show: true, position: 'top', color: theme.accentBright, fontFamily: 'monospace', fontSize: 10 },
       itemStyle: { borderRadius: [7, 7, 0, 0], color: new window.echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: theme.accentBright }, { offset: 1, color: theme.accent }]) },
-      emphasis: { itemStyle: { shadowBlur: 14, shadowColor: theme.accent } }
+      emphasis: { itemStyle: { shadowBlur: isPaperPalette() ? 0 : 14, shadowColor: theme.accent } }
     } : {
       type: 'line', data: values, smooth: .42, showSymbol: values.length < 20, symbolSize: 6,
       itemStyle: { color: theme.accentBright },
@@ -345,7 +345,7 @@ function renderDonut(domains, coverage) {
       name: '内容域', type: 'pie', radius: ['46%', '70%'], center: ['50%', '43%'],
       avoidLabelOverlap: true, label: { show: false }, labelLine: { show: false },
       itemStyle: { borderRadius: 6, borderColor: theme.panel, borderWidth: 2 },
-      emphasis: { scale: true, scaleSize: 5, itemStyle: { shadowBlur: 16, shadowColor: 'rgba(16,185,129,.4)' } },
+      emphasis: { scale: true, scaleSize: isPaperPalette() ? 0 : 5, itemStyle: { shadowBlur: isPaperPalette() ? 0 : 16, shadowColor: isPaperPalette() ? 'transparent' : 'rgba(16,185,129,.4)' } },
       data
     }]
   });
