@@ -24,8 +24,8 @@ tools/history-insights/data/
 /import-test-*.json
 /rel-*.json
 
-# 个人笔记与计划书
-/冷库改造计划.md
+# 个人笔记、计划书与复盘（本地私有，不推送）
+/计划书/
 
 # 独立 git 仓库，自管版本，外层不跟踪（勘探/ 与 src/bilibili-keyboard/）
 /勘探/

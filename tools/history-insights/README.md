@@ -118,7 +118,7 @@ JSON/CSV 文件由本机 Web Worker 读取和分析，不会发到服务端。�
 - `worker.js`：读取文件、后台运行归一化和统计。
 - `analytics.mjs`：字段兼容、去重、分词、关键词与统计口径。
 - `content-domains.mjs`：六个内容域的词表与归类打分函数。
-- `meta-source.mjs`：平台标签与分区元数据的来源合并，`/tag-cache`、`/region-cache` 与单文件版内嵌共用这一处实现。
+- `meta-source.mjs`：平台标签与分区元数据的来源合并，`/tag-cache`、`/region-cache` 与单文件版内嵌共用这一处实现。查找顺序为仓库旧位置 → 仓库 `private/` → `%APPDATA%\HistoryInsights\data`，后读覆盖先读；真实观看数据不进版本库。
 - `server.mjs`：本地静态文件、读取本机备份、导出长图与 PDF、查更新。
 - `version.mjs`：版本号唯一来源，页面显示的「当前版本」和打包时的版本号都读它。
 - `vendor/`：离线使用的 ECharts、segmentit 文件及许可证。

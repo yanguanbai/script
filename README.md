@@ -45,6 +45,8 @@ English version: [README.en.md](README.en.md)
 
 备份放在哪由你决定：页面里的「指定备份文件夹」会弹系统选择框，选完记进 `%APPDATA%\HistoryInsights\config.json`，以后只认这个目录。仓库里不含任何真实备份——上面的样张和 PDF 都是用 `tests/make-demo-backup.mjs` 生成的合成数据渲染的。
 
+平台元数据也不在仓库里：`platform-meta.json`、`data/tag-cache.json`、`data/region-cache.json` 记的是「哪个 BV 有哪些标签、属于哪个分区」，能反推出看过什么，属于个人数据，一律放在本地 `private/`（已被 `.gitignore` 排除）。报告端按「仓库旧位置 → `private/` → `%APPDATA%\HistoryInsights\data`」的顺序查找，缺了也照常出报告，只是归类覆盖率会低一些。要补齐就在脚本里跑一次「补齐标签与分区」，生成的文件丢进 `private/history-insights/` 即可。发行包同样不带这些文件，装完从用户数据目录读。
+
 ## 安装
 
 1. 安装 Tampermonkey 或 Violentmonkey 浏览器扩展。
