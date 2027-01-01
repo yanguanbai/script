@@ -124,7 +124,12 @@ test('热层年龄分布按快照最大时间分档，无时间戳单独计数',
     assert.equal(hist.buckets[1].count, 1, '20 天前看的落在 ≤30 天档');
     assert.equal(hist.over, 1, '100 天前看的落在最大档之外');
     assert.equal(hist.oldestDays, 100);
-    assert.match(store.describeHotAge(hist), /热层共 4 条/);
+    const text = store.describeHotAge(hist);
+    assert.match(text, /热层共 4 条/);
+    assert.match(text, /7 天内 1 条/, '分档要写成互斥区间，不能写成累计值');
+    assert.match(text, /7~30 天 1 条/);
+    assert.match(text, /30 天内合计 2 条/, '要直接给出最大档的累计条数');
+    assert.match(text, /更早 1 条/);
 });
 
 test('归档登记的到期时刻由最后一次观看时间起算，不从归档时刻起算', async () => {
@@ -145,7 +150,7 @@ test('超过保留期的记录归档后当场删除热层副本，不等下一�
     const records = { BV1: { title: '甲', lastTs: now - 60 * DAY } };
     const { store, deleted, writes } = loadColdStore({ records });
     const result = await store._archiveOldRecords({ ageDays: 1, targetId: 'c1', keys: ['BV1'], retainDays: 45 });
-    assert.equal(result.released, 1, '归档即已过期，应立即释放');
+    assert.equal(result.released.released, 1, '归档即已过期，应立即释放');
     assert.deepEqual(deleted, ['BV1'], '应删除热层副本');
     assert.equal(writes.length, 1, '归档写了一次，释放不得把同一份数据再写一遍');
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.21
+// @version      6.1.22
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,7 +27,17 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 6.1.21：立即归档完成后报出热层的真实年龄分布。
+// 6.1.22：修「归档报 0 条、热层停在原量」。
+//         - 归档候选原先排除"冷库已有副本"的记录：这类记录既不写库、也不登记待释放，
+//           而释放只遍历待释放台账，于是它们的热层副本永远删不掉，每轮归档都报 0 条。
+//           实测表现：热层 6,704 条中超过保留期的 5,094 条一直留着。
+//         - 改为照常归档：走合并写入（不覆盖冷库既有快照），回读校验通过后登记待释放，
+//           超过保留期的当轮即删热层副本。
+//         - 归档结果补 merged 计数（其中多少条冷库本来就有副本）。
+//         - released 统一返回 { released, kept }：6.1.17 起改成数字后，设置面板与自动归档
+//           仍按结构读，导致"已删除多少条"从不显示。
+//         - 完成提示合并成一个，并给出热层分布；分档改写成互斥区间加最大档合计，
+//           避免把"≤2 天 248 条"和"≤25 天 1,362 条"读成累计值。// 6.1.21：立即归档完成后报出热层的真实年龄分布。
 //         - 保留期该设多少、归档后热层实际剩多少条，此前只能靠导出备份反推，而导出是
 //           冷库与热层的合并全集，条数对不上热层。
 //         - 新增 hotAgeHistogram：只统计油猴存储这一层，按记录最近一次观看时间
@@ -5573,10 +5583,18 @@
             result.oldestDays = Math.round(oldest);
             return result;
         },
-        // 归档后热层会剩多少：把实际分布拼成一行文字，供设置面板与日志直接展示。
+        // 归档后热层会剩多少：分档写成互斥区间，并给出最大档的累计条数。
+        // 只写“≤N 天”会让两个数字读起来像累计值，实际是区间值，容易和保留期对不上。
         describeHotAge(hist) {
-            const parts = hist.buckets.map(bucket => `≤${bucket.day} 天 ${bucket.count} 条`).join('；');
-            return `热层共 ${hist.total} 条：${parts}；更早 ${hist.over} 条；无观看时间 ${hist.unknown} 条；最旧约 ${hist.oldestDays} 天前`;
+            const parts = [];
+            let lower = 0;
+            hist.buckets.forEach(bucket => {
+                parts.push(`${lower ? `${lower}~${bucket.day} 天` : `${bucket.day} 天内`} ${bucket.count} 条`);
+                lower = bucket.day;
+            });
+            const edge = hist.buckets.length ? hist.buckets[hist.buckets.length - 1].day : 0;
+            const within = hist.total - hist.over - hist.unknown;
+            return `热层共 ${hist.total} 条：${parts.join('，')}；${edge} 天内合计 ${within} 条；更早 ${hist.over} 条；无观看时间 ${hist.unknown} 条；最旧约 ${hist.oldestDays} 天前`;
         },
         async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null, retainDays = CONFIG.COLD_HOT_RETAIN_DAY, onProgress = null } = {}) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
@@ -5627,12 +5645,17 @@
                 const eligible = range.maxTs > 0
                     ? range.maxTs < cutoff
                     : !!(data.title || Number(data.watchCount) > 0 || (Array.isArray(data.parts) && data.parts.length));
-                return eligible && !keysInOtherDatabases.has(key) && !hold[key]
-                    ? { key, data, lastTs: range.maxTs, original: JSON.stringify(raw) } : null;
+                // 冷库已有副本的记录不能跳过：跳过等于它永远不进待释放台账，
+                // 而 releaseHeldRecords 只遍历台账，那批热层副本就再也删不掉，
+                // 表现为每轮归档都报 0 条、热层长期停在原量。这里照常归档：
+                // 写入走 mergeExisting 合并同键旧行（不覆盖既有快照），回读校验通过后
+                // 登记待释放，超过保留期的当轮即删热层副本。
+                return eligible && !hold[key]
+                    ? { key, data, lastTs: range.maxTs, original: JSON.stringify(raw), fromCold: keysInOtherDatabases.has(key) } : null;
             }).filter(Boolean);
             if (!candidates.length) {
                 GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-                return { archived: 0, held: 0, released, targetId: id, unavailableDatabases };
+                return { archived: 0, held: 0, merged: 0, released, targetId: id, unavailableDatabases };
             }
             report('write', 0, candidates.length);
             const writeResult = await this._putRecords(id, candidates, { mergeExisting: true, preferIncomingTitle: true });
@@ -5672,14 +5695,25 @@
             // 归档即已过保留期的记录不等到下一轮：本轮核验后直接删除热层副本，
             // 否则归档对热层容量没有任何作用，用户看到的仍是原量。
             let releasedNow = Number(released?.released) || 0;
+            let keptNow = Number(released?.kept) || 0;
             try {
                 const again = await this.releaseHeldRecords({ targetId: id, retainDays, onProgress });
                 releasedNow += Number(again?.released) || 0;
+                keptNow += Number(again?.kept) || 0;
             } catch (error) {
                 reportError('E4002', `归档后即时释放失败｜${error?.message || String(error)}`, { where: 'archiveRelease', silent: true });
             }
             GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-            return { archived: candidates.length, held, released: releasedNow, targetId: id, unavailableDatabases };
+            return {
+                archived: candidates.length,
+                held,
+                // 其中冷库本来就有副本、这次只做合并的条数。
+                merged: candidates.filter(record => record.fromCold).length,
+                // 调用方（设置面板、启动时的自动归档）都按 { released, kept } 读，这里保持一致。
+                released: { released: releasedNow, kept: keptNow },
+                targetId: id,
+                unavailableDatabases
+            };
         },
     };
 
@@ -6481,7 +6515,16 @@
             const keptNote = result.released?.kept
                 ? `\n另有 ${result.released.kept} 条热层副本还没到保留期或校验未通过，暂时保留。`
                 : '';
-            alert(`归档完成：${result.held} 条记录已写入冷库，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}`);
+            const mergedNote = result.merged
+                ? `（其中 ${result.merged} 条冷库已有副本，合并后按保留期释放）`
+                : '';
+            // 归档完把热层实际分布一并报出来：保留期设成多少天、热层实际还剩多少条，一眼能对上。
+            let hotNote = '';
+            try {
+                const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
+                hotNote = `\n${ColdArchiveStore.describeHotAge(hist)}`;
+            } catch (_) { /* 统计失败不影响归档结果 */ }
+            alert(`归档完成：${result.held} 条记录已写入冷库${mergedNote}，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}${hotNote}`);
             refreshOpenHistoryLists(true);
             HistoryListRenderer._scheduleStorageLabelUpdate();
             return result;
@@ -17343,11 +17386,6 @@
             try { await ColdArchiveApi.archiveNow(ageDays, retainDays, phaseText); }
             catch (error) { alert(`归档失败，热层记录已保留：${reportError('E4002', error.message, { where: 'archiveNow' })}`); }
             finally { if (status) status.textContent = defaultStatus; }
-            // 归档后把热层真实分布报出来：保留期设成多少天、热层实际还剩多少条，一眼能对上。
-            try {
-                const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
-                alert(`归档完成。\n${ColdArchiveStore.describeHotAge(hist)}`);
-            } catch (_) { /* 统计失败不影响归档结果 */ }
             await refreshColdDatabaseInfo(true);
         }));
         const coldFile = overlay.querySelector('[data-cold-file]');

@@ -844,11 +844,6 @@
             try { await ColdArchiveApi.archiveNow(ageDays, retainDays, phaseText); }
             catch (error) { alert(`归档失败，热层记录已保留：${reportError('E4002', error.message, { where: 'archiveNow' })}`); }
             finally { if (status) status.textContent = defaultStatus; }
-            // 归档后把热层真实分布报出来：保留期设成多少天、热层实际还剩多少条，一眼能对上。
-            try {
-                const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
-                alert(`归档完成。\n${ColdArchiveStore.describeHotAge(hist)}`);
-            } catch (_) { /* 统计失败不影响归档结果 */ }
             await refreshColdDatabaseInfo(true);
         }));
         const coldFile = overlay.querySelector('[data-cold-file]');

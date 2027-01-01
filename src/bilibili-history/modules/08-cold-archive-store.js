@@ -1071,10 +1071,18 @@
             result.oldestDays = Math.round(oldest);
             return result;
         },
-        // 归档后热层会剩多少：把实际分布拼成一行文字，供设置面板与日志直接展示。
+        // 归档后热层会剩多少：分档写成互斥区间，并给出最大档的累计条数。
+        // 只写“≤N 天”会让两个数字读起来像累计值，实际是区间值，容易和保留期对不上。
         describeHotAge(hist) {
-            const parts = hist.buckets.map(bucket => `≤${bucket.day} 天 ${bucket.count} 条`).join('；');
-            return `热层共 ${hist.total} 条：${parts}；更早 ${hist.over} 条；无观看时间 ${hist.unknown} 条；最旧约 ${hist.oldestDays} 天前`;
+            const parts = [];
+            let lower = 0;
+            hist.buckets.forEach(bucket => {
+                parts.push(`${lower ? `${lower}~${bucket.day} 天` : `${bucket.day} 天内`} ${bucket.count} 条`);
+                lower = bucket.day;
+            });
+            const edge = hist.buckets.length ? hist.buckets[hist.buckets.length - 1].day : 0;
+            const within = hist.total - hist.over - hist.unknown;
+            return `热层共 ${hist.total} 条：${parts.join('，')}；${edge} 天内合计 ${within} 条；更早 ${hist.over} 条；无观看时间 ${hist.unknown} 条；最旧约 ${hist.oldestDays} 天前`;
         },
         async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null, retainDays = CONFIG.COLD_HOT_RETAIN_DAY, onProgress = null } = {}) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
@@ -1125,12 +1133,17 @@
                 const eligible = range.maxTs > 0
                     ? range.maxTs < cutoff
                     : !!(data.title || Number(data.watchCount) > 0 || (Array.isArray(data.parts) && data.parts.length));
-                return eligible && !keysInOtherDatabases.has(key) && !hold[key]
-                    ? { key, data, lastTs: range.maxTs, original: JSON.stringify(raw) } : null;
+                // 冷库已有副本的记录不能跳过：跳过等于它永远不进待释放台账，
+                // 而 releaseHeldRecords 只遍历台账，那批热层副本就再也删不掉，
+                // 表现为每轮归档都报 0 条、热层长期停在原量。这里照常归档：
+                // 写入走 mergeExisting 合并同键旧行（不覆盖既有快照），回读校验通过后
+                // 登记待释放，超过保留期的当轮即删热层副本。
+                return eligible && !hold[key]
+                    ? { key, data, lastTs: range.maxTs, original: JSON.stringify(raw), fromCold: keysInOtherDatabases.has(key) } : null;
             }).filter(Boolean);
             if (!candidates.length) {
                 GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-                return { archived: 0, held: 0, released, targetId: id, unavailableDatabases };
+                return { archived: 0, held: 0, merged: 0, released, targetId: id, unavailableDatabases };
             }
             report('write', 0, candidates.length);
             const writeResult = await this._putRecords(id, candidates, { mergeExisting: true, preferIncomingTitle: true });
@@ -1170,14 +1183,25 @@
             // 归档即已过保留期的记录不等到下一轮：本轮核验后直接删除热层副本，
             // 否则归档对热层容量没有任何作用，用户看到的仍是原量。
             let releasedNow = Number(released?.released) || 0;
+            let keptNow = Number(released?.kept) || 0;
             try {
                 const again = await this.releaseHeldRecords({ targetId: id, retainDays, onProgress });
                 releasedNow += Number(again?.released) || 0;
+                keptNow += Number(again?.kept) || 0;
             } catch (error) {
                 reportError('E4002', `归档后即时释放失败｜${error?.message || String(error)}`, { where: 'archiveRelease', silent: true });
             }
             GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-            return { archived: candidates.length, held, released: releasedNow, targetId: id, unavailableDatabases };
+            return {
+                archived: candidates.length,
+                held,
+                // 其中冷库本来就有副本、这次只做合并的条数。
+                merged: candidates.filter(record => record.fromCold).length,
+                // 调用方（设置面板、启动时的自动归档）都按 { released, kept } 读，这里保持一致。
+                released: { released: releasedNow, kept: keptNow },
+                targetId: id,
+                unavailableDatabases
+            };
         },
     };
 

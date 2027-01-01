@@ -51,7 +51,16 @@
             const keptNote = result.released?.kept
                 ? `\n另有 ${result.released.kept} 条热层副本还没到保留期或校验未通过，暂时保留。`
                 : '';
-            alert(`归档完成：${result.held} 条记录已写入冷库，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}`);
+            const mergedNote = result.merged
+                ? `（其中 ${result.merged} 条冷库已有副本，合并后按保留期释放）`
+                : '';
+            // 归档完把热层实际分布一并报出来：保留期设成多少天、热层实际还剩多少条，一眼能对上。
+            let hotNote = '';
+            try {
+                const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
+                hotNote = `\n${ColdArchiveStore.describeHotAge(hist)}`;
+            } catch (_) { /* 统计失败不影响归档结果 */ }
+            alert(`归档完成：${result.held} 条记录已写入冷库${mergedNote}，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}${hotNote}`);
             refreshOpenHistoryLists(true);
             HistoryListRenderer._scheduleStorageLabelUpdate();
             return result;

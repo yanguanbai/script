@@ -26,7 +26,7 @@ function loadColdStore({ holds = {}, records = {}, retainedDays = 0 } = {}) {
         'GM_getValue', 'GM_setValue', 'GM_deleteValue', 'GM_listValues', 'GM_addValueChangeListener',
         'reportError', 'ColdArchiveApi', 'applyContainerTitle', 'repairCollectionPartTitles',
         'CONTAINER_TITLE_RANK', 'CONTAINER_TITLE_SOURCES', 'indexedDB', 'navigator', 'IDBKeyRange',
-        'location', 'window',
+        'location', 'window', 'COLD_ARCHIVE_RUN_KEY',
         `${coldSource}\nreturn ColdArchiveStore;`
     );
     const store = factory(
@@ -41,7 +41,8 @@ function loadColdStore({ holds = {}, records = {}, retainedDays = 0 } = {}) {
         (code, detail, extra) => { errors.push({ code, detail, extra }); return ''; },
         { ensureDefault: async () => ({ id: 'c1' }) },
         stubDist, stubDist, [], [],
-        undefined, undefined, undefined, undefined, undefined
+        undefined, undefined, undefined, undefined, undefined,
+        'bvh_cold_archive_run_v1'
     );
     // 桩掉 IndexedDB 相关的成员，只留被测的执行路径。
     store.getMeta = id => ({ id, name: `db-${id}`, count: 0 });
@@ -59,6 +60,39 @@ function loadColdStore({ holds = {}, records = {}, retainedDays = 0 } = {}) {
     };
     return { store, writes, reads, deleted, errors };
 }
+
+test('冷库已有副本的记录照常登记待释放，不会永久卡在热层', async () => {
+    const DAY = 86400000;
+    const now = Date.now();
+    const records = {
+        BVcold: { title: '冷库已有', lastTs: now - 40 * DAY },
+        BVnew: { title: '首次归档', lastTs: now - 40 * DAY },
+        BVkeep: { title: '保留期内', lastTs: now - 10 * DAY }
+    };
+    const hold = {};
+    const { store, writes, deleted } = loadColdStore({ holds: hold, records });
+    // 台账要真的落到同一个对象上，才能观察“登记 → 到期释放”这条链。
+    store.readHold = () => ({ ...hold });
+    store.writeHold = next => {
+        Object.keys(hold).forEach(key => delete hold[key]);
+        Object.assign(hold, next);
+    };
+    store._directory = () => [{ id: 'c2', name: 'db-c2' }];
+    // 另一个冷库里已经有 BVcold 的副本。
+    store.scanKeys = async () => ({ keys: ['BVcold'], stopped: null });
+
+    const result = await store._archiveOldRecords({
+        ageDays: 2, targetId: 'c1', keys: ['BVcold', 'BVnew', 'BVkeep'], retainDays: 25
+    });
+
+    assert.equal(result.archived, 3, '超过归档年龄的三条都应进入归档');
+    assert.equal(result.merged, 1, '冷库已有副本的要单独计数');
+    assert.deepEqual(writes[0].keys.sort(), ['BVcold', 'BVkeep', 'BVnew'], '冷库已有副本的也要走合并写入');
+    assert.deepEqual(deleted.map(item => item.key).sort(), ['BVcold', 'BVnew'], '超过保留期的热层副本应被删除');
+    assert.ok(hold.BVkeep, '保留期内的仍留在台账等待到期');
+    assert.ok(hold.BVkeep.expireAt > now, '保留期内的到期时刻应仍在未来');
+    assert.equal(result.released.released, 2, '释放计数应报出真实删除条数');
+});
 
 test('5 条台账同一库：只开 1 次批量写、1 次批量回读', async () => {
     const keys = ['BV1', 'BV2', 'BV3', 'BV4', 'BV5'];

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.21
+// @version      6.1.22
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,7 +27,17 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 6.1.21：立即归档完成后报出热层的真实年龄分布。
+// 6.1.22：修「归档报 0 条、热层停在原量」。
+//         - 归档候选原先排除"冷库已有副本"的记录：这类记录既不写库、也不登记待释放，
+//           而释放只遍历待释放台账，于是它们的热层副本永远删不掉，每轮归档都报 0 条。
+//           实测表现：热层 6,704 条中超过保留期的 5,094 条一直留着。
+//         - 改为照常归档：走合并写入（不覆盖冷库既有快照），回读校验通过后登记待释放，
+//           超过保留期的当轮即删热层副本。
+//         - 归档结果补 merged 计数（其中多少条冷库本来就有副本）。
+//         - released 统一返回 { released, kept }：6.1.17 起改成数字后，设置面板与自动归档
+//           仍按结构读，导致"已删除多少条"从不显示。
+//         - 完成提示合并成一个，并给出热层分布；分档改写成互斥区间加最大档合计，
+//           避免把"≤2 天 248 条"和"≤25 天 1,362 条"读成累计值。// 6.1.21：立即归档完成后报出热层的真实年龄分布。
 //         - 保留期该设多少、归档后热层实际剩多少条，此前只能靠导出备份反推，而导出是
 //           冷库与热层的合并全集，条数对不上热层。
 //         - 新增 hotAgeHistogram：只统计油猴存储这一层，按记录最近一次观看时间
