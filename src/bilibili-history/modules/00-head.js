@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.23
+// @version      6.1.24
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.24：清掉台账里“记录已不在热层”的记账条目。
+//         - 释放流程只在到期集合里遍历，未到期条目从不被遍历；热层副本早已不存在的条目
+//           因此长期留在台账，全部被算成“未到期”，看起来像台账不肯删，实际没有东西可删。
+//         - 归档前全量清扫：热层已无该记录的条目直接移除，不涉及任何数据。
+//         - 台账统计拆成“记录仍在热层”与“记录已不在热层”，完成提示同时报出两项。
 // 6.1.23：修「归档后热层仍停在原量」的最后一环——旧台账永不到期。
 //         - 6.1.17 之前的台账把 expireAt 记成“归档时刻 + 保留天数”，语义错；而重算分支只在
 //           缺 expireAt 时才进，带旧值的条目永远不满足到期条件，热层副本因此从不删除。

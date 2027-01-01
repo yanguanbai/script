@@ -60,9 +60,10 @@
                 const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
                 hotNote = `\n${ColdArchiveStore.describeHotAge(hist)}`;
             } catch (_) { /* 统计失败不影响归档结果 */ }
-            // 台账现状：还有多少条在等删除、其中本次已到期多少。到期为 0 就是真的没有可删的了。
+            // 台账现状：区分“记录还在热层、在等到期”与“记录已不在热层、只剩记账”，
+            // 后者没有东西可删，会在归档时被清掉。
             const holdNote = result.holdAfter
-                ? `\n待释放台账 ${result.holdAfter.total} 条：已到期 ${result.holdAfter.due} 条，未到期 ${result.holdAfter.pending} 条。`
+                ? `\n待释放台账 ${result.holdAfter.total} 条：记录仍在热层 ${result.holdAfter.alive} 条（已到期 ${result.holdAfter.due}，未到期 ${result.holdAfter.pending}），记录已不在热层 ${result.holdAfter.ghost} 条。`
                 : '';
             alert(`归档完成：${result.held} 条记录已写入冷库${mergedNote}，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}${holdNote}${hotNote}`);
             refreshOpenHistoryLists(true);

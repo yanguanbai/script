@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.23
+// @version      6.1.24
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.24：清掉台账里“记录已不在热层”的记账条目。
+//         - 释放流程只在到期集合里遍历，未到期条目从不被遍历；热层副本早已不存在的条目
+//           因此长期留在台账，全部被算成“未到期”，看起来像台账不肯删，实际没有东西可删。
+//         - 归档前全量清扫：热层已无该记录的条目直接移除，不涉及任何数据。
+//         - 台账统计拆成“记录仍在热层”与“记录已不在热层”，完成提示同时报出两项。
 // 6.1.23：修「归档后热层仍停在原量」的最后一环——旧台账永不到期。
 //         - 6.1.17 之前的台账把 expireAt 记成“归档时刻 + 保留天数”，语义错；而重算分支只在
 //           缺 expireAt 时才进，带旧值的条目永远不满足到期条件，热层副本因此从不删除。
@@ -5496,8 +5501,17 @@
                 migrated = true;
                 return entry.expireAt;
             };
+            const purgeGhosts = () => {
+                let purged = 0;
+                Object.keys(hold).forEach(key => {
+                    if (GM_getValue(key, null) === null) { delete hold[key]; purged++; }
+                });
+                return purged;
+            };
+            const purged = purgeGhosts();
+            // 先清扫再算到期集合：被清掉的键不能再进 due，否则后面取台账条目会拿到空值。
             const due = Object.keys(hold).filter(key => now >= expireOf(key));
-            if (migrated) this.writeHold(hold);
+            if (migrated || purged) this.writeHold(hold);
             let released = 0;
             let kept = 0;
             // 归档后立即到期的条目，热层值与归档时记录的快照一致，说明冷库副本就是这一份，
@@ -5600,17 +5614,22 @@
                 try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
             }
             this.writeHold(hold);
-            return { released, kept, due: total };
+            return { released, kept, due: total, purged };
         },
-        // 待释放台账现状：多少条在等、多少条已到期。
-        // 归档完成后一并报出来，否则“归档 0 条”看不出是没记录可归档，还是台账根本不肯到期。
+        // 待释放台账现状：把“记录还在热层”与“热层已没有这条”分开报，
+        // 否则一堆早已没有副本的记账条目会全部算成“未到期”，看着像台账不肯删。
         holdStats() {
             const hold = this.readHold();
             const now = Date.now();
             const keys = Object.keys(hold);
             let due = 0;
-            keys.forEach(key => { if (now >= Number(hold[key]?.expireAt || 0)) due += 1; });
-            return { total: keys.length, due, pending: keys.length - due };
+            let alive = 0;
+            keys.forEach(key => {
+                if (GM_getValue(key, null) === null) return;
+                alive += 1;
+                if (now >= Number(hold[key]?.expireAt || 0)) due += 1;
+            });
+            return { total: keys.length, alive, ghost: keys.length - alive, due, pending: alive - due };
         },
         // 热层年龄分布：按记录最近一次观看时间（快照最大时间戳，缺失退回 lastTs）分档计数。
         // 只统计油猴存储这一层，冷库不参与。用来回答“保留期设成 N 天时热层还剩多少条”。
@@ -6576,9 +6595,10 @@
                 const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
                 hotNote = `\n${ColdArchiveStore.describeHotAge(hist)}`;
             } catch (_) { /* 统计失败不影响归档结果 */ }
-            // 台账现状：还有多少条在等删除、其中本次已到期多少。到期为 0 就是真的没有可删的了。
+            // 台账现状：区分“记录还在热层、在等到期”与“记录已不在热层、只剩记账”，
+            // 后者没有东西可删，会在归档时被清掉。
             const holdNote = result.holdAfter
-                ? `\n待释放台账 ${result.holdAfter.total} 条：已到期 ${result.holdAfter.due} 条，未到期 ${result.holdAfter.pending} 条。`
+                ? `\n待释放台账 ${result.holdAfter.total} 条：记录仍在热层 ${result.holdAfter.alive} 条（已到期 ${result.holdAfter.due}，未到期 ${result.holdAfter.pending}），记录已不在热层 ${result.holdAfter.ghost} 条。`
                 : '';
             alert(`归档完成：${result.held} 条记录已写入冷库${mergedNote}，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}${holdNote}${hotNote}`);
             refreshOpenHistoryLists(true);

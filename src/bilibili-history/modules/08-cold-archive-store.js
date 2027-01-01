@@ -977,8 +977,17 @@
                 migrated = true;
                 return entry.expireAt;
             };
+            const purgeGhosts = () => {
+                let purged = 0;
+                Object.keys(hold).forEach(key => {
+                    if (GM_getValue(key, null) === null) { delete hold[key]; purged++; }
+                });
+                return purged;
+            };
+            const purged = purgeGhosts();
+            // 先清扫再算到期集合：被清掉的键不能再进 due，否则后面取台账条目会拿到空值。
             const due = Object.keys(hold).filter(key => now >= expireOf(key));
-            if (migrated) this.writeHold(hold);
+            if (migrated || purged) this.writeHold(hold);
             let released = 0;
             let kept = 0;
             // 归档后立即到期的条目，热层值与归档时记录的快照一致，说明冷库副本就是这一份，
@@ -1081,17 +1090,22 @@
                 try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
             }
             this.writeHold(hold);
-            return { released, kept, due: total };
+            return { released, kept, due: total, purged };
         },
-        // 待释放台账现状：多少条在等、多少条已到期。
-        // 归档完成后一并报出来，否则“归档 0 条”看不出是没记录可归档，还是台账根本不肯到期。
+        // 待释放台账现状：把“记录还在热层”与“热层已没有这条”分开报，
+        // 否则一堆早已没有副本的记账条目会全部算成“未到期”，看着像台账不肯删。
         holdStats() {
             const hold = this.readHold();
             const now = Date.now();
             const keys = Object.keys(hold);
             let due = 0;
-            keys.forEach(key => { if (now >= Number(hold[key]?.expireAt || 0)) due += 1; });
-            return { total: keys.length, due, pending: keys.length - due };
+            let alive = 0;
+            keys.forEach(key => {
+                if (GM_getValue(key, null) === null) return;
+                alive += 1;
+                if (now >= Number(hold[key]?.expireAt || 0)) due += 1;
+            });
+            return { total: keys.length, alive, ghost: keys.length - alive, due, pending: alive - due };
         },
         // 热层年龄分布：按记录最近一次观看时间（快照最大时间戳，缺失退回 lastTs）分档计数。
         // 只统计油猴存储这一层，冷库不参与。用来回答“保留期设成 N 天时热层还剩多少条”。

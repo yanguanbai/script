@@ -146,6 +146,42 @@ test('归档登记的到期时刻由最后一次观看时间起算，不从归�
     assert.equal(entry.expireAt, lastTs + 7 * DAY, '保留期从最后观看时间往回推，不从归档时刻往后推');
 });
 
+test('记录已不在热层的台账条目会被清掉，不再算作未到期', async () => {
+    const now = Date.now();
+    const records = { BValive: { title: '还在热层', lastTs: now - 3 * DAY } };
+    const holds = {
+        BValive: { at: now - 3 * DAY, refTs: now - 3 * DAY, expireAt: now + 22 * DAY, v: 2, coldId: 'c1' },
+        // 这条的热层副本早就不在了，只剩记账；它不会进到期集合，若不清就会一直算“未到期”。
+        BVghost: { at: now - 3 * DAY, refTs: now - 3 * DAY, expireAt: now + 22 * DAY, v: 2, coldId: 'c1' }
+    };
+    const { store } = loadColdStore({ holds, records });
+
+    const result = await store.releaseHeldRecords({ retainDays: 25, targetId: 'c1' });
+
+    assert.equal(result.purged, 1, '热层已经没有的条目应被清理');
+    assert.deepEqual(Object.keys(holds), ['BValive'], '台账只保留热层仍有记录的条目');
+    const stats = store.holdStats();
+    assert.equal(stats.total, 1);
+    assert.equal(stats.alive, 1);
+    assert.equal(stats.ghost, 0);
+});
+
+test('台账统计把“记录仍在热层”与“记录已不在热层”分开计数', () => {
+    const now = Date.now();
+    const records = { BV1: { title: '在热层', lastTs: now - 40 * DAY } };
+    const holds = {
+        BV1: { at: now, refTs: now - 40 * DAY, expireAt: now - 15 * DAY, v: 2, coldId: 'c1' },
+        BV2: { at: now, refTs: now - 40 * DAY, expireAt: now - 15 * DAY, v: 2, coldId: 'c1' }
+    };
+    const { store } = loadColdStore({ holds, records });
+    const stats = store.holdStats();
+    assert.equal(stats.total, 2);
+    assert.equal(stats.alive, 1, '只有记录还在热层的才计入在等释放');
+    assert.equal(stats.ghost, 1, '记录已不在热层的单列，避免全部算成未到期');
+    assert.equal(stats.due, 1);
+    assert.equal(stats.pending, 0);
+});
+
 test('旧台账带着按归档时刻算的到期时刻，也要按观看时间重算并释放', async () => {
     const now = Date.now();
     const lastTs = now - 60 * DAY;
