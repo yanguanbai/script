@@ -665,6 +665,25 @@
             return parts;
         },
 
+        // 列表整体顺序：count 按观看次数（默认），time 按最近一次观看时间。
+        // 存在油猴存储里，历史页与播放页两个面板共用同一设置。
+        listSortMode() {
+            try {
+                return GM_getValue(LIST_SORT_MODE_KEY, 'count') === 'time' ? 'time' : 'count';
+            } catch (_) { return 'count'; }
+        },
+        setListSortMode(mode) {
+            try { GM_setValue(LIST_SORT_MODE_KEY, mode === 'time' ? 'time' : 'count'); } catch (_) { /* 存不上只在本次生效 */ }
+        },
+        listSortLabel() {
+            return this.listSortMode() === 'time' ? '按时间排序' : '按次数排序';
+        },
+        listSortTitle() {
+            return this.listSortMode() === 'time'
+                ? '当前按最近一次观看时间排序，点击改为按观看次数'
+                : '当前按观看次数排序，点击改为按最近一次观看时间';
+        },
+
         // 快照行的判定器。没有关键词时完全跳过 _buildHaystack（那是逐条最贵的一步）。
         _buildSnapMatcher(query, index) {
             const parts = this._splitConditions(query);
@@ -748,7 +767,7 @@
         // 全部记录流：普通视频若有多个已记录分 P，则在显示层归为一个可展开主项；
         // 原始记录和索引仍按每个 P 独立保存，展开项继续使用各自的 key、次数与快照。
         _recordStream(index, matcher, exportedMap, nowTs) {
-            const keys = index.sortedKeys;
+            const keys = HistoryViewIndex.keysByOrder(this.listSortMode());
             const itemsByKey = index.itemsByKey;
             const groups = new Map();
             const collectionByBv = new Map();

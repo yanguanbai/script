@@ -272,6 +272,7 @@
                 <div class="bvh-search-row">
                     <input id="bvh-history-search" placeholder="搜索标题、作者、BV号或条件…" aria-label="搜索本地观看历史">
                     <button class="bvh-search-help-btn" type="button" aria-label="查看搜索规则" aria-expanded="false">!</button>
+                    <button id="bvh-history-sort" type="button" aria-label="切换列表排序方式" style="flex:0 0 auto;font-size:12px;padding:2px 8px;cursor:pointer;">按次数排序</button>
                         <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集都可搜；空格分隔的关键词需全部命中。</p></section><section class="bvh-search-help-section"><strong>标签与分区</strong><p>标签 汽车 —— 标签含该词即命中，多个词任一命中；分区 183 —— 分区编号相等即命中，未补全分区的记录不命中。均用空格，不写冒号。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数 3、次数 大于 3、总观看 至少 10、进度 大于 50。比较词可写 大于/小于/至少/至多/等于/不等于，也可写 &gt;、&lt;、&gt;=、&lt;=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间 2024-05，可连写多个（时间 2024 2025）；快照 45%、快照 已看完。无法识别的写法按普通关键词处理。</p></section></div>
                 </div>
                 <ul id="bvh-history-list"></ul>
@@ -302,6 +303,19 @@
                 requestAnimationFrame(() => autoPositionPlaybackPanel(historyPanel, document.getElementById('bvh-status-float')));
             }, 120);
             playbackSearch.addEventListener('input', renderPlaybackSearch);
+            // 列表顺序切换：按观看次数（默认）或按最近一次观看时间，两个面板共用同一设置。
+            const playbackSortButton = historyPanel.querySelector('#bvh-history-sort');
+            const syncPlaybackSortButton = () => {
+                playbackSortButton.textContent = HistoryListRenderer.listSortLabel();
+                playbackSortButton.title = HistoryListRenderer.listSortTitle();
+            };
+            syncPlaybackSortButton();
+            playbackSortButton.addEventListener('click', () => {
+                HistoryListRenderer.setListSortMode(HistoryListRenderer.listSortMode() === 'time' ? 'count' : 'time');
+                syncPlaybackSortButton();
+                const list = document.getElementById('bvh-history-list');
+                if (list) HistoryListRenderer.renderInto(list, playbackSearch.value, 'playback', { preserveScrollTop: 0 });
+            });
             historyPanel.querySelector('.bvh-search-help-btn').addEventListener('click', e => {
                 const button = e.currentTarget;
                 const help = playbackSearchHelp;

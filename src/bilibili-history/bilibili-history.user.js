@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.19
+// @version      6.1.20
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,15 +27,16 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
-// 6.1.19：列表面板改按最近一次观看时间排序。
-//         - 原排序主键是观看次数，时间只是并列时的次级键：看过 5 次的老记录会排在
-//           只看过 1 次的新记录前面，翻页时日期来回跳，看起来像乱序。
-//         - 主键改为最近一次观看时间降序，观看次数降为并列时的次级键。
-//         - 最近时间取该记录所有快照中的最大时间戳，没有快照才退回 lastTs：
-//           历史同步与导入带来的记录 lastTs 常为 0 或与快照不一致，单看它会把 11 月
-//           看过的记录算成最旧。
-//         - 排序用时间回填到条目 lastTs，列表显示与排序依据保持一致。
-//         - 索引版本升到 15，已持久化的旧顺序在下次打开时重建一次。
+// 6.1.20：列表顺序改为可切换，默认仍是按观看次数。
+//         - 6.1.19 把默认顺序改成了按最近观看时间，这里撤回：按次数是原设计，保留为默认。
+//         - 历史页与播放页面板各加一个排序按钮，点击在「按次数排序」与「按时间排序」之间切换，
+//           选择存在 bvh_list_sort_mode_v1，两个面板共用。
+//         - 按时间排序取该记录所有快照中的最大时间戳，没有快照才退回 lastTs；该结果在渲染
+//           时计算，不写入索引，索引里仍按观看次数保存。
+//         - 索引版本升到 16，已持久化的旧索引在下次打开时重建一次。
+//         - 新增 tests/list-order.test.cjs（6 项）覆盖两种顺序与版本约束。
+// 6.1.19：曾把列表默认顺序改为按最近观看时间降序（取快照最大时间戳，无快照退回 lastTs），
+//         并把索引升到 15。该默认变更已由 6.1.20 撤回，改为可切换；时间口径沿用。
 // 6.1.18：没有时间戳的记录纳入归档，不再永久占住热层。
 //         - 归档候选原先要求 maxTs > 0。历史同步与导入带来的记录没有 lastTs、也没有快照，
 //           既进不了归档也到不了清理，只能一直留在热层。
@@ -614,6 +615,8 @@
     const RECORD_CHANGE_SIGNAL_KEY = 'bvh_internal_record_change_signal_v1';
 
     const HISTORY_VIEW_INDEX_KEY = 'bvh_history_view_index_v1';
+    // 列表顺序：count 按观看次数（默认），time 按最近一次观看时间。由面板上的按钮切换。
+    const LIST_SORT_MODE_KEY = 'bvh_list_sort_mode_v1';
     // 索引实测体积：统计已用空间时直接取这个值，避免为了量索引去反序列化那个几 MB 的巨键。
     const STORAGE_INDEX_BYTES_KEY = 'bvh_storage_index_bytes_v1';
     // 容量提醒节流：同一提醒两天内只弹一次，避免播放中每次进度存档都弹窗。
@@ -624,9 +627,8 @@
     const RECENT_SNAPSHOT_CACHE_KEY = 'bvh_recent_snapshot_cache_v1';
     // 最近快照按来源配额选取：同一观看的跨来源快照按时间窗口去重，再按全局观看时间排序展示。
     // 取数分两轮：面板 N 个名额里 player 至少占 ceil(N * quota)；source 缺失或非法的快照按 official 处理。
-    // 15：列表排序改为按最近一次观看时间（快照最大时间戳）降序，旧索引顺序不再适用，
-    // 升版本号让已持久化的索引重建一次。
-    const HISTORY_VIEW_INDEX_VERSION = 15;
+    // 16：索引固定按观看次数保存，按时间排序改为渲染时计算，旧索引重建一次。
+    const HISTORY_VIEW_INDEX_VERSION = 16;
 
     const EXPIRE_SETTINGS_KEY = 'bvh_expire_settings_v1';
     // 确认无封面的记录：键 → 首次确认时间戳。属于可丢弃的缓存，
@@ -2972,25 +2974,15 @@
             return picked.slice(0, maxCount);
         },
 
-        // 重建列表顺序与最近快照列表，并按需安排索引保存。
+        // 重建观看次数排序和最近快照列表，并按需安排索引保存。
         // hotHint：后台分批构建已经增量攒好的热池，直接沿用即可。
         _rebuild(itemsByKey, shouldSave = true, hotHint = null) {
             const items = Object.values(itemsByKey);
-            // 列表按“最近一次观看时间”降序。最近时间取该记录所有快照中的最大时间戳，
-            // 只有没有快照时才退回 lastTs：历史同步与导入带来的记录，lastTs 常为 0 或与
-            // 快照不一致，单看 lastTs 会把 11 月看过的记录排到 12 月的记录前面。
-            // 观看次数只在与时间并列时作次级键，不再作为主排序。
-            items.forEach(item => {
-                let latest = Number(item.lastTs) || 0;
-                (Array.isArray(item.snapshots) ? item.snapshots : []).forEach(snapshot => {
-                    const ts = Number(snapshot && snapshot.ts) || 0;
-                    if (ts > latest) latest = ts;
-                });
-                if (latest > (Number(item.lastTs) || 0)) item.lastTs = latest;
-            });
+            // 索引固定按观看次数降序保存，它是列表的默认顺序；按最近观看时间排序的
+            // 结果不落盘，由 keysByOrder('time') 在渲染时计算，避免索引多存一份键表。
             items.sort((a, b) => {
-                const byTime = (Number(b.lastTs) || 0) - (Number(a.lastTs) || 0);
-                return byTime || Number(b.watchCount || 0) - Number(a.watchCount || 0);
+                const countDiff = Number(b.watchCount || 0) - Number(a.watchCount || 0);
+                return countDiff || Number(b.lastTs || 0) - Number(a.lastTs || 0);
             });
 
             const latestSnapshots = this._collectLatestSnapshots(itemsByKey, CONFIG.RECENT_SNAPSHOT_COUNT);
@@ -3028,6 +3020,38 @@
             window.dispatchEvent(new CustomEvent('bvh-history-index-updated'));
             if (shouldSave) this._scheduleSave();
             return this._index;
+        },
+
+        // ── 列表顺序 ──
+        // 两种顺序：'count' 按观看次数降序（索引里持久化的 sortedKeys，默认）；
+        // 'time' 按最近一次观看时间降序，渲染时按需计算，不落盘。
+        // 最近时间取该记录所有快照中的最大时间戳，没有快照才退回 lastTs：
+        // 历史同步与导入带来的记录 lastTs 常为 0 或与快照不一致，单看它会算成最旧。
+        latestTsOf(item) {
+            if (!item) return 0;
+            let latest = Number(item.lastTs) || 0;
+            (Array.isArray(item.snapshots) ? item.snapshots : []).forEach(snapshot => {
+                const ts = Number(snapshot && snapshot.ts) || 0;
+                if (ts > latest) latest = ts;
+            });
+            return latest;
+        },
+        keysByOrder(order) {
+            const index = this._index;
+            if (!index) return [];
+            const itemsByKey = index.itemsByKey || {};
+            const base = Array.isArray(index.sortedKeys) && index.sortedKeys.length
+                ? index.sortedKeys
+                : Object.keys(itemsByKey);
+            if (order !== 'time') return base;
+            const latest = new Map();
+            base.forEach(key => latest.set(key, this.latestTsOf(itemsByKey[key])));
+            return base.slice().sort((a, b) => {
+                const byTime = (latest.get(b) || 0) - (latest.get(a) || 0);
+                if (byTime) return byTime;
+                return (Number(itemsByKey[b] && itemsByKey[b].watchCount) || 0)
+                    - (Number(itemsByKey[a] && itemsByKey[a].watchCount) || 0);
+            });
         },
 
         // ── 平台元数据索引（6.1.4）──
@@ -9402,6 +9426,25 @@
             return parts;
         },
 
+        // 列表整体顺序：count 按观看次数（默认），time 按最近一次观看时间。
+        // 存在油猴存储里，历史页与播放页两个面板共用同一设置。
+        listSortMode() {
+            try {
+                return GM_getValue(LIST_SORT_MODE_KEY, 'count') === 'time' ? 'time' : 'count';
+            } catch (_) { return 'count'; }
+        },
+        setListSortMode(mode) {
+            try { GM_setValue(LIST_SORT_MODE_KEY, mode === 'time' ? 'time' : 'count'); } catch (_) { /* 存不上只在本次生效 */ }
+        },
+        listSortLabel() {
+            return this.listSortMode() === 'time' ? '按时间排序' : '按次数排序';
+        },
+        listSortTitle() {
+            return this.listSortMode() === 'time'
+                ? '当前按最近一次观看时间排序，点击改为按观看次数'
+                : '当前按观看次数排序，点击改为按最近一次观看时间';
+        },
+
         // 快照行的判定器。没有关键词时完全跳过 _buildHaystack（那是逐条最贵的一步）。
         _buildSnapMatcher(query, index) {
             const parts = this._splitConditions(query);
@@ -9485,7 +9528,7 @@
         // 全部记录流：普通视频若有多个已记录分 P，则在显示层归为一个可展开主项；
         // 原始记录和索引仍按每个 P 独立保存，展开项继续使用各自的 key、次数与快照。
         _recordStream(index, matcher, exportedMap, nowTs) {
-            const keys = index.sortedKeys;
+            const keys = HistoryViewIndex.keysByOrder(this.listSortMode());
             const itemsByKey = index.itemsByKey;
             const groups = new Map();
             const collectionByBv = new Map();
@@ -15604,6 +15647,7 @@
                 <div class="bvh-search-row">
                     <input id="bvh-history-search" placeholder="搜索标题、作者、BV号或条件…" aria-label="搜索本地观看历史">
                     <button class="bvh-search-help-btn" type="button" aria-label="查看搜索规则" aria-expanded="false">!</button>
+                    <button id="bvh-history-sort" type="button" aria-label="切换列表排序方式" style="flex:0 0 auto;font-size:12px;padding:2px 8px;cursor:pointer;">按次数排序</button>
                         <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集都可搜；空格分隔的关键词需全部命中。</p></section><section class="bvh-search-help-section"><strong>标签与分区</strong><p>标签 汽车 —— 标签含该词即命中，多个词任一命中；分区 183 —— 分区编号相等即命中，未补全分区的记录不命中。均用空格，不写冒号。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数 3、次数 大于 3、总观看 至少 10、进度 大于 50。比较词可写 大于/小于/至少/至多/等于/不等于，也可写 &gt;、&lt;、&gt;=、&lt;=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间 2024-05，可连写多个（时间 2024 2025）；快照 45%、快照 已看完。无法识别的写法按普通关键词处理。</p></section></div>
                 </div>
                 <ul id="bvh-history-list"></ul>
@@ -15634,6 +15678,19 @@
                 requestAnimationFrame(() => autoPositionPlaybackPanel(historyPanel, document.getElementById('bvh-status-float')));
             }, 120);
             playbackSearch.addEventListener('input', renderPlaybackSearch);
+            // 列表顺序切换：按观看次数（默认）或按最近一次观看时间，两个面板共用同一设置。
+            const playbackSortButton = historyPanel.querySelector('#bvh-history-sort');
+            const syncPlaybackSortButton = () => {
+                playbackSortButton.textContent = HistoryListRenderer.listSortLabel();
+                playbackSortButton.title = HistoryListRenderer.listSortTitle();
+            };
+            syncPlaybackSortButton();
+            playbackSortButton.addEventListener('click', () => {
+                HistoryListRenderer.setListSortMode(HistoryListRenderer.listSortMode() === 'time' ? 'count' : 'time');
+                syncPlaybackSortButton();
+                const list = document.getElementById('bvh-history-list');
+                if (list) HistoryListRenderer.renderInto(list, playbackSearch.value, 'playback', { preserveScrollTop: 0 });
+            });
             historyPanel.querySelector('.bvh-search-help-btn').addEventListener('click', e => {
                 const button = e.currentTarget;
                 const help = playbackSearchHelp;
@@ -15858,6 +15915,7 @@
                         <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集都可搜；空格分隔的关键词需全部命中。</p></section><section class="bvh-search-help-section"><strong>标签与分区</strong><p>标签 汽车 —— 标签含该词即命中，多个词任一命中；分区 183 —— 分区编号相等即命中，未补全分区的记录不命中。均用空格，不写冒号。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数 3、次数 大于 3、总观看 至少 10、进度 大于 50。比较词可写 大于/小于/至少/至多/等于/不等于，也可写 &gt;、&lt;、&gt;=、&lt;=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间 2024-05，可连写多个（时间 2024 2025）；快照 45%、快照 已看完。无法识别的写法按普通关键词处理。</p></section></div>
                     </div>
                     <div class="bvh-hp-actions">
+                        <button id="hp-sort" title="">按次数排序</button>
                         <button id="hp-refresh" title="重新读取本地记录并刷新列表">刷新</button>
                         <button id="hp-sync">同步官方历史</button>
                         <button id="hp-settings" title="调整观看去重和记录管理参数">设置</button>
@@ -15945,6 +16003,21 @@
             // “清理已备份过期记录”和“清空全部”只在设置页保留：它们不可恢复，
             // 而历史页面板是随手打开就能点的入口，容易误触，因此这里不再放按钮。
             document.getElementById('hp-sync').onclick = guardWhileCoverFilling(() => OfficialHistorySync.sync(false));
+
+            // 列表顺序切换：按观看次数（默认）或按最近一次观看时间。顺序整体变化，
+            // 重画后回到顶部，避免按旧位置停在中间看不出变化。
+            const sortButton = document.getElementById('hp-sort');
+            const syncSortButton = () => {
+                sortButton.textContent = HistoryListRenderer.listSortLabel();
+                sortButton.title = HistoryListRenderer.listSortTitle();
+            };
+            syncSortButton();
+            sortButton.onclick = () => {
+                HistoryListRenderer.setListSortMode(HistoryListRenderer.listSortMode() === 'time' ? 'count' : 'time');
+                syncSortButton();
+                const list = document.getElementById('bvh-hp-list');
+                if (list) HistoryListRenderer.renderInto(list, document.getElementById('bvh-hp-search')?.value || '', 'history-page', { preserveScrollTop: 0 });
+            };
 
             const renderHistoryPageSearch = debounce(value => {
                 HistoryListRenderer.renderInto(document.getElementById('bvh-hp-list'), value, 'history-page');

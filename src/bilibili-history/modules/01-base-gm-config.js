@@ -59,6 +59,8 @@
     const RECORD_CHANGE_SIGNAL_KEY = 'bvh_internal_record_change_signal_v1';
 
     const HISTORY_VIEW_INDEX_KEY = 'bvh_history_view_index_v1';
+    // 列表顺序：count 按观看次数（默认），time 按最近一次观看时间。由面板上的按钮切换。
+    const LIST_SORT_MODE_KEY = 'bvh_list_sort_mode_v1';
     // 索引实测体积：统计已用空间时直接取这个值，避免为了量索引去反序列化那个几 MB 的巨键。
     const STORAGE_INDEX_BYTES_KEY = 'bvh_storage_index_bytes_v1';
     // 容量提醒节流：同一提醒两天内只弹一次，避免播放中每次进度存档都弹窗。
@@ -69,9 +71,8 @@
     const RECENT_SNAPSHOT_CACHE_KEY = 'bvh_recent_snapshot_cache_v1';
     // 最近快照按来源配额选取：同一观看的跨来源快照按时间窗口去重，再按全局观看时间排序展示。
     // 取数分两轮：面板 N 个名额里 player 至少占 ceil(N * quota)；source 缺失或非法的快照按 official 处理。
-    // 15：列表排序改为按最近一次观看时间（快照最大时间戳）降序，旧索引顺序不再适用，
-    // 升版本号让已持久化的索引重建一次。
-    const HISTORY_VIEW_INDEX_VERSION = 15;
+    // 16：索引固定按观看次数保存，按时间排序改为渲染时计算，旧索引重建一次。
+    const HISTORY_VIEW_INDEX_VERSION = 16;
 
     const EXPIRE_SETTINGS_KEY = 'bvh_expire_settings_v1';
     // 确认无封面的记录：键 → 首次确认时间戳。属于可丢弃的缓存，

@@ -30,6 +30,7 @@
                         <div class="bvh-search-help" hidden><div class="bvh-search-help-head"><span>搜索规则</span><button type="button" aria-label="关闭搜索说明">×</button></div><section class="bvh-search-help-section"><strong>关键词</strong><p>标题、作者、BV号、标签、分集都可搜；空格分隔的关键词需全部命中。</p></section><section class="bvh-search-help-section"><strong>标签与分区</strong><p>标签 汽车 —— 标签含该词即命中，多个词任一命中；分区 183 —— 分区编号相等即命中，未补全分区的记录不命中。均用空格，不写冒号。</p></section><section class="bvh-search-help-section"><strong>次数与进度</strong><p>次数 3、次数 大于 3、总观看 至少 10、进度 大于 50。比较词可写 大于/小于/至少/至多/等于/不等于，也可写 &gt;、&lt;、&gt;=、&lt;=。</p></section><section class="bvh-search-help-section"><strong>时间与快照</strong><p>时间 2024-05，可连写多个（时间 2024 2025）；快照 45%、快照 已看完。无法识别的写法按普通关键词处理。</p></section></div>
                     </div>
                     <div class="bvh-hp-actions">
+                        <button id="hp-sort" title="">按次数排序</button>
                         <button id="hp-refresh" title="重新读取本地记录并刷新列表">刷新</button>
                         <button id="hp-sync">同步官方历史</button>
                         <button id="hp-settings" title="调整观看去重和记录管理参数">设置</button>
@@ -117,6 +118,21 @@
             // “清理已备份过期记录”和“清空全部”只在设置页保留：它们不可恢复，
             // 而历史页面板是随手打开就能点的入口，容易误触，因此这里不再放按钮。
             document.getElementById('hp-sync').onclick = guardWhileCoverFilling(() => OfficialHistorySync.sync(false));
+
+            // 列表顺序切换：按观看次数（默认）或按最近一次观看时间。顺序整体变化，
+            // 重画后回到顶部，避免按旧位置停在中间看不出变化。
+            const sortButton = document.getElementById('hp-sort');
+            const syncSortButton = () => {
+                sortButton.textContent = HistoryListRenderer.listSortLabel();
+                sortButton.title = HistoryListRenderer.listSortTitle();
+            };
+            syncSortButton();
+            sortButton.onclick = () => {
+                HistoryListRenderer.setListSortMode(HistoryListRenderer.listSortMode() === 'time' ? 'count' : 'time');
+                syncSortButton();
+                const list = document.getElementById('bvh-hp-list');
+                if (list) HistoryListRenderer.renderInto(list, document.getElementById('bvh-hp-search')?.value || '', 'history-page', { preserveScrollTop: 0 });
+            };
 
             const renderHistoryPageSearch = debounce(value => {
                 HistoryListRenderer.renderInto(document.getElementById('bvh-hp-list'), value, 'history-page');
