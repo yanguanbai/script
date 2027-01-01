@@ -795,6 +795,10 @@ async function verifyColdDatabaseManagement() {
   // 保留期结束后重新归档一次再删热层：宽限期内新增的观看必须先进冷库。
   records.set(archiveKey, { title: '保留期里又看了一次', watchCount: 3, lastTs: 1700005000000, lastProgress: '60%',
     snapshots: [{ ts: 1700005000000, pos: 60, progress: '60%', source: 'player' }] });
+  // 到期时刻在归档时已定死，改设置不影响它；这里直接把台账到期时刻拨到过去来模拟保留期结束。
+  const holdPatch = ColdArchiveStore.readHold();
+  holdPatch[archiveKey].expireAt = Date.now() - 1;
+  ColdArchiveStore.writeHold(holdPatch);
   const released = await ColdArchiveStore.releaseHeldRecords({ retainDays: 0, targetId: discovered.id });
   assert.ok(released.released >= 1, '到期后热层副本被删除');
   assert.equal(records.has(archiveKey), false, 'the hot source is removed once the hold window ends');

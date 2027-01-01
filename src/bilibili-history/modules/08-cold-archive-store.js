@@ -919,7 +919,13 @@
             for (const [key, entry] of Object.entries(raw)) {
                 const at = Number(entry?.at);
                 if (!RecordKey.isRecordKey(key) || !Number.isFinite(at) || at <= 0) continue;
-                hold[key] = { at, coldId: typeof entry.coldId === 'string' ? entry.coldId : '' };
+                const expireAt = Number(entry?.expireAt);
+                hold[key] = {
+                    at,
+                    // 到期时刻在归档当时定死；为 0 的是旧台账，由 releaseHeldRecords 折算一次后回写。
+                    expireAt: Number.isFinite(expireAt) && expireAt > 0 ? expireAt : 0,
+                    coldId: typeof entry.coldId === 'string' ? entry.coldId : ''
+                };
             }
             return hold;
         },
@@ -939,7 +945,20 @@
             const fallbackMeta = this.getMeta(targetId || CONFIG.COLD_ARCHIVE_TARGET_ID);
             const hold = this.readHold();
             const now = Date.now();
-            const due = Object.keys(hold).filter(key => now - hold[key].at >= days * 86400000);
+            const windowMs = days * 86400000;
+            // 到期判据只看台账里定死的 expireAt。旧台账没有这一项，按归档时长折算一次并回写，
+            // 此后固定：调整保留天数不会让已排队记录提前到期，也不会让它们永远不到期。
+            let migrated = false;
+            const expireOf = key => {
+                const entry = hold[key];
+                if (!entry.expireAt) {
+                    entry.expireAt = entry.at + windowMs;
+                    migrated = true;
+                }
+                return entry.expireAt;
+            };
+            const due = Object.keys(hold).filter(key => now >= expireOf(key));
+            if (migrated) this.writeHold(hold);
             let released = 0;
             let kept = 0;
             // 先按“当初归档进的那个库”分组；库没了退回默认目标库，两边都没有就计数保留。
@@ -1066,9 +1085,11 @@
             // 写入期间若热层有新观看，不能删除这些比冷库副本更新的记录。
             // 5.13.0 起热层不再即时删除：先登记“已归档、待延迟删除”，到期后再核验一次再删。
             const now = Date.now();
+            // 到期时刻按本次归档时的保留天数直接算成绝对时间，写进台账后不再随设置变动。
+            const expireAt = now + Math.max(0, Number(retainDays) || 0) * 86400000;
             let held = 0;
             candidates.forEach(record => {
-                hold[record.key] = { at: now, coldId: id };
+                hold[record.key] = { at: now, expireAt, coldId: id };
                 held++;
             });
             this.writeHold(hold);

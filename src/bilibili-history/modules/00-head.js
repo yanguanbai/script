@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.14
+// @version      6.1.15
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.15：台账改记绝对到期时刻。
+//         - 原判定为“当前时间减归档时刻是否超过保留天数”，保留天数取的是设置里的当前值，
+//           调整滑条会连带改写已排队记录：改小则立刻全到期，改大则一直不到期。
+//         - 归档时即写入 expireAt = 归档时刻 + 保留天数，之后只与当前时间比较，不再读设置。
+//         - 旧台账缺 expireAt，首次释放时按当时的保留天数折算一次并回写，此后固定。
+//         - 新增 tests/cold-hold-expire.test.cjs（4 项）覆盖到期不受设置影响与旧台账迁移。
 // 6.1.14：修正持久化索引的落盘与复用判定。
 //         - 构建中的索引不再被写入存储。半成品只有部分记录，一旦落盘，下次读取结构校验
 //           仍然通过，会被当作全集复用，表现为记录少了一部分。
