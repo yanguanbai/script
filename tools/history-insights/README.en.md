@@ -25,7 +25,7 @@ The installed shortcut launches the local server first (silently, in the backgro
 3. Open the local address printed by the server (default: `http://127.0.0.1:4173`).
 4. Select a viewing-history JSON backup or CSV export. The page analyzes all time after import; adjust the date range as needed.
 
-You can also drop a file onto the import area. Date controls include **All**, **Last 30 days**, **Last 7 days**, and custom start/end dates. The page ships two independent design languages (paper / observatory); see the sample gallery at [docs/展示.md](docs/展示.md).
+You can also drop a file onto the import area. Date controls include **All**, **Last 30 days**, **Last 7 days**, and custom start/end dates. The page ships two independent design languages (paper / space); see the sample gallery at [docs/展示.md](docs/展示.md).
 
 **Choosing where backups live**: *choose backup folder* opens the ordinary Windows folder dialog - address bar, paste a path - and starts in the folder holding your current backup. The picked path is saved to `%APPDATA%\HistoryInsights\config.json` and takes priority over the default locations, so no backup needs to sit in a fixed drive and no path lives in the code.
 
@@ -63,7 +63,7 @@ Version 2.1 adds two levels of platform facts ahead of the text score. The order
 
 ## Layout and compatibility
 
-The page ships two separate design languages rather than one palette with the glow removed: **space** is black + aurora glow + glass panels + neon accents, while **paper** is ivory paper + ink hairlines + serif headings + square cards + low-saturation pine, ink-blue and wisteria, with buttons, milestone icons, keyword bubbles and donut colours retuned for print. `<html data-theme>` holds the user's choice and `<html data-palette>` holds the palette actually in effect (`space` / `paper`), resolved from `prefers-color-scheme` in system mode.
+The page ships two separate design languages rather than one palette with the glow removed: **space** is black + aurora glow + glass panels + neon accents, while **paper** is a frosted-glass scheme: cool-white base, 78% white glass cards with blur and soft diffuse shadows, the same accent hues as dark recalibrated for a white ground, with KPI figures, buttons, keyword bubbles and donut colours all following that one palette. `<html data-theme>` holds the user's choice and `<html data-palette>` holds the palette actually in effect (`space` / `paper`), resolved from `prefers-color-scheme` in system mode.
 
 The page uses a 12-column grid: trend and heatmap each take a full row, radar / donut / nebula are 4:4:4, creators and records are 5:7, two columns below 1024px, a single column below 860px, and tighter type below 560px. Charts listen to both window and container size, so resizing or zooming does not clip content.
 

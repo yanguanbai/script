@@ -27,7 +27,7 @@ No userscript manager yet? Install [Tampermonkey](https://www.tampermonkey.net/)
 
 Easiest start: double-click `看我的观看历史.cmd` in the repository root. It launches the local server, finds the newest `bvh_history_backup_*.json` in Downloads / Desktop / Documents / the Bilibili backup folder, and opens the report with that file already loaded. Manually, run `node tools/history-insights/server.mjs` and click the `读最新备份` button or pick a file yourself.
 
-Two independent designs: a paper-like light theme (flat rules, no cards) and an observatory dark theme (glass panels, neon ramps). Export-to-image and print-to-PDF are rendered by a separate clean browser process, so no extension overlays leak in and a dark theme exports as dark. Sample gallery: [docs/展示.md](tools/history-insights/docs/展示.md).
+Two independent designs: a frosted-glass light theme (cool-white base, glass cards, soft aurora) and an observatory dark theme (glass panels, neon ramps). Export-to-image and print-to-PDF are rendered by a separate clean browser process, so no extension overlays leak in and a dark theme exports as dark. Sample gallery: [docs/展示.md](tools/history-insights/docs/展示.md).
 
 ## Install
 

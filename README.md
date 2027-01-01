@@ -37,11 +37,11 @@ English version: [README.en.md](README.en.md)
 
 升级：新版 Setup 双击覆盖旧版就行——它会先停掉还在跑的服务、整个重建程序目录（旧文件不会残留），版本号写进 `version.txt`；你自己指定的备份目录保持不变。
 
-两套独立设计：亮色是纸本（米白纸面、细墨线分节、宋体标题），暗色是观测台（玻璃面板、霓虹光阶）；「导出长图」与「打印 / PDF」由本地服务另起干净的浏览器渲染，不带浏览器插件挂件，暗色主题导出仍是暗色。效果样张：[docs/展示.md](tools/history-insights/docs/展示.md)。
+两套独立设计：亮色是现代毛玻璃（冷白底、磨砂白玻璃卡片、柔和极光、弥散阴影），暗色是观测台（黑底、玻璃面板、霓虹光阶）；「导出长图」与「打印 / PDF」由本地服务另起干净的浏览器渲染，不带浏览器插件挂件，暗色主题导出仍是暗色。效果样张：[docs/展示.md](tools/history-insights/docs/展示.md)。
 
-| 纸本（亮色） | 观测台（暗色） |
+| 毛玻璃（亮色） | 观测台（暗色） |
 |---|---|
-| ![纸本](tools/history-insights/docs/screen-paper.png) | ![观测台](tools/history-insights/docs/screen-dark.png) |
+| ![毛玻璃](tools/history-insights/docs/screen-paper.png) | ![观测台](tools/history-insights/docs/screen-dark.png) |
 
 备份放在哪由你决定：页面里的「指定备份文件夹」会弹系统选择框，选完记进 `%APPDATA%\HistoryInsights\config.json`，以后只认这个目录。仓库里不含任何真实备份——上面的样张和 PDF 都是用 `tests/make-demo-backup.mjs` 生成的合成数据渲染的。
 
