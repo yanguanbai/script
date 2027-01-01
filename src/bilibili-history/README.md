@@ -694,7 +694,7 @@ A：同步按增量合并规则处理已有记录，并保留已有快照。发�
 
 脚本导出的 JSON 备份本身就是一份完整史料：每条记录带观看次数、最后一次进度和最多 5 条快照时间戳。仓库里的 [History Insights](../../tools/history-insights/README.md) 会把这些数据在**本机**解析成一份可交互的观看报告，不需要登录、不上传任何文件。
 
-打开方式有两种：不想碰命令行的，装 `tools/history-insights/release/dist/HistoryInsights-Setup.exe`（双击安装，桌面会出现「观看报告」图标，自带便携 Node）；想直接用仓库的，双击仓库根目录的 `看我的观看历史.cmd`，它会自己启动服务、自动找到最新的脚本备份并打开报告。想手动控制就在仓库根目录运行 `node tools/history-insights/server.mjs`，打开地址后点「读最新备份」或自己挑文件。
+打开方式有两种：不想碰命令行的，从 [Releases](https://github.com/yanguanbai/script/releases/latest) 下载 `HistoryInsights-Setup.exe`（双击安装，桌面会出现「观看报告」图标，自带便携 Node）；想直接用仓库的，双击仓库根目录的 `看我的观看历史.cmd`，它会自己启动服务、自动找到最新的脚本备份并打开报告。想手动控制就在仓库根目录运行 `node tools/history-insights/server.mjs`，打开地址后点「读最新备份」或自己挑文件。
 
 它能回答的问题：
 

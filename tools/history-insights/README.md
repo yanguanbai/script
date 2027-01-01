@@ -50,7 +50,7 @@ History Insights 是一个本地运行的观看历史分析页面。它把导出
 
 两种装法都不需要 `npm install`（依赖已经放进 `vendor/`）。
 
-**发行与更新（维护者用）**：安装包不在仓库里，而是挂在 GitHub Releases 上，`release/dist/` 已在 `.gitignore` 里。发新版本三步：
+**发行与更新（维护者用）**：安装包不在仓库里，而是挂在 GitHub Releases 上。发新版本三步：
 
 1. 在仓库根目录执行 `pwsh -File tools/history-insights/release/build.ps1`，产物落到 `release/dist/`：`HistoryInsights-Setup.exe`（自解压安装包，约 36 MB）和 `HistoryInsights-<版本>-portable.zip`（解压即用，不写注册表）。
 2. 提交代码并打标签：`git tag -a v1.0.0 -m "History Insights 1.0.0"` → `git push origin main --tags`。
@@ -58,7 +58,7 @@ History Insights 是一个本地运行的观看历史分析页面。它把导出
 
 导入：点「选文件」（按钮带「多选」标记）可以一次选好几份备份；想分批来就再点一次，新文件会**追加**进去，同名同大小的不重复读，记录级的重复也会自动合并——两次导出里都有的视频只算一条，快照取并集。也可以直接把多个文件拖进面板。导入之后可以选“全部、近 30 天、近 7 天”，或者自己指定开始/结束日期。页面有两套独立设计：亮色是现代毛玻璃（冷白底、磨砂白玻璃卡片、柔和极光、弥散阴影），暗色是观测台（黑底、玻璃面板与霓虹光阶），样张见 [docs/展示.md](docs/展示.md)。
 
-**仓库里不含任何真实记录**：`docs/` 下的截图和 PDF 都是用 `node tests/make-demo-backup.mjs` 生成的合成数据渲染的，`tests/fixtures/*.json` 已在 `.gitignore` 里，不会被提交。
+**仓库里不含任何真实记录**：`docs/` 下的截图和 PDF 都是用 `node tests/make-demo-backup.mjs` 生成的合成数据渲染的。
 
 「导出长图」和「打印 / PDF」都不在当前页面里重排：前端把原始数据发给本地服务，服务端另起一台干净的 Chrome（临时配置目录、不加载任何扩展）渲染后回传 PNG 或 PDF。所以页面不会抖，输出里不会带浏览器插件挂件，暗色主题导出的 PDF 也仍是暗色。
 
@@ -118,7 +118,7 @@ JSON/CSV 文件由本机 Web Worker 读取和分析，不会发到服务端。�
 - `worker.js`：读取文件、后台运行归一化和统计。
 - `analytics.mjs`：字段兼容、去重、分词、关键词与统计口径。
 - `content-domains.mjs`：六个内容域的词表与归类打分函数。
-- `meta-source.mjs`：平台标签与分区元数据的来源合并，`/tag-cache`、`/region-cache` 与单文件版内嵌共用这一处实现。查找顺序为仓库旧位置 → 仓库 `private/` → `%APPDATA%\HistoryInsights\data`，后读覆盖先读；真实观看数据不进版本库。
+- `meta-source.mjs`：平台标签与分区元数据的来源合并，`/tag-cache`、`/region-cache` 与单文件版内嵌共用这一处实现。
 - `server.mjs`：本地静态文件、读取本机备份、导出长图与 PDF、查更新。
 - `version.mjs`：版本号唯一来源，页面显示的「当前版本」和打包时的版本号都读它。
 - `vendor/`：离线使用的 ECharts、segmentit 文件及许可证。
