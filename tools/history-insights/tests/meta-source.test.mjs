@@ -38,14 +38,31 @@ test('来源顺序覆盖：platform-meta 表比抓取缓存后读，冲突时以
   assert.deepEqual(tags.BV2, ['缓存独有']);
   const regions = buildMetaEndpoint(root, false);
   assert.deepEqual(regions.BV1, { tid: 183 });
-  // 来源顺序固定：仓库内的四项在前，用户数据目录（若存在）排在最后，靠后读覆盖先读拿到最高优先级。
+  // 来源顺序固定：旧位置 4 项 → private/ 3 项 → 用户数据目录（若存在）3 项，靠后读覆盖先读。
   const sources = metaSources(root);
-  assert.ok(sources.length >= 4);
+  const privateDir = path.join(root, '..', '..', 'private');
   assert.equal(sources[0], path.join(root, 'data', 'tag-cache.json'));
+  assert.equal(sources[1], path.join(root, 'data', 'region-cache.json'));
+  assert.equal(sources[2], path.join(root, 'data', 'platform-meta.json'));
   assert.equal(sources[3], path.join(root, '..', '..', 'platform-meta.json'));
-  if (sources.length > 4) {
-    assert.ok(process.env.APPDATA && sources[4].startsWith(process.env.APPDATA), '多出来的来源只能是用户数据目录');
+  // 真实观看数据搬进 private/ 之后的位置，优先级高于旧位置
+  assert.equal(sources[4], path.join(privateDir, 'history-insights', 'tag-cache.json'));
+  assert.equal(sources[5], path.join(privateDir, 'history-insights', 'region-cache.json'));
+  assert.equal(sources[6], path.join(privateDir, 'platform-meta.json'));
+  assert.equal(sources.length, 10, '旧位置 4 + private 3 + 用户数据目录 3');
+  for (let index = 7; index < 10; index++) {
+    assert.ok(sources[index].startsWith(process.env.APPDATA), '最后三项只能是用户数据目录');
   }
+});
+
+test('private/ 里的数据覆盖旧位置：搬走之后仍能读到真实表', () => {
+  const root = fixture({
+    'data/tag-cache.json': { BV1: ['旧位置标签'] },
+    '../../private/history-insights/tag-cache.json': { BV1: ['私有区标签'], BV9: ['只在私有区'] }
+  });
+  const tags = buildMetaEndpoint(root, true);
+  assert.deepEqual(tags.BV1, ['私有区标签'], 'private/ 后读，覆盖旧位置');
+  assert.deepEqual(tags.BV9, ['只在私有区']);
 });
 
 test('单条三种写法都能解析：数组、数字、{tags,tid}', () => {
