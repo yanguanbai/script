@@ -96,6 +96,16 @@ test('旧台账缺起点时按热层记录的观看时间重算，早已过保�
     assert.equal(holdWrites[0].BV1.refTs, records.BV1.lastTs, '重算出的起点要写回台账');
 });
 
+test('没有时间戳的记录也能归档，并按最旧处理当场删除热层副本', async () => {
+    // 历史同步或导入带来的记录没有 lastTs 与快照，按年龄无法判断；若排除，
+    // 这类记录会永久占住热层。
+    const records = { BV1: { title: '无时间戳记录', lastTs: 0, snapshots: [], watchCount: 1 } };
+    const { store, deleted } = loadColdStore({ records });
+    const result = await store._archiveOldRecords({ ageDays: 30, targetId: 'c1', keys: ['BV1'], retainDays: 45 });
+    assert.equal(result.archived, 1, '无时间戳记录应进入归档候选');
+    assert.deepEqual(deleted, ['BV1'], '归档后热层副本应删除');
+});
+
 test('归档登记的到期时刻由最后一次观看时间起算，不从归档时刻起算', async () => {
     const now = Date.now();
     const lastTs = now - 3 * DAY;

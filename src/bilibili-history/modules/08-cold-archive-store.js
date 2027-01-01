@@ -1093,7 +1093,12 @@
                 const data = RecordNormalizer.normalize(raw);
                 if (!data) return null;
                 const range = this._recordTimestampRange(data);
-                return range.maxTs > 0 && range.maxTs < cutoff && !keysInOtherDatabases.has(key) && !hold[key]
+                // 没有时间戳的记录（历史同步或导入带来的）按最旧处理：它无法参与按年龄判断，
+                // 若一律排除，这类记录会永久占住热层，既归档不了也清理不掉。
+                const eligible = range.maxTs > 0
+                    ? range.maxTs < cutoff
+                    : !!(data.title || Number(data.watchCount) > 0 || (Array.isArray(data.parts) && data.parts.length));
+                return eligible && !keysInOtherDatabases.has(key) && !hold[key]
                     ? { key, data, lastTs: range.maxTs, original: JSON.stringify(raw) } : null;
             }).filter(Boolean);
             if (!candidates.length) {

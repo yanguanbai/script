@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.17
+// @version      6.1.18
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,12 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.18：没有时间戳的记录纳入归档，不再永久占住热层。
+//         - 归档候选原先要求 maxTs > 0。历史同步与导入带来的记录没有 lastTs、也没有快照，
+//           既进不了归档也到不了清理，只能一直留在热层。
+//         - 现在这类记录按“最旧”处理：归档后当场到期，热层副本随即删除，冷库留存副本，
+//           列表读取仍走冷热合并，查询能力不变。
+//         - 原有保护不变：已在其它冷库、已在待删除台账里的键不重复处理。
 // 6.1.17：修正归档后热层副本的到期起点，归档才能真正减少热层。
 //         - 原到期时刻按“归档时刻 + 保留天数”计算，与归档年龄叠加成两倍：很久没看的记录
 //           归档后仍要在热层再留满一个保留期，热层条数长期只增不减。
