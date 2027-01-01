@@ -8,12 +8,20 @@ import { join } from 'node:path';
 export function metaSources(root) {
   // 用户数据目录放最后（后读覆盖先读，因此优先级最高）：安装版每次升级都会整体替换 app 目录，
   // 放在里面的元数据会被冲掉；%APPDATA%\HistoryInsights\data 既不属于发行包，也不会进仓库。
+  // 仓库的 private/ 是同一个理由的本地版：BV → 标签、BV → 分区能反推出看过什么，
+  // 属于个人数据，不进版本库（仓库根 private/ 已在 .gitignore 里）。
   const appData = process.env.APPDATA ? join(process.env.APPDATA, 'HistoryInsights', 'data') : '';
+  const privateDir = join(root, '..', '..', 'private');
   return [
+    // 旧位置：早期放在仓库里，留着兼容自己另存的一份
     join(root, 'data', 'tag-cache.json'),
     join(root, 'data', 'region-cache.json'),
     join(root, 'data', 'platform-meta.json'),
     join(root, '..', '..', 'platform-meta.json'),
+    // 私有区：当前实际存放的位置
+    join(privateDir, 'history-insights', 'tag-cache.json'),
+    join(privateDir, 'history-insights', 'region-cache.json'),
+    join(privateDir, 'platform-meta.json'),
     ...(appData ? [join(appData, 'tag-cache.json'), join(appData, 'region-cache.json'), join(appData, 'platform-meta.json')] : [])
   ];
 }

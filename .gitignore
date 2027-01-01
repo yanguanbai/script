@@ -1,21 +1,43 @@
-# Local maintenance notes and temporary exports
-/冷库改造计划.md
-/import-test-*.json
+# ================================================================
+# 仓库边界：什么进版本库，什么不进
+# ----------------------------------------------------------------
+# 进：代码、样式、测试、合成演示数据（tests/fixtures 由 make-demo-backup 生成）、
+#     第三方依赖（vendor/）、文档样张（docs/*.png, *.pdf）、打包模板（release/payload）。
+# 不进（放 private/，本地目录已忽略）：
+#   · 真实观看数据 —— platform-meta.json、tag-cache.json、region-cache.json
+#     BV 号加标签能反推出看过什么，属于个人数据
+#   · 观看历史备份 JSON、导入测试文件
+#   · 一次性调试产物（接口响应、临时导出）
+#   · 个人笔记与计划书（另有 .git/info/exclude 兜底）
+# 运行时由 tools/history-insights/meta-source.mjs 按顺序查找，private/ 在里面。
+# ================================================================
+
+# 私有区
 /private/
+
+# 真实观看数据（运行时读取，见 tools/history-insights/meta-source.mjs）
+/platform-meta.json
+tools/history-insights/platform-meta.json
+tools/history-insights/data/
+
+# 备份与一次性调试产物
+/import-test-*.json
+/rel-*.json
+
+# 个人笔记与计划书
+/冷库改造计划.md
+
+# 独立 git 仓库，自管版本，外层不跟踪（勘探/ 与 src/bilibili-keyboard/）
+/勘探/
 /src/bilibili-keyboard/
 
-# 勘探/ 是独立 git 仓库（自管版本，不推送），外层不跟踪
-/勘探/
-
-# Python caches
+# Python 缓存
 __pycache__/
 *.py[cod]
 
+# 构建与打包中间产物
 tools/history-insights/tests/fixtures/*.json
 tools/history-insights/.export-tmp/
-
-# 单文件版是构建产物（build-standalone.mjs 生成），不跟着源码进仓库
 tools/history-insights/观看报告.html
-
 tools/history-insights/release/.stage/
 tools/history-insights/release/dist/
