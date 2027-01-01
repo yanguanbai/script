@@ -20,7 +20,7 @@ function loadColdStore({ holds = {}, records = {} } = {}) {
         'GM_getValue', 'GM_setValue', 'GM_deleteValue', 'GM_listValues', 'GM_addValueChangeListener',
         'reportError', 'ColdArchiveApi', 'applyContainerTitle', 'repairCollectionPartTitles',
         'CONTAINER_TITLE_RANK', 'CONTAINER_TITLE_SOURCES', 'indexedDB', 'navigator', 'IDBKeyRange',
-        'location', 'window', 'COLD_ARCHIVE_RUN_KEY', 'COLD_HOLD_KEY',
+        'location', 'window', 'COLD_ARCHIVE_RUN_KEY', 'COLD_HOLD_KEY', 'RecordKey',
         `${coldSource}\nreturn ColdArchiveStore;`
     );
     const store = factory(
@@ -34,7 +34,8 @@ function loadColdStore({ holds = {}, records = {} } = {}) {
         () => '', { ensureDefault: async () => ({ id: 'c1' }) },
         stubDist, stubDist, [], [],
         undefined, undefined, undefined, undefined, undefined,
-        'bvh_cold_archive_run_v1', 'bvh_cold_hold_v1'
+        'bvh_cold_archive_run_v1', 'bvh_cold_hold_v1',
+        { isRecordKey: key => typeof key === 'string' && key !== '' && !/^bvh_/i.test(key) }
     );
     store.getMeta = id => ({ id, name: `db-${id}`, count: 0 });
     store._directory = () => [{ id: 'c1' }];
@@ -104,6 +105,26 @@ test('没有时间戳的记录也能归档，并按最旧处理当场删除热�
     const result = await store._archiveOldRecords({ ageDays: 30, targetId: 'c1', keys: ['BV1'], retainDays: 45 });
     assert.equal(result.archived, 1, '无时间戳记录应进入归档候选');
     assert.deepEqual(deleted, ['BV1'], '归档后热层副本应删除');
+});
+
+test('热层年龄分布按快照最大时间分档，无时间戳单独计数', () => {
+    const now = Date.now();
+    const records = {
+        A: { title: '甲', lastTs: now - 2 * DAY },
+        B: { title: '乙', lastTs: 0, snapshots: [{ ts: now - 20 * DAY }] },
+        C: { title: '丙', lastTs: 0, snapshots: [] },
+        D: { title: '丁', lastTs: now - 100 * DAY }
+    };
+    const { store } = loadColdStore({ records });
+    const hist = store.hotAgeHistogram([7, 30]);
+    assert.equal(hist.total, 4);
+    assert.equal(hist.unknown, 1, '没有观看时间的记录单独计数，不计入分档');
+    assert.equal(hist.buckets[0].day, 7);
+    assert.equal(hist.buckets[0].count, 1, '2 天前看的落在 ≤7 天档');
+    assert.equal(hist.buckets[1].count, 1, '20 天前看的落在 ≤30 天档');
+    assert.equal(hist.over, 1, '100 天前看的落在最大档之外');
+    assert.equal(hist.oldestDays, 100);
+    assert.match(store.describeHotAge(hist), /热层共 4 条/);
 });
 
 test('归档登记的到期时刻由最后一次观看时间起算，不从归档时刻起算', async () => {

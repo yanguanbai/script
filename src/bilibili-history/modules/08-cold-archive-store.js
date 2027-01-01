@@ -1049,6 +1049,33 @@
             this.writeHold(hold);
             return { released, kept };
         },
+        // 热层年龄分布：按记录最近一次观看时间（快照最大时间戳，缺失退回 lastTs）分档计数。
+        // 只统计油猴存储这一层，冷库不参与。用来回答“保留期设成 N 天时热层还剩多少条”。
+        hotAgeHistogram(buckets = [7, 15, 30, 45]) {
+            const now = Date.now();
+            const edges = buckets.map(day => Number(day)).filter(day => day > 0).sort((a, b) => a - b);
+            const result = { total: 0, unknown: 0, over: 0, oldestDays: 0, buckets: edges.map(day => ({ day, count: 0 })) };
+            let oldest = 0;
+            for (const key of GM_listValues()) {
+                if (!RecordKey.isRecordKey(key)) continue;
+                result.total += 1;
+                const raw = GM_getValue(key, null);
+                const data = raw === null || raw === undefined ? null : RecordNormalizer.normalize(raw);
+                const maxTs = data ? this._recordTimestampRange(data).maxTs : 0;
+                if (!maxTs) { result.unknown += 1; continue; }
+                const ageDays = (now - maxTs) / 86400000;
+                if (ageDays > oldest) oldest = ageDays;
+                const slot = result.buckets.find(bucket => ageDays <= bucket.day);
+                if (slot) slot.count += 1; else result.over += 1;
+            }
+            result.oldestDays = Math.round(oldest);
+            return result;
+        },
+        // 归档后热层会剩多少：把实际分布拼成一行文字，供设置面板与日志直接展示。
+        describeHotAge(hist) {
+            const parts = hist.buckets.map(bucket => `≤${bucket.day} 天 ${bucket.count} 条`).join('；');
+            return `热层共 ${hist.total} 条：${parts}；更早 ${hist.over} 条；无观看时间 ${hist.unknown} 条；最旧约 ${hist.oldestDays} 天前`;
+        },
         async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null, retainDays = CONFIG.COLD_HOT_RETAIN_DAY, onProgress = null } = {}) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
             await Promise.all([...StorageRouter._pendingWrites.values()]);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.20
+// @version      6.1.21
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.21：立即归档完成后报出热层的真实年龄分布。
+//         - 保留期该设多少、归档后热层实际剩多少条，此前只能靠导出备份反推，而导出是
+//           冷库与热层的合并全集，条数对不上热层。
+//         - 新增 hotAgeHistogram：只统计油猴存储这一层，按记录最近一次观看时间
+//           （快照最大时间戳，缺失退回 lastTs）分档，无观看时间的记录单独计数。
+//         - 立即归档结束后弹出一行汇总：热层总条数、各天数档位条数、更早条数、无时间条数、
+//           最旧一条距今多少天，直接对照当前保留期是否合理。
 // 6.1.20：列表顺序改为可切换，默认仍是按观看次数。
 //         - 6.1.19 把默认顺序改成了按最近观看时间，这里撤回：按次数是原设计，保留为默认。
 //         - 历史页与播放页面板各加一个排序按钮，点击在「按次数排序」与「按时间排序」之间切换，

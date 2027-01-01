@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.20
+// @version      6.1.21
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.21：立即归档完成后报出热层的真实年龄分布。
+//         - 保留期该设多少、归档后热层实际剩多少条，此前只能靠导出备份反推，而导出是
+//           冷库与热层的合并全集，条数对不上热层。
+//         - 新增 hotAgeHistogram：只统计油猴存储这一层，按记录最近一次观看时间
+//           （快照最大时间戳，缺失退回 lastTs）分档，无观看时间的记录单独计数。
+//         - 立即归档结束后弹出一行汇总：热层总条数、各天数档位条数、更早条数、无时间条数、
+//           最旧一条距今多少天，直接对照当前保留期是否合理。
 // 6.1.20：列表顺序改为可切换，默认仍是按观看次数。
 //         - 6.1.19 把默认顺序改成了按最近观看时间，这里撤回：按次数是原设计，保留为默认。
 //         - 历史页与播放页面板各加一个排序按钮，点击在「按次数排序」与「按时间排序」之间切换，
@@ -5543,6 +5550,33 @@
             }
             this.writeHold(hold);
             return { released, kept };
+        },
+        // 热层年龄分布：按记录最近一次观看时间（快照最大时间戳，缺失退回 lastTs）分档计数。
+        // 只统计油猴存储这一层，冷库不参与。用来回答“保留期设成 N 天时热层还剩多少条”。
+        hotAgeHistogram(buckets = [7, 15, 30, 45]) {
+            const now = Date.now();
+            const edges = buckets.map(day => Number(day)).filter(day => day > 0).sort((a, b) => a - b);
+            const result = { total: 0, unknown: 0, over: 0, oldestDays: 0, buckets: edges.map(day => ({ day, count: 0 })) };
+            let oldest = 0;
+            for (const key of GM_listValues()) {
+                if (!RecordKey.isRecordKey(key)) continue;
+                result.total += 1;
+                const raw = GM_getValue(key, null);
+                const data = raw === null || raw === undefined ? null : RecordNormalizer.normalize(raw);
+                const maxTs = data ? this._recordTimestampRange(data).maxTs : 0;
+                if (!maxTs) { result.unknown += 1; continue; }
+                const ageDays = (now - maxTs) / 86400000;
+                if (ageDays > oldest) oldest = ageDays;
+                const slot = result.buckets.find(bucket => ageDays <= bucket.day);
+                if (slot) slot.count += 1; else result.over += 1;
+            }
+            result.oldestDays = Math.round(oldest);
+            return result;
+        },
+        // 归档后热层会剩多少：把实际分布拼成一行文字，供设置面板与日志直接展示。
+        describeHotAge(hist) {
+            const parts = hist.buckets.map(bucket => `≤${bucket.day} 天 ${bucket.count} 条`).join('；');
+            return `热层共 ${hist.total} 条：${parts}；更早 ${hist.over} 条；无观看时间 ${hist.unknown} 条；最旧约 ${hist.oldestDays} 天前`;
         },
         async archiveOldRecords({ ageDays = CONFIG.COLD_ARCHIVE_AGE_DAY, targetId = null, retainDays = CONFIG.COLD_HOT_RETAIN_DAY, onProgress = null } = {}) {
             if (StorageRouter.isPrimaryMode() || !(Number(ageDays) > 0)) throw new Error('年龄为 0 时请保存设置并确认启用主存模式');
@@ -17309,6 +17343,11 @@
             try { await ColdArchiveApi.archiveNow(ageDays, retainDays, phaseText); }
             catch (error) { alert(`归档失败，热层记录已保留：${reportError('E4002', error.message, { where: 'archiveNow' })}`); }
             finally { if (status) status.textContent = defaultStatus; }
+            // 归档后把热层真实分布报出来：保留期设成多少天、热层实际还剩多少条，一眼能对上。
+            try {
+                const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
+                alert(`归档完成。\n${ColdArchiveStore.describeHotAge(hist)}`);
+            } catch (_) { /* 统计失败不影响归档结果 */ }
             await refreshColdDatabaseInfo(true);
         }));
         const coldFile = overlay.querySelector('[data-cold-file]');
