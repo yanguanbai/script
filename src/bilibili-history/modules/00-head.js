@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.16
+// @version      6.1.17
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.17：修正归档后热层副本的到期起点，归档才能真正减少热层。
+//         - 原到期时刻按“归档时刻 + 保留天数”计算，与归档年龄叠加成两倍：很久没看的记录
+//           归档后仍要在热层再留满一个保留期，热层条数长期只增不减。
+//         - 改为“最后一次观看时间 + 保留天数”，超过保留期的记录归档当场到期。
+//         - 归档后立即补跑一轮释放，已到期的当轮就删掉热层副本，不必等下一次归档。
+//         - 台账记录归档当时的快照；到期时快照与热层一致就不必回写冷库，直接校验后删除，
+//           避免同一份数据写两遍。热层若在期间被改写，仍走原来的回写校验链路。
+//         - 旧台账缺 refTs 时按归档时刻折算，行为不变。
+//         - 归档计数改报真实归档条数（原先固定返回 0）。
 // 6.1.16：把容量统计与索引落盘移出播放热路径。
 //         - 容量统计不再每次同步全量序列化所有存储键。原实现每存一次播放进度（约 5 秒）
 //           就遍历全部键并拼接成十余兆字符串量体积，播放中周期性顿卡。

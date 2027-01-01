@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.16
+// @version      6.1.17
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.17：修正归档后热层副本的到期起点，归档才能真正减少热层。
+//         - 原到期时刻按“归档时刻 + 保留天数”计算，与归档年龄叠加成两倍：很久没看的记录
+//           归档后仍要在热层再留满一个保留期，热层条数长期只增不减。
+//         - 改为“最后一次观看时间 + 保留天数”，超过保留期的记录归档当场到期。
+//         - 归档后立即补跑一轮释放，已到期的当轮就删掉热层副本，不必等下一次归档。
+//         - 台账记录归档当时的快照；到期时快照与热层一致就不必回写冷库，直接校验后删除，
+//           避免同一份数据写两遍。热层若在期间被改写，仍走原来的回写校验链路。
+//         - 旧台账缺 refTs 时按归档时刻折算，行为不变。
+//         - 归档计数改报真实归档条数（原先固定返回 0）。
 // 6.1.16：把容量统计与索引落盘移出播放热路径。
 //         - 容量统计不再每次同步全量序列化所有存储键。原实现每存一次播放进度（约 5 秒）
 //           就遍历全部键并拼接成十余兆字符串量体积，播放中周期性顿卡。
@@ -5379,13 +5388,22 @@
             const hold = this.readHold();
             const now = Date.now();
             const windowMs = days * 86400000;
-            // 到期判据只看台账里定死的 expireAt。旧台账没有这一项，按归档时长折算一次并回写，
-            // 此后固定：调整保留天数不会让已排队记录提前到期，也不会让它们永远不到期。
+            // 到期判据只看台账里定死的 expireAt。旧台账没有这一项，折算一次并回写，此后固定。
+            // 起点优先取最后一次观看时间（refTs）；旧台账缺这一项时，用热层当前记录观看时间补算，
+            // 读不到记录才退回归档时刻。若不这样做，按“归档时刻 + 保留天数”折算会让早已超过
+            // 保留期的记录继续留在热层，这正是旧台账迟迟不释放的原因。
             let migrated = false;
             const expireOf = key => {
                 const entry = hold[key];
                 if (!entry.expireAt) {
-                    entry.expireAt = entry.at + windowMs;
+                    let base = Number(entry.refTs) || 0;
+                    if (!base) {
+                        const raw = GM_getValue(key, null);
+                        const data = raw === null || raw === undefined ? null : RecordNormalizer.normalize(raw);
+                        base = (data && this._recordTimestampRange(data).maxTs) || entry.at;
+                        entry.refTs = base;
+                    }
+                    entry.expireAt = base + windowMs;
                     migrated = true;
                 }
                 return entry.expireAt;
@@ -5394,21 +5412,45 @@
             if (migrated) this.writeHold(hold);
             let released = 0;
             let kept = 0;
+            // 归档后立即到期的条目，热层值与归档时记录的快照一致，说明冷库副本就是这一份，
+            // 不必再写一遍、再回读一遍，直接按快照做乐观校验删除即可。
+            const directDelete = [];
             // 先按“当初归档进的那个库”分组；库没了退回默认目标库，两边都没有就计数保留。
             const groups = new Map();
             for (const key of due) {
-                const meta = this.getMeta(hold[key].coldId) || fallbackMeta;
+                const entry = hold[key];
+                const meta = this.getMeta(entry.coldId) || fallbackMeta;
                 if (!meta) { kept++; continue; }
                 const raw = GM_getValue(key, null);
                 if (raw === null || raw === undefined) { delete hold[key]; continue; }
                 const data = RecordNormalizer.normalize(raw);
                 if (!data) { delete hold[key]; continue; }
+                const rawSnapshot = JSON.stringify(raw);
+                if (entry.rawSnapshot === rawSnapshot) {
+                    directDelete.push({ key, rawSnapshot });
+                    continue;
+                }
                 if (!groups.has(meta.id)) groups.set(meta.id, []);
                 // raw 快照留着做删除时的乐观并发校验：热层在这期间被改过就不能删。
-                groups.get(meta.id).push({ key, data, lastTs: this._recordTimestampRange(data).maxTs, rawSnapshot: JSON.stringify(raw) });
+                groups.get(meta.id).push({ key, data, lastTs: this._recordTimestampRange(data).maxTs, rawSnapshot });
             }
             let handled = 0;
             const total = due.length;
+            // 冷库副本与归档时快照一致的条目：冷库已经是这份数据，直接按快照校验后删热层。
+            directDelete.forEach(item => {
+                handled++;
+                if (RecordStore.deleteRaw(item.key, item.rawSnapshot, { hotOnly: true })) {
+                    released++;
+                    delete hold[item.key];
+                } else {
+                    // 校验不过说明热层在此期间被改过，保留并由正常链路处理。
+                    kept++;
+                }
+            });
+            if (directDelete.length) {
+                this.writeHold(hold);
+                try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
+            }
             for (const [id, items] of groups) {
                 let written = null;
                 try {
@@ -5518,16 +5560,34 @@
             // 写入期间若热层有新观看，不能删除这些比冷库副本更新的记录。
             // 5.13.0 起热层不再即时删除：先登记“已归档、待延迟删除”，到期后再核验一次再删。
             const now = Date.now();
-            // 到期时刻按本次归档时的保留天数直接算成绝对时间，写进台账后不再随设置变动。
-            const expireAt = now + Math.max(0, Number(retainDays) || 0) * 86400000;
+            const windowMs = Math.max(0, Number(retainDays) || 0) * 86400000;
+            // 保留期从记录的“最后一次观看”往回推，不是从归档时刻往后推。
+            // 后者等于把归档年龄与保留期叠成两倍：很久没看的记录归档后还要再等满一个保留期，
+            // 热层因此长期只增不减。按最后观看时间计算，超过保留期的记录归档后即时到期。
+            // 同时把当时的热层快照记进台账，到期释放时若热层未改动，可跳过回写直接核验删除。
             let held = 0;
             candidates.forEach(record => {
-                hold[record.key] = { at: now, expireAt, coldId: id };
+                hold[record.key] = {
+                    at: now,
+                    refTs: record.lastTs,
+                    expireAt: record.lastTs + windowMs,
+                    rawSnapshot: record.original,
+                    coldId: id
+                };
                 held++;
             });
             this.writeHold(hold);
+            // 归档即已过保留期的记录不等到下一轮：本轮核验后直接删除热层副本，
+            // 否则归档对热层容量没有任何作用，用户看到的仍是原量。
+            let releasedNow = Number(released?.released) || 0;
+            try {
+                const again = await this.releaseHeldRecords({ targetId: id, retainDays, onProgress });
+                releasedNow += Number(again?.released) || 0;
+            } catch (error) {
+                reportError('E4002', `归档后即时释放失败｜${error?.message || String(error)}`, { where: 'archiveRelease', silent: true });
+            }
             GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-            return { archived: 0, held, released, targetId: id, unavailableDatabases };
+            return { archived: candidates.length, held, released: releasedNow, targetId: id, unavailableDatabases };
         },
     };
 

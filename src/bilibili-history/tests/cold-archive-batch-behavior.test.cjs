@@ -102,10 +102,12 @@ test('回读校验不一致的那条保留热层，其余照常释放', async ()
 });
 
 test('未到保留期、或热层已被删掉的台账不动', async () => {
-    const records = { BV1: { title: '甲', lastTs: 1 } };
+    const recent = Date.now() - 86400000;
+    const records = { BV1: { title: '甲', lastTs: recent } };
     const holds = {
-        BV1: { at: Date.now(), coldId: 'c1' },
-        BV2: { at: Date.now() - 86400000, coldId: 'c1' }
+        // 昨天看过的记录，45 天保留期还剩 44 天，到期时刻已在台账里定死。
+        BV1: { at: recent, refTs: recent, expireAt: recent + 45 * 86400000, coldId: 'c1' },
+        BV2: { at: recent, refTs: recent, expireAt: recent + 45 * 86400000, coldId: 'c1' }
     };
     const { store, writes } = loadColdStore({ holds, records, retainedDays: 45 });
     const result = await store.releaseHeldRecords({ retainDays: 45, targetId: 'c1' });

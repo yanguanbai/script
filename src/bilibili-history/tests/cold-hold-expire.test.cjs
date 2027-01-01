@@ -39,7 +39,12 @@ function loadColdStore({ holds = {}, records = {} } = {}) {
     store.getMeta = id => ({ id, name: `db-${id}`, count: 0 });
     store._directory = () => [{ id: 'c1' }];
     store.readHold = () => JSON.parse(JSON.stringify(holds));
-    store.writeHold = hold => { holdWrites.push(JSON.parse(JSON.stringify(hold))); };
+    store.writeHold = hold => {
+        holdWrites.push(JSON.parse(JSON.stringify(hold)));
+        // 写回要真的落到桩台账上：归档登记后紧接一轮释放，读到的是刚写进去的那份。
+        Object.keys(holds).forEach(key => { delete holds[key]; });
+        Object.assign(holds, JSON.parse(JSON.stringify(hold)));
+    };
     store._putRecords = async (id, items) => {
         writes.push({ id, keys: items.map(item => item.key) });
         return { writtenRecords: new Map(items.map(item => [item.key, { key: item.key, data: item.data }])), insertedKeys: [], existingKeys: [] };
@@ -79,15 +84,50 @@ test('旧台账缺到期时刻时按归档时长折算一次并回写', async ()
     assert.ok(holdWrites[0].BV1.expireAt > 0, '回写条目应带上 expireAt');
 });
 
-test('归档登记写出的到期时刻等于归档时刻加保留天数', async () => {
+test('旧台账缺起点时按热层记录的观看时间重算，早已过保留期的立即释放', async () => {
     const now = Date.now();
-    const records = { BV1: { title: '甲', lastTs: now - 10 * DAY } };
+    // 台账是昨天归的档（旧格式，没有到期时刻也没有起点），记录本身是 100 天前看的。
+    const records = { BV1: { title: '甲', lastTs: now - 100 * DAY } };
+    const holds = { BV1: { at: now - 1 * DAY, coldId: 'c1' } };
+    const { store, deleted, holdWrites } = loadColdStore({ holds, records });
+    const result = await store.releaseHeldRecords({ retainDays: 45, targetId: 'c1' });
+    assert.equal(result.released, 1, '按归档时刻折算要再等 44 天，按观看时间算早该释放');
+    assert.deepEqual(deleted, ['BV1']);
+    assert.equal(holdWrites[0].BV1.refTs, records.BV1.lastTs, '重算出的起点要写回台账');
+});
+
+test('归档登记的到期时刻由最后一次观看时间起算，不从归档时刻起算', async () => {
+    const now = Date.now();
+    const lastTs = now - 3 * DAY;
+    const records = { BV1: { title: '甲', lastTs } };
     const { store, holdWrites } = loadColdStore({ records });
     const result = await store._archiveOldRecords({ ageDays: 1, targetId: 'c1', keys: ['BV1'], retainDays: 7 });
     assert.equal(result.held, 1);
     const entry = holdWrites.at(-1).BV1;
     assert.ok(entry, '归档后应登记台账');
-    const expected = now + 7 * DAY;
-    assert.ok(Math.abs(entry.expireAt - expected) < 60000, `到期时刻应约等于归档时刻加 7 天，实际差 ${(entry.expireAt - expected) / 1000} 秒`);
-    assert.equal(entry.expireAt, entry.at + 7 * DAY, '到期时刻由归档时刻与保留天数直接算出');
+    assert.equal(entry.refTs, lastTs);
+    assert.equal(entry.expireAt, lastTs + 7 * DAY, '保留期从最后观看时间往回推，不从归档时刻往后推');
+});
+
+test('超过保留期的记录归档后当场删除热层副本，不等下一轮', async () => {
+    const now = Date.now();
+    const records = { BV1: { title: '甲', lastTs: now - 60 * DAY } };
+    const { store, deleted, writes } = loadColdStore({ records });
+    const result = await store._archiveOldRecords({ ageDays: 1, targetId: 'c1', keys: ['BV1'], retainDays: 45 });
+    assert.equal(result.released, 1, '归档即已过期，应立即释放');
+    assert.deepEqual(deleted, ['BV1'], '应删除热层副本');
+    assert.equal(writes.length, 1, '归档写了一次，释放不得把同一份数据再写一遍');
+});
+
+test('归档后热层被改写过的记录不走直删，仍保留待核验', async () => {
+    const now = Date.now();
+    const lastTs = now - 60 * DAY;
+    const records = { BV1: { title: '甲', lastTs } };
+    const { store, deleted, calls } = loadColdStore({ records });
+    // 台账里记的归档快照与热层当前值不同，说明热层在归档之后又被改过。
+    store.readHold = () => ({ BV1: { at: now - 1 * DAY, refTs: lastTs, expireAt: lastTs + 45 * DAY, rawSnapshot: '{"old":1}', coldId: 'c1' } });
+    store.writeHold = () => {};
+    const result = await store.releaseHeldRecords({ retainDays: 45, targetId: 'c1' });
+    assert.equal(result.released, 1, '应走回写校验链路后删除');
+    assert.deepEqual(deleted, ['BV1']);
 });

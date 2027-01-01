@@ -780,8 +780,8 @@ async function verifyColdDatabaseManagement() {
   const oldArchiveCopy = { title: '旧冷库副本', watchCount: 2, lastTs: 1699999000000, lastProgress: '10%',
     snapshots: [{ ts: 1699999000000, pos: 10, progress: '10%', source: 'player' }] };
   await ColdArchiveStore.putRecords(discovered.id, [{ key: archiveKey, data: oldArchiveCopy, lastTs: oldArchiveCopy.lastTs }]);
-  records.set(archiveKey, { title: '待归档热层记录', watchCount: 1, lastTs: 1700000000000, lastProgress: '25%',
-    snapshots: [{ ts: 1700000000000, pos: 25, progress: '25%', source: 'player' }] });
+  records.set(archiveKey, { title: '待归档热层记录', watchCount: 1, lastTs: Date.now() - 35 * 86400000, lastProgress: '25%',
+    snapshots: [{ ts: Date.now() - 35 * 86400000, pos: 25, progress: '25%', source: 'player' }] });
   const archived = await ColdArchiveStore.archiveOldRecords({ ageDays: 30, targetId: discovered.id });
   assert.ok(archived.held >= 1, 'an unavailable legacy DB does not block archiving hot records');
   assert.deepEqual(Array.from(archived.unavailableDatabases).sort(), [invalid.name, stale.name].sort(),
@@ -793,8 +793,8 @@ async function verifyColdDatabaseManagement() {
   assert.equal(archivedRow.data.watchCount, 2, 'archiving over a same-key cold row merges the larger watch count');
   assert.equal(archivedRow.data.snapshots.length, 2, 'archiving over a same-key cold row preserves both snapshots');
   // 保留期结束后重新归档一次再删热层：宽限期内新增的观看必须先进冷库。
-  records.set(archiveKey, { title: '保留期里又看了一次', watchCount: 3, lastTs: 1700005000000, lastProgress: '60%',
-    snapshots: [{ ts: 1700005000000, pos: 60, progress: '60%', source: 'player' }] });
+  records.set(archiveKey, { title: '保留期里又看了一次', watchCount: 3, lastTs: Date.now() - 40 * 86400000, lastProgress: '60%',
+    snapshots: [{ ts: Date.now() - 40 * 86400000, pos: 60, progress: '60%', source: 'player' }] });
   // 到期时刻在归档时已定死，改设置不影响它；这里直接把台账到期时刻拨到过去来模拟保留期结束。
   const holdPatch = ColdArchiveStore.readHold();
   holdPatch[archiveKey].expireAt = Date.now() - 1;
