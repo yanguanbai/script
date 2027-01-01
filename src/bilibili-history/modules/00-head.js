@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.18
+// @version      6.1.19
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.19：列表面板改按最近一次观看时间排序。
+//         - 原排序主键是观看次数，时间只是并列时的次级键：看过 5 次的老记录会排在
+//           只看过 1 次的新记录前面，翻页时日期来回跳，看起来像乱序。
+//         - 主键改为最近一次观看时间降序，观看次数降为并列时的次级键。
+//         - 最近时间取该记录所有快照中的最大时间戳，没有快照才退回 lastTs：
+//           历史同步与导入带来的记录 lastTs 常为 0 或与快照不一致，单看它会把 11 月
+//           看过的记录算成最旧。
+//         - 排序用时间回填到条目 lastTs，列表显示与排序依据保持一致。
+//         - 索引版本升到 15，已持久化的旧顺序在下次打开时重建一次。
 // 6.1.18：没有时间戳的记录纳入归档，不再永久占住热层。
 //         - 归档候选原先要求 maxTs > 0。历史同步与导入带来的记录没有 lastTs、也没有快照，
 //           既进不了归档也到不了清理，只能一直留在热层。

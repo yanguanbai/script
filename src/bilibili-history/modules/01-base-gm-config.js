@@ -69,7 +69,9 @@
     const RECENT_SNAPSHOT_CACHE_KEY = 'bvh_recent_snapshot_cache_v1';
     // 最近快照按来源配额选取：同一观看的跨来源快照按时间窗口去重，再按全局观看时间排序展示。
     // 取数分两轮：面板 N 个名额里 player 至少占 ceil(N * quota)；source 缺失或非法的快照按 official 处理。
-    const HISTORY_VIEW_INDEX_VERSION = 14;
+    // 15：列表排序改为按最近一次观看时间（快照最大时间戳）降序，旧索引顺序不再适用，
+    // 升版本号让已持久化的索引重建一次。
+    const HISTORY_VIEW_INDEX_VERSION = 15;
 
     const EXPIRE_SETTINGS_KEY = 'bvh_expire_settings_v1';
     // 确认无封面的记录：键 → 首次确认时间戳。属于可丢弃的缓存，

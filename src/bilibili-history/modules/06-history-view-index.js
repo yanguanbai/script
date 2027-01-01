@@ -325,13 +325,25 @@
             return picked.slice(0, maxCount);
         },
 
-        // 重建观看次数排序和最近快照列表，并按需安排索引保存。
+        // 重建列表顺序与最近快照列表，并按需安排索引保存。
         // hotHint：后台分批构建已经增量攒好的热池，直接沿用即可。
         _rebuild(itemsByKey, shouldSave = true, hotHint = null) {
             const items = Object.values(itemsByKey);
+            // 列表按“最近一次观看时间”降序。最近时间取该记录所有快照中的最大时间戳，
+            // 只有没有快照时才退回 lastTs：历史同步与导入带来的记录，lastTs 常为 0 或与
+            // 快照不一致，单看 lastTs 会把 11 月看过的记录排到 12 月的记录前面。
+            // 观看次数只在与时间并列时作次级键，不再作为主排序。
+            items.forEach(item => {
+                let latest = Number(item.lastTs) || 0;
+                (Array.isArray(item.snapshots) ? item.snapshots : []).forEach(snapshot => {
+                    const ts = Number(snapshot && snapshot.ts) || 0;
+                    if (ts > latest) latest = ts;
+                });
+                if (latest > (Number(item.lastTs) || 0)) item.lastTs = latest;
+            });
             items.sort((a, b) => {
-                const countDiff = Number(b.watchCount || 0) - Number(a.watchCount || 0);
-                return countDiff || Number(b.lastTs || 0) - Number(a.lastTs || 0);
+                const byTime = (Number(b.lastTs) || 0) - (Number(a.lastTs) || 0);
+                return byTime || Number(b.watchCount || 0) - Number(a.watchCount || 0);
             });
 
             const latestSnapshots = this._collectLatestSnapshots(itemsByKey, CONFIG.RECENT_SNAPSHOT_COUNT);

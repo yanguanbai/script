@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.18
+// @version      6.1.19
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.19：列表面板改按最近一次观看时间排序。
+//         - 原排序主键是观看次数，时间只是并列时的次级键：看过 5 次的老记录会排在
+//           只看过 1 次的新记录前面，翻页时日期来回跳，看起来像乱序。
+//         - 主键改为最近一次观看时间降序，观看次数降为并列时的次级键。
+//         - 最近时间取该记录所有快照中的最大时间戳，没有快照才退回 lastTs：
+//           历史同步与导入带来的记录 lastTs 常为 0 或与快照不一致，单看它会把 11 月
+//           看过的记录算成最旧。
+//         - 排序用时间回填到条目 lastTs，列表显示与排序依据保持一致。
+//         - 索引版本升到 15，已持久化的旧顺序在下次打开时重建一次。
 // 6.1.18：没有时间戳的记录纳入归档，不再永久占住热层。
 //         - 归档候选原先要求 maxTs > 0。历史同步与导入带来的记录没有 lastTs、也没有快照，
 //           既进不了归档也到不了清理，只能一直留在热层。
@@ -615,7 +624,9 @@
     const RECENT_SNAPSHOT_CACHE_KEY = 'bvh_recent_snapshot_cache_v1';
     // 最近快照按来源配额选取：同一观看的跨来源快照按时间窗口去重，再按全局观看时间排序展示。
     // 取数分两轮：面板 N 个名额里 player 至少占 ceil(N * quota)；source 缺失或非法的快照按 official 处理。
-    const HISTORY_VIEW_INDEX_VERSION = 14;
+    // 15：列表排序改为按最近一次观看时间（快照最大时间戳）降序，旧索引顺序不再适用，
+    // 升版本号让已持久化的索引重建一次。
+    const HISTORY_VIEW_INDEX_VERSION = 15;
 
     const EXPIRE_SETTINGS_KEY = 'bvh_expire_settings_v1';
     // 确认无封面的记录：键 → 首次确认时间戳。属于可丢弃的缓存，
@@ -2961,13 +2972,25 @@
             return picked.slice(0, maxCount);
         },
 
-        // 重建观看次数排序和最近快照列表，并按需安排索引保存。
+        // 重建列表顺序与最近快照列表，并按需安排索引保存。
         // hotHint：后台分批构建已经增量攒好的热池，直接沿用即可。
         _rebuild(itemsByKey, shouldSave = true, hotHint = null) {
             const items = Object.values(itemsByKey);
+            // 列表按“最近一次观看时间”降序。最近时间取该记录所有快照中的最大时间戳，
+            // 只有没有快照时才退回 lastTs：历史同步与导入带来的记录，lastTs 常为 0 或与
+            // 快照不一致，单看 lastTs 会把 11 月看过的记录排到 12 月的记录前面。
+            // 观看次数只在与时间并列时作次级键，不再作为主排序。
+            items.forEach(item => {
+                let latest = Number(item.lastTs) || 0;
+                (Array.isArray(item.snapshots) ? item.snapshots : []).forEach(snapshot => {
+                    const ts = Number(snapshot && snapshot.ts) || 0;
+                    if (ts > latest) latest = ts;
+                });
+                if (latest > (Number(item.lastTs) || 0)) item.lastTs = latest;
+            });
             items.sort((a, b) => {
-                const countDiff = Number(b.watchCount || 0) - Number(a.watchCount || 0);
-                return countDiff || Number(b.lastTs || 0) - Number(a.lastTs || 0);
+                const byTime = (Number(b.lastTs) || 0) - (Number(a.lastTs) || 0);
+                return byTime || Number(b.watchCount || 0) - Number(a.watchCount || 0);
             });
 
             const latestSnapshots = this._collectLatestSnapshots(itemsByKey, CONFIG.RECENT_SNAPSHOT_COUNT);
