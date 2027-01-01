@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.22
+// @version      6.1.23
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,13 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.23：修「归档后热层仍停在原量」的最后一环——旧台账永不到期。
+//         - 6.1.17 之前的台账把 expireAt 记成“归档时刻 + 保留天数”，语义错；而重算分支只在
+//           缺 expireAt 时才进，带旧值的条目永远不满足到期条件，热层副本因此从不删除。
+//         - 改为按台账版本判定：无 v 标记的条目按记录自身观看时间重算一次并固定，
+//           此后只比绝对时刻，不随保留期设置漂移；无观看时间但有内容的按最旧处理，归档即到期。
+//         - 直删前核对冷库确有该条副本，冷库读不到时保留热层，避免台账记过而写入没成时误删。
+//         - 归档完成提示补台账现状：待释放总条数、已到期、未到期。
 // 6.1.22：修「归档报 0 条、热层停在原量」。
 //         - 归档候选原先排除"冷库已有副本"的记录：这类记录既不写库、也不登记待释放，
 //           而释放只遍历待释放台账，于是它们的热层副本永远删不掉，每轮归档都报 0 条。
@@ -5458,24 +5465,35 @@
             const hold = this.readHold();
             const now = Date.now();
             const windowMs = days * 86400000;
-            // 到期判据只看台账里定死的 expireAt。旧台账没有这一项，折算一次并回写，此后固定。
-            // 起点优先取最后一次观看时间（refTs）；旧台账缺这一项时，用热层当前记录观看时间补算，
-            // 读不到记录才退回归档时刻。若不这样做，按“归档时刻 + 保留天数”折算会让早已超过
-            // 保留期的记录继续留在热层，这正是旧台账迟迟不释放的原因。
+            // 到期判据只看台账里定死的 expireAt。
+            // 6.1.17 之前的台账把 expireAt 记成“归档时刻 + 保留天数”，是很久以前就存在、
+            // 而语义又是错的：一归档就往后推一个保留期，永远等不到删除，热层因此长期只增不减。
+            // 这类旧条目带着“有值但语义错”的 expireAt，用“缺值才重算”判断不出来，于是永远不释放。
+            // 现改为按台账版本区分：没有 v2 标记的一律按记录自身观看时间重算一次，
+            // 打上版本后固定不变，此后只比绝对值。
             let migrated = false;
             const expireOf = key => {
                 const entry = hold[key];
-                if (!entry.expireAt) {
-                    let base = Number(entry.refTs) || 0;
-                    if (!base) {
-                        const raw = GM_getValue(key, null);
-                        const data = raw === null || raw === undefined ? null : RecordNormalizer.normalize(raw);
-                        base = (data && this._recordTimestampRange(data).maxTs) || entry.at;
-                        entry.refTs = base;
-                    }
-                    entry.expireAt = base + windowMs;
-                    migrated = true;
+                if (Number(entry.v) >= 2) return entry.expireAt;
+                const raw = GM_getValue(key, null);
+                const data = raw === null || raw === undefined ? null : RecordNormalizer.normalize(raw);
+                // base 为 0 是有效结果（按最旧处理），不能被下面的兜底当成“没取到”再覆盖回归档时刻。
+                let base = 0;
+                let decided = false;
+                if (data) {
+                    const range = this._recordTimestampRange(data);
+                    if (range.maxTs > 0) { base = range.maxTs; decided = true; }
+                    // 没有观看时间但确实是条记录的，按最旧处理，归档即到期。
+                    else if (data.title || Number(data.watchCount) > 0 || (Array.isArray(data.parts) && data.parts.length)) { base = 0; decided = true; }
                 }
+                if (!decided) {
+                    base = Number(entry.refTs) || 0;
+                    if (!base) base = Number(entry.at) || 0;
+                }
+                entry.refTs = base;
+                entry.expireAt = base + windowMs;
+                entry.v = 2;
+                migrated = true;
                 return entry.expireAt;
             };
             const due = Object.keys(hold).filter(key => now >= expireOf(key));
@@ -5497,7 +5515,7 @@
                 if (!data) { delete hold[key]; continue; }
                 const rawSnapshot = JSON.stringify(raw);
                 if (entry.rawSnapshot === rawSnapshot) {
-                    directDelete.push({ key, rawSnapshot });
+                    directDelete.push({ key, rawSnapshot, coldId: meta.id });
                     continue;
                 }
                 if (!groups.has(meta.id)) groups.set(meta.id, []);
@@ -5506,18 +5524,41 @@
             }
             let handled = 0;
             const total = due.length;
-            // 冷库副本与归档时快照一致的条目：冷库已经是这份数据，直接按快照校验后删热层。
-            directDelete.forEach(item => {
-                handled++;
-                if (RecordStore.deleteRaw(item.key, item.rawSnapshot, { hotOnly: true })) {
-                    released++;
-                    delete hold[item.key];
-                } else {
-                    // 校验不过说明热层在此期间被改过，保留并由正常链路处理。
-                    kept++;
-                }
-            });
+            // 直删前先核对冷库确实存着这份副本：台账可能记过快照而当时的写入其实没成，
+            // 这时直接删热层就是丢数据。核对按库批量读一次，代价可控。
             if (directDelete.length) {
+                const checking = new Map();
+                directDelete.forEach(item => {
+                    if (!checking.has(item.coldId)) checking.set(item.coldId, []);
+                    checking.get(item.coldId).push(item);
+                });
+                const confirmed = [];
+                for (const [dbId, items] of checking) {
+                    let rows = [];
+                    try {
+                        rows = await this._readMany(dbId, items.map(item => item.key));
+                    } catch (error) {
+                        kept += items.length;
+                        reportError('E4002', `释放前核对冷库失败｜${error?.message || String(error)}`, { where: 'releaseHold', silent: true });
+                        continue;
+                    }
+                    items.forEach((item, index) => {
+                        const row = rows[index];
+                        // 冷库没有这条：不能删热层，留着等正常归档把它写进去。
+                        if (!row || row.key !== item.key) { kept++; return; }
+                        confirmed.push(item);
+                    });
+                }
+                confirmed.forEach(item => {
+                    handled++;
+                    if (RecordStore.deleteRaw(item.key, item.rawSnapshot, { hotOnly: true })) {
+                        released++;
+                        delete hold[item.key];
+                    } else {
+                        // 校验不过说明热层在此期间被改过，保留并由正常链路处理。
+                        kept++;
+                    }
+                });
                 this.writeHold(hold);
                 try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
             }
@@ -5559,7 +5600,17 @@
                 try { onProgress?.({ phase: 'release', done: handled, total }); } catch (_) {}
             }
             this.writeHold(hold);
-            return { released, kept };
+            return { released, kept, due: total };
+        },
+        // 待释放台账现状：多少条在等、多少条已到期。
+        // 归档完成后一并报出来，否则“归档 0 条”看不出是没记录可归档，还是台账根本不肯到期。
+        holdStats() {
+            const hold = this.readHold();
+            const now = Date.now();
+            const keys = Object.keys(hold);
+            let due = 0;
+            keys.forEach(key => { if (now >= Number(hold[key]?.expireAt || 0)) due += 1; });
+            return { total: keys.length, due, pending: keys.length - due };
         },
         // 热层年龄分布：按记录最近一次观看时间（快照最大时间戳，缺失退回 lastTs）分档计数。
         // 只统计油猴存储这一层，冷库不参与。用来回答“保留期设成 N 天时热层还剩多少条”。
@@ -5655,7 +5706,7 @@
             }).filter(Boolean);
             if (!candidates.length) {
                 GM_setValue(COLD_ARCHIVE_RUN_KEY, Date.now());
-                return { archived: 0, held: 0, merged: 0, released, targetId: id, unavailableDatabases };
+                return { archived: 0, held: 0, merged: 0, released, holdAfter: this.holdStats(), targetId: id, unavailableDatabases };
             }
             report('write', 0, candidates.length);
             const writeResult = await this._putRecords(id, candidates, { mergeExisting: true, preferIncomingTitle: true });
@@ -5711,6 +5762,7 @@
                 merged: candidates.filter(record => record.fromCold).length,
                 // 调用方（设置面板、启动时的自动归档）都按 { released, kept } 读，这里保持一致。
                 released: { released: releasedNow, kept: keptNow },
+                holdAfter: this.holdStats(),
                 targetId: id,
                 unavailableDatabases
             };
@@ -6524,7 +6576,11 @@
                 const hist = ColdArchiveStore.hotAgeHistogram([ageDays, retainDays]);
                 hotNote = `\n${ColdArchiveStore.describeHotAge(hist)}`;
             } catch (_) { /* 统计失败不影响归档结果 */ }
-            alert(`归档完成：${result.held} 条记录已写入冷库${mergedNote}，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}${hotNote}`);
+            // 台账现状：还有多少条在等删除、其中本次已到期多少。到期为 0 就是真的没有可删的了。
+            const holdNote = result.holdAfter
+                ? `\n待释放台账 ${result.holdAfter.total} 条：已到期 ${result.holdAfter.due} 条，未到期 ${result.holdAfter.pending} 条。`
+                : '';
+            alert(`归档完成：${result.held} 条记录已写入冷库${mergedNote}，热层副本先保留 ${retainDays} 天${releasedNote ? `（${releasedNote}）` : ''}。${skipped}${keptNote}${holdNote}${hotNote}`);
             refreshOpenHistoryLists(true);
             HistoryListRenderer._scheduleStorageLabelUpdate();
             return result;
