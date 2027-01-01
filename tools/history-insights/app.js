@@ -1262,6 +1262,30 @@ ui.updateDownload?.addEventListener('click', async event => {
       // 安装过程会停止当前服务，轮询失败属于预期情况
     }
   }, 800);
+  // 兜底：安装脚本正常启动时服务会在几秒内被终止、页面随之断开；若一分钟后页面还在、
+  // 服务仍在回话，说明安装根本没开始（历史上 detached 启动导致脚本空转就是这种表现）。
+  const stallTimer = setTimeout(async () => {
+    if (ui.updateDownload.dataset.busy !== '1') return;
+    let phase = '';
+    let errMsg = '';
+    try {
+      const response = await fetch('/update/progress', { cache: 'no-store' });
+      const state = await response.json();
+      phase = state.phase || '';
+      errMsg = state.error || '';
+    } catch {
+      return; // 服务已经断了，属于安装进行中
+    }
+    clearInterval(poll);
+    ui.updateDownload.textContent = '立即更新';
+    ui.updateDownload.removeAttribute('aria-disabled');
+    delete ui.updateDownload.dataset.busy;
+    ui.updateDesc.textContent = errMsg
+      ? `自动更新失败：${errMsg}`
+      : phase === 'install'
+        ? '安装程序没有启动，服务仍在运行。可再点一次重试，或到发布页手动下载安装包。'
+        : '服务已重启，刷新页面确认版本是否已经更新。';
+  }, 60000);
   try {
     const response = await fetch('/update/install', {
       method: 'POST',

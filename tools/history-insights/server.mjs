@@ -353,6 +353,7 @@ try {
   Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 } catch {
+  try { Set-Content -LiteralPath (Join-Path (Split-Path -Parent $zip) 'update-error.log') -Value ($_.Exception.ToString()) -Encoding utf8 } catch { }
   Add-Type -AssemblyName System.Windows.Forms
   [System.Windows.Forms.MessageBox]::Show(
     '自动更新没有完成：' + [Environment]::NewLine + [Environment]::NewLine + $_.Exception.Message +
@@ -421,16 +422,24 @@ async function prepareSelfUpdate({ dryRun = false } = {}) {
   // 若顺序相反，前端只能观察到连接被重置，无法获得正常的完成响应。
   updateTask.phase = 'install';
   setTimeout(() => {
+    const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile];
+    const fail = reason => {
+      updateTask = { active: false, phase: 'error', version: state.latest, got: size, total: size, error: `启动更新脚本失败：${reason}` };
+      writeFile(join(versionDir, 'update-error.log'), `${reason}\n${scriptFile}\n`, 'utf8').catch(() => {});
+    };
     try {
-      const child = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile],
-        { detached: true, stdio: 'ignore', windowsHide: true }
-      );
-      child.unref();
+      // 不能用 detached：Windows 下 node 会给子进程加上 DETACHED_PROCESS，powershell
+      // 在这种没有控制台的环境里不报错、不输出、直接以 0 退出，脚本一行都不执行。
+      // 实测四组对照（detached+ignore ×2、非 detached+ignore、detached+pipe），唯一变量就是 detached。
+      // 父进程被 install.ps1 终止后系统不会连带杀子进程，所以不需要 detached 也能活到安装结束。
+      const child = spawn('powershell.exe', args, { stdio: 'ignore', windowsHide: true });
+      // spawn 找不到可执行文件走的是异步 error 事件，try/catch 抓不到，不监听就是静默失败。
+      child.on('error', error => fail(error.message));
+      child.on('exit', code => {
+        if (code !== 0 && updateTask.phase === 'install') fail(`安装脚本以 ${code} 退出`);
+      });
     } catch (error) {
-      updateTask = { active: false, phase: 'error', version: state.latest, got: size, total: size, error: `启动更新脚本失败：${error.message}` };
-      writeFile(join(versionDir, 'update-error.log'), `${error.message}\n${scriptFile}\n`, 'utf8').catch(() => {});
+      fail(error.message);
     }
   }, 800);
 
