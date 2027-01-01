@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.13
+// @version      6.1.14
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.14：修正持久化索引的落盘与复用判定。
+//         - 构建中的索引不再被写入存储。半成品只有部分记录，一旦落盘，下次读取结构校验
+//           仍然通过，会被当作全集复用，表现为记录少了一部分。
+//         - ensure() 显式拒绝 building 为真的持久化索引，改为后台重建；读取异常按无缓存处理，
+//           不再让加载入口直接抛错。
+//         - 保存回调执行时重新取当前索引，避免延时的旧闭包把过期快照写回。
+//         - 索引写入失败重试一次，两次都失败记为 E3005（存储写入失败），保留控制台告警。
+//         - 构建期间收到的保存请求登记为待保存，重建收尾统一写一次。
+//         - 新增 tests/index-persist.test.cjs，覆盖上述分支共 9 项。
 // 6.1.13：归档长任务改为批量执行并上报进度。
 //         - 台账释放原先每条一次事务（写 + 回读 + 删除三次往返），台账几百条就是上千次
 //           IndexedDB 往返；改为按目标库分组，一次批量写、一次批量回读，往返与条数脱钩。
@@ -2560,6 +2569,9 @@
         _building: false,
         _generation: 0,
         _saveTimer: null,
+        // 构建进行中收到的保存请求不落盘（半成品索引会被下次误当完整索引复用），
+        // 只置此标记，等重建收尾时统一写一次。
+        _savePending: false,
         _refreshTimer: null,
         _refreshIdleId: null,
         _pendingChanges: new Map(),
@@ -3000,14 +3012,35 @@
         // 延迟保存索引，合并短时间内的多次更新，减少存储写入。
         _scheduleSave() {
             if (!this._index) return;
+            // 构建中的半成品不落盘：落盘后被 ensure() 读到会当成完整索引，
+            // 于是只有部分记录可见。改为登记待保存，重建收尾再写一次。
+            if (this._index.building) {
+                this._savePending = true;
+                return;
+            }
             if (this._saveTimer) clearTimeout(this._saveTimer);
             const doSave = () => {
+                // 回调执行时重新取索引，避免把早先捕获的半成品写出去。
                 const snapshot = this._index;
-                if (!snapshot || snapshot.building) return;
-                try {
-                    GM_setValue(HISTORY_VIEW_INDEX_KEY, snapshot);
-                } catch (err) {
-                    console.warn('[Bilibili History] 保存排序索引失败，将在下次打开时重建：', err);
+                if (!snapshot) return;
+                if (snapshot.building) {
+                    this._savePending = true;
+                    return;
+                }
+                this._savePending = false;
+                let saved = false;
+                let lastError = null;
+                for (let attempt = 0; attempt < 2 && !saved; attempt += 1) {
+                    try {
+                        GM_setValue(HISTORY_VIEW_INDEX_KEY, snapshot);
+                        saved = true;
+                    } catch (err) {
+                        lastError = err;
+                    }
+                }
+                if (!saved) {
+                    console.warn('[Bilibili History] 保存排序索引失败，将在下次打开时重建：', lastError);
+                    reportError('E3005', `历史索引写入失败：${lastError && lastError.message ? lastError.message : lastError}`, { where: 'historyViewIndex.save', silent: true });
                 }
                 const recentCache = this._makeRecentCache(snapshot);
                 if (recentCache) {
@@ -3062,10 +3095,20 @@
             if (this._index && this._ready) return this._index;
             if (this._building && this._index) return this._index;
 
-            const saved = GM_getValue(HISTORY_VIEW_INDEX_KEY, null);
+            let saved = null;
+            try {
+                saved = GM_getValue(HISTORY_VIEW_INDEX_KEY, null);
+            } catch (err) {
+                // 读取异常按“没有缓存”处理，走后台重建，不让整个索引入口抛错。
+                console.warn('[Bilibili History] 读取历史索引失败，将重建：', err);
+                saved = null;
+            }
+            // building=true 表示上次构建中途落过盘的半成品，只有部分记录，
+            // 结构校验拦不住它，必须显式拒绝，否则残缺索引会被当成全集复用。
+            const persistedOk = !saved || saved.building !== true;
             const hotOk = saved && saved.hotSnapshots
             && Array.isArray(saved.hotSnapshots.player) && Array.isArray(saved.hotSnapshots.official);
-            if (saved && saved.version === HISTORY_VIEW_INDEX_VERSION
+            if (saved && persistedOk && saved.version === HISTORY_VIEW_INDEX_VERSION
                 && hotOk
                 && saved.itemsByKey && typeof saved.itemsByKey === 'object'
                 && Array.isArray(saved.sortedKeys) && Array.isArray(saved.latestSnapshots)) {
@@ -3268,6 +3311,7 @@
             this._recentCacheMemory = null;
             this._recentCacheLoaded = false;
             this._ensureAfterPaintScheduled = false;
+            this._savePending = false;
             GM_deleteValue(HISTORY_VIEW_INDEX_KEY);
         }
     };

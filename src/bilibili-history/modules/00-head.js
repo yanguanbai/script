@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.13
+// @version      6.1.14
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,15 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.14：修正持久化索引的落盘与复用判定。
+//         - 构建中的索引不再被写入存储。半成品只有部分记录，一旦落盘，下次读取结构校验
+//           仍然通过，会被当作全集复用，表现为记录少了一部分。
+//         - ensure() 显式拒绝 building 为真的持久化索引，改为后台重建；读取异常按无缓存处理，
+//           不再让加载入口直接抛错。
+//         - 保存回调执行时重新取当前索引，避免延时的旧闭包把过期快照写回。
+//         - 索引写入失败重试一次，两次都失败记为 E3005（存储写入失败），保留控制台告警。
+//         - 构建期间收到的保存请求登记为待保存，重建收尾统一写一次。
+//         - 新增 tests/index-persist.test.cjs，覆盖上述分支共 9 项。
 // 6.1.13：归档长任务改为批量执行并上报进度。
 //         - 台账释放原先每条一次事务（写 + 回读 + 删除三次往返），台账几百条就是上千次
 //           IndexedDB 往返；改为按目标库分组，一次批量写、一次批量回读，往返与条数脱钩。
