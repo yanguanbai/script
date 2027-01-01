@@ -93,3 +93,14 @@ test('滚动落点留出让位：分组标题与小节标题不被吸顶栏遮�
     assert.match(settingsSource, /setProperty\('--bvh-dock-h'/, '变量名必须与样式里的 calc 一致');
     assert.match(settingsSource, /overlay\._bvhSyncDockHeight\(\);/, '重建二级目录后要重新量高度');
 });
+
+test('吸顶栏与内容区无缝：滚动容器顶部内边距全部为 0', () => {
+    const declared = [...styleSource.matchAll(/\.bvh-settings-body\s*\{[^}]*?\bpadding:([^;}]*)[;}]/g)].map(match => match[1]);
+    assert.ok(declared.length >= 3, `应能扫到各布局档的内边距声明，实际 ${declared.length} 条`);
+    for (const value of declared) {
+        const top = value.trim().split(/\s+/)[0];
+        assert.equal(top, '0', `滚动容器顶部内边距必须为 0，否则滚动内容会从吸顶栏上方穿出：padding:${value}`);
+    }
+    assert.match(styleSource, /\.bvh-settings-dock\s*\{[^}]*padding:13px 0 7px/, '原顶部留白改由吸顶栏自身的 padding-top 承担');
+    assert.match(styleSource, /\.bvh-settings-dock:before\s*\{[^}]*bottom:100%/, '栏上方要有同色兜底遮盖，防止某档漏改露缝');
+});

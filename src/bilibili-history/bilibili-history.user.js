@@ -32,6 +32,7 @@
 //           不再出现“目录留在首屏、人已经在分组里”的情况。
 //         - 两者均单行横滚，窄窗口或大字号下不换行撑高吸顶栏。
 //         - 滚动落点按吸顶栏实测高度留出偏移，分组标题与小节标题不会被遮住。
+//         - 滚动容器的顶部内边距改为 0，吸顶栏与内容区之间不留缝；原顶部留白改由吸顶栏自身承担。
 // 6.1.10：设置窗口改为两级目录。
 //         - 一级仍是九个分组；点分组后，导航下方列出该组的小节（保留与过期、官方历史同步与标签补齐、
 //           快照显示与短观看、归档策略、冷库维护、导入与导出、视频封面、平台标签与分区、修复与迁移、清理等）。
@@ -13755,7 +13756,10 @@
             .bvh-settings-header small { color:#8a8490; font-size:10px; letter-spacing:1.5px; text-transform:uppercase; }
             .bvh-settings-header button { border:1px solid rgba(110,100,120,.15); border-radius:10px; width:32px; height:32px; cursor:pointer; background:rgba(255,255,255,.58); color:#6d6671; font-size:20px; transition:.2s ease; box-shadow:inset 0 1px 0 rgba(255,255,255,.8); }
             .bvh-settings-header button:hover { color:#fb7299; background:rgba(255,255,255,.9); border-color:rgba(251,114,153,.35); transform:rotate(90deg); }
-            .bvh-settings-body { overflow:auto; padding:12px 21px 18px; scrollbar-width:thin; scrollbar-color:rgba(150,130,155,.4) transparent; }
+            /* 顶部内边距必须为 0：吸顶以滚动容器的 padding box 为界，容器若留 top padding，
+               那一条空带不归吸顶栏覆盖，滚动内容会从栏上方穿过去形成缝。
+               原来的顶部留白改由 .bvh-settings-dock 自己的 padding-top 承担。 */
+            .bvh-settings-body { overflow:auto; padding:0 21px 18px; scrollbar-width:thin; scrollbar-color:rgba(150,130,155,.4) transparent; }
             .bvh-setting-group { padding:13px 0 16px; border-bottom:1px solid rgba(80,75,95,.10); }
             .bvh-setting-group h4 { display:flex; align-items:center; gap:9px; margin:2px 0 15px; color:#665d6b; font-size:12px; letter-spacing:1px; }
             .bvh-setting-group h4:before { content:""; width:3px; height:13px; border-radius:3px; background:linear-gradient(#fb7299,#9c8bff); box-shadow:0 0 9px rgba(251,114,153,.28); }
@@ -13836,7 +13840,9 @@
             .bvh-settings-nav::-webkit-scrollbar { height:0; }
             /* 导航与二级目录合成一条吸顶栏：滚到任何分组，两级目录都停在内容区顶部，
                不再出现“目录留在首屏、人已经滚进分组里看不到”的情况。 */
-            .bvh-settings-dock { position:sticky; top:0; z-index:6; margin:0 0 2px; padding:7px 0 6px; background:var(--bvh-theme-panel,#f7f7f9); box-shadow:0 6px 10px -8px rgba(90,70,95,.35); }
+            .bvh-settings-dock { position:sticky; top:0; z-index:6; margin:0 0 2px; padding:13px 0 7px; background:var(--bvh-theme-panel,#f7f7f9); box-shadow:0 6px 10px -8px rgba(90,70,95,.35); }
+            /* 兜底遮盖：万一某档布局的内边距没归零，栏上方仍会被同色补住，不留缝。 */
+            .bvh-settings-dock:before { content:""; position:absolute; left:0; right:0; bottom:100%; height:40px; background:inherit; }
             .bvh-settings-body { --bvh-dock-h:0px; }
             .bvh-setting-group h4, .bvh-setting-group h5.bvh-sub { scroll-margin-top:calc(var(--bvh-dock-h, 0px) + 10px); }
             .bvh-settings-nav button { padding:6px 12px; border:1px solid var(--bvh-theme-border,#eadfe5); border-radius:999px; background:var(--bvh-theme-card,#fff); color:var(--bvh-theme-muted,#77717c); font-size:12px; cursor:pointer; transition:color .2s,border-color .2s,background .2s; }
@@ -13891,7 +13897,7 @@
             .bvh-error-entry { color:var(--bvh-theme-muted,#77717c); font-size:11.5px; line-height:1.6; overflow-wrap:anywhere; }
             .bvh-settings-footer [data-save] { border-color:rgba(251,114,153,.55); background:linear-gradient(110deg,#fb7299,#e98db0); color:#fff; box-shadow:0 5px 18px rgba(251,114,153,.22); }
             .bvh-settings-footer [data-save]:hover { filter:brightness(1.04); transform:translateY(-1px); box-shadow:0 8px 22px rgba(251,114,153,.28); }
-            @media (max-width:560px) { .bvh-settings-dialog { border-radius:17px; } .bvh-settings-header,.bvh-settings-footer { padding-left:15px; padding-right:15px; } .bvh-settings-body { padding:9px 15px 14px; } .bvh-setting-row { grid-template-columns:1fr; gap:8px; margin:14px 0; } .bvh-setting-control { grid-template-columns:minmax(0,1fr) 72px; } .bvh-setting-number { width:72px; } }
+            @media (max-width:560px) { .bvh-settings-dialog { border-radius:17px; } .bvh-settings-header,.bvh-settings-footer { padding-left:15px; padding-right:15px; } .bvh-settings-body { padding:0 15px 14px; } .bvh-setting-row { grid-template-columns:1fr; gap:8px; margin:14px 0; } .bvh-setting-control { grid-template-columns:minmax(0,1fr) 72px; } .bvh-setting-number { width:72px; } }
 
             `,
             settingsLayoutOverrides: `
@@ -13901,7 +13907,7 @@
             .bvh-settings-header,.bvh-settings-footer { padding:21px 27px; }
             .bvh-settings-header strong { font-size:20px; letter-spacing:.2px; }
             .bvh-settings-header button { width:38px; height:38px; font-size:23px; }
-            .bvh-settings-body { padding:18px 28px 24px; }
+            .bvh-settings-body { padding:0 28px 24px; }
             .bvh-settings-intro { display:flex; align-items:flex-start; gap:15px; margin:2px 0 20px; padding:17px 19px; border:1px solid rgba(251,114,153,.20); border-radius:16px; background:linear-gradient(115deg,rgba(255,235,242,.82),rgba(255,255,255,.62) 62%,rgba(244,240,255,.60)); box-shadow:inset 0 1px 0 rgba(255,255,255,.9),0 5px 18px rgba(180,125,150,.07); }
             .bvh-settings-intro-mark { display:flex; flex:0 0 34px; width:34px; height:34px; align-items:center; justify-content:center; border-radius:11px; color:#fff; font-size:19px; background:linear-gradient(145deg,#fb7299,#e88bb0); box-shadow:0 5px 14px rgba(251,114,153,.25); }
             .bvh-settings-intro strong { display:block; margin:0 0 5px; color:#51404a; font-size:15px; font-weight:750; }
@@ -13946,7 +13952,7 @@
             @media (max-width:560px) {
                 .bvh-settings-dialog { width:calc(100vw - 20px); max-height:92vh; }
                 .bvh-settings-header,.bvh-settings-footer { padding:15px 17px; }
-                .bvh-settings-body { padding:13px 17px 18px; }
+                .bvh-settings-body { padding:0 17px 18px; }
                 .bvh-setting-row { grid-template-columns:1fr; gap:8px; margin:18px 0; }
                 .bvh-setting-control { grid-template-columns:minmax(0,1fr) 78px; }
                 .bvh-setting-number { width:78px; }
