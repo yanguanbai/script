@@ -161,7 +161,7 @@
                 this._storageUpdateScheduled = false;
                 if (!label.isConnected) return;
                 const info = ByteTool.getStorageInfo();
-                label.textContent = `存储：已用 ${info.usedStr} / 剩余 ${info.freeStr}（上限 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}） / 总条数 ${info.recordCount}`;
+                label.textContent = ByteTool.storageSummary(info);
             }, 300);
         },
         // 开发者模式专用：把整条记录摊成 JSON，改完整条覆盖。只有 DevMode 打开时才会被右键菜单调用。

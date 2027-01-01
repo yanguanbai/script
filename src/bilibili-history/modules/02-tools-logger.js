@@ -86,6 +86,21 @@
                 freeStr: this.format(Math.max(0, CONFIG.STORAGE_MAX_BYTE - used)),
                 recordCount: this._cache.recordCount
             };
+        },
+        // 冷库记录数：冷库存放在 IndexedDB，不占油猴存储容量，也不参与"已用"统计，
+        // 因此上面 recordCount 只是热层条数，不能当总条数展示。
+        // 这里取各库维护在目录里的 count 之和，零 IO；同一记录归档到多个库时会重复计数，
+        // 只作规模参考，不用于精确对账。
+        coldRecordCount() {
+            try {
+                const list = ColdArchiveStore.list();
+                return list.reduce((sum, meta) => sum + (Number(meta && meta.count) || 0), 0);
+            } catch (_) { return 0; }
+        },
+        // 统一存储摘要文案：容量只代表热层，条数分热层与冷库两段，避免把热层条数误读成总数。
+        storageSummary(info = this.getStorageInfo()) {
+            const cold = this.coldRecordCount();
+            return `存储：已用 ${info.usedStr} / 剩余 ${info.freeStr}（上限 ${this.format(CONFIG.STORAGE_MAX_BYTE)}） · 热层 ${info.recordCount} 条 · 冷库 ${cold} 条`;
         }
     };
 

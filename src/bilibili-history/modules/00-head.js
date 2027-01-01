@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.11
+// @version      6.1.12
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.12：存储信息把热层条数与冷库条数分开报。
+//         - 原“总条数”只统计油猴存储里的记录键，冷库（IndexedDB）记录不在内，
+//           文案却写成总数，与实际记录量对不上。
+//         - 改为“热层 N 条 · 冷库 M 条”，容量仍只代表热层；冷库条数取各库目录里维护的
+//           计数之和，不做 IO、不去重（同一记录归档到多个库时允许重复）。
 // 6.1.11：设置目录改为吸顶。
 //         - 一级分组与二级小节合成一条吸顶栏，滚进任何分组后目录仍停在内容区顶部，
 //           不再出现“目录留在首屏、人已经在分组里”的情况。

@@ -246,7 +246,7 @@
             menuPanel.innerHTML = `
                 <div class="bvh-playback-menu-head" title="按住这里可拖动面板"><strong>当前视频</strong><span class="bvh-menu-drag-hint">⠿ 拖动</span></div>
                 <div class="bvh-playback-storage">
-                    <div class="bvh-storage-info">存储：已用 ${escapeHtml(usedStr)} / 剩余 ${escapeHtml(freeStr)} / 总条数 ${escapeHtml(recordCount)}</div>
+                    <div class="bvh-storage-info">${escapeHtml(ByteTool.storageSummary({ usedStr, freeStr, recordCount }))}</div>
                     <div class="bvh-storage-meter"><i style="width:${Math.min(100, usedByte / Math.max(1, CONFIG.STORAGE_MAX_BYTE) * 100)}%"></i></div>
                     ${warnHtml}
                 </div>
@@ -439,7 +439,7 @@
                     const fs = ByteTool.format(CONFIG.STORAGE_MAX_BYTE - ub);
                     const recordCount = ByteTool._cache.recordCount;
                     const warn = ub > CONFIG.STORAGE_WARN_THRESHOLD ? `<div class="bvh-warn-text">⚠️ 存储快满</div>` : '';
-                    panel.querySelector('.bvh-storage-info').innerText = `存储：已用 ${us} / 剩余 ${fs} / 总条数 ${recordCount}`;
+                    panel.querySelector('.bvh-storage-info').innerText = ByteTool.storageSummary({ usedStr: us, freeStr: fs, recordCount });
                     const meterFill = panel.querySelector('.bvh-storage-meter > i');
                     if (meterFill) meterFill.style.width = `${Math.min(100, ub / Math.max(1, CONFIG.STORAGE_MAX_BYTE) * 100)}%`;
                     panel.querySelector('.bvh-warn-text')?.remove();

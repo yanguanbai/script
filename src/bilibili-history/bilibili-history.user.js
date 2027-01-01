@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bilibili 视频观看历史记录 可回溯具体时间
 // @namespace    Bilibili-video-History-Pro
-// @version      6.1.11
+// @version      6.1.12
 // @description  本地记录 B 站观看历史；点击记录回到上次观看位置，支持冷库归档与检索。
 // @author       Bart
 // @match        https://www.bilibili.com/
@@ -27,6 +27,11 @@
 // @downloadURL  https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // @updateURL    https://raw.githubusercontent.com/yanguanbai/script/main/src/bilibili-history/bilibili-history.user.js
 // ==/UserScript==
+// 6.1.12：存储信息把热层条数与冷库条数分开报。
+//         - 原“总条数”只统计油猴存储里的记录键，冷库（IndexedDB）记录不在内，
+//           文案却写成总数，与实际记录量对不上。
+//         - 改为“热层 N 条 · 冷库 M 条”，容量仍只代表热层；冷库条数取各库目录里维护的
+//           计数之和，不做 IO、不去重（同一记录归档到多个库时允许重复）。
 // 6.1.11：设置目录改为吸顶。
 //         - 一级分组与二级小节合成一条吸顶栏，滚进任何分组后目录仍停在内容区顶部，
 //           不再出现“目录留在首屏、人已经在分组里”的情况。
@@ -1006,6 +1011,21 @@
                 freeStr: this.format(Math.max(0, CONFIG.STORAGE_MAX_BYTE - used)),
                 recordCount: this._cache.recordCount
             };
+        },
+        // 冷库记录数：冷库存放在 IndexedDB，不占油猴存储容量，也不参与"已用"统计，
+        // 因此上面 recordCount 只是热层条数，不能当总条数展示。
+        // 这里取各库维护在目录里的 count 之和，零 IO；同一记录归档到多个库时会重复计数，
+        // 只作规模参考，不用于精确对账。
+        coldRecordCount() {
+            try {
+                const list = ColdArchiveStore.list();
+                return list.reduce((sum, meta) => sum + (Number(meta && meta.count) || 0), 0);
+            } catch (_) { return 0; }
+        },
+        // 统一存储摘要文案：容量只代表热层，条数分热层与冷库两段，避免把热层条数误读成总数。
+        storageSummary(info = this.getStorageInfo()) {
+            const cold = this.coldRecordCount();
+            return `存储：已用 ${info.usedStr} / 剩余 ${info.freeStr}（上限 ${this.format(CONFIG.STORAGE_MAX_BYTE)}） · 热层 ${info.recordCount} 条 · 冷库 ${cold} 条`;
         }
     };
 
@@ -8532,7 +8552,7 @@
                 this._storageUpdateScheduled = false;
                 if (!label.isConnected) return;
                 const info = ByteTool.getStorageInfo();
-                label.textContent = `存储：已用 ${info.usedStr} / 剩余 ${info.freeStr}（上限 ${ByteTool.format(CONFIG.STORAGE_MAX_BYTE)}） / 总条数 ${info.recordCount}`;
+                label.textContent = ByteTool.storageSummary(info);
             }, 300);
         },
         // 开发者模式专用：把整条记录摊成 JSON，改完整条覆盖。只有 DevMode 打开时才会被右键菜单调用。
@@ -15205,7 +15225,7 @@
             menuPanel.innerHTML = `
                 <div class="bvh-playback-menu-head" title="按住这里可拖动面板"><strong>当前视频</strong><span class="bvh-menu-drag-hint">⠿ 拖动</span></div>
                 <div class="bvh-playback-storage">
-                    <div class="bvh-storage-info">存储：已用 ${escapeHtml(usedStr)} / 剩余 ${escapeHtml(freeStr)} / 总条数 ${escapeHtml(recordCount)}</div>
+                    <div class="bvh-storage-info">${escapeHtml(ByteTool.storageSummary({ usedStr, freeStr, recordCount }))}</div>
                     <div class="bvh-storage-meter"><i style="width:${Math.min(100, usedByte / Math.max(1, CONFIG.STORAGE_MAX_BYTE) * 100)}%"></i></div>
                     ${warnHtml}
                 </div>
@@ -15398,7 +15418,7 @@
                     const fs = ByteTool.format(CONFIG.STORAGE_MAX_BYTE - ub);
                     const recordCount = ByteTool._cache.recordCount;
                     const warn = ub > CONFIG.STORAGE_WARN_THRESHOLD ? `<div class="bvh-warn-text">⚠️ 存储快满</div>` : '';
-                    panel.querySelector('.bvh-storage-info').innerText = `存储：已用 ${us} / 剩余 ${fs} / 总条数 ${recordCount}`;
+                    panel.querySelector('.bvh-storage-info').innerText = ByteTool.storageSummary({ usedStr: us, freeStr: fs, recordCount });
                     const meterFill = panel.querySelector('.bvh-storage-meter > i');
                     if (meterFill) meterFill.style.width = `${Math.min(100, ub / Math.max(1, CONFIG.STORAGE_MAX_BYTE) * 100)}%`;
                     panel.querySelector('.bvh-warn-text')?.remove();
